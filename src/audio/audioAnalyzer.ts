@@ -22,6 +22,7 @@ function buildFallbackAnalysis(durationSec: number): TrackAnalysis {
   const safeDuration = Math.max(1, durationSec);
   const leadOut = Math.min(12, Math.max(6, safeDuration * 0.3));
   return {
+    analysisVersion: 2,
     bpm: 120,
     confidence: 0.25,
     firstBeatSec: 0,

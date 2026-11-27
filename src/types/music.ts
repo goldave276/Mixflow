@@ -25,6 +25,7 @@ export interface AudioCuePoints {
 }
 
 export interface TrackAnalysis {
+  readonly analysisVersion?: number;
   readonly bpm: number;
   readonly confidence: number;
   /** Phase du premier temps fort détecté dans [0, beatSec), en secondes */

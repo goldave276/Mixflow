@@ -148,12 +148,9 @@ export function App() {
         }
         await refreshQuota();
 
-        // Re-analyser silencieusement les fichiers déjà en cache s'ils utilisent l'ancien schéma de cues
+        // Re-analyser silencieusement les fichiers déjà en cache s'ils n'ont pas encore l'analyse v2 (phrases/voix)
         const assetsNeedingUpgrade = loadedAssets.filter(
-          (a) =>
-            !a.analysis?.cues ||
-            !('mixInSec' in a.analysis.cues) ||
-            !a.analysis?.camelotKey
+          (a) => (a.analysis?.analysisVersion ?? 0) < 2
         );
         if (assetsNeedingUpgrade.length > 0 && !cancelled) {
           const upgraded = [...loadedAssets];
@@ -482,7 +479,6 @@ export function App() {
           onPrev={() => void engine.skipPrevious()}
           onNext={() => void engine.skipNext()}
           onSeek={(t) => engine.seekActive(t)}
-          onTriggerTransition={() => void engine.triggerTransitionNow()}
           getFrequencyData={getFrequencyData}
         />
 

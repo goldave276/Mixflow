@@ -26,7 +26,6 @@ export interface BuildTransitionPlanParams {
   readonly fromDurationSec: number;
   readonly fromAnalysis?: TrackAnalysis;
   readonly toAnalysis?: TrackAnalysis;
-  readonly isManualQuickTest?: boolean;
 }
 
 export interface BeatAlignedEntryParams {
@@ -165,8 +164,7 @@ export function computeEchoDelaySec(
 export function chooseAutonomousStrategy(
   fromAnalysis?: TrackAnalysis,
   toAnalysis?: TrackAnalysis,
-  fromDurationSec = 180,
-  isManualQuickTest = false
+  fromDurationSec = 180
 ): {
   readonly strategy: AutoStrategy;
   readonly bars: number;
@@ -177,9 +175,8 @@ export function chooseAutonomousStrategy(
     fromAnalysis?.barSec ?? (60 / clamp(fromAnalysis?.bpm ?? 120, 78, 162)) * 4;
 
   const capBars = (desiredBars: number, minBars: number): number => {
-    const quickCapped = isManualQuickTest ? Math.min(desiredBars, 4) : desiredBars;
     const maxAffordable = Math.floor((safeDuration * 0.45) / Math.max(0.5, barSec));
-    return Math.max(minBars, Math.min(quickCapped, Math.max(minBars, maxAffordable)));
+    return Math.max(minBars, Math.min(desiredBars, Math.max(minBars, maxAffordable)));
   };
 
   if (
@@ -190,7 +187,7 @@ export function chooseAutonomousStrategy(
   ) {
     return {
       strategy: 'echo_cut',
-      bars: isManualQuickTest ? 2 : capBars(2, 2),
+      bars: capBars(2, 2),
       reason: 'Écho-cut sur rythme libre',
     };
   }
@@ -301,15 +298,13 @@ export function buildTransitionPlan(
     fromDurationSec,
     fromAnalysis,
     toAnalysis,
-    isManualQuickTest = false,
   } = params;
 
   const safeDuration = Math.max(4, fromDurationSec);
   const { strategy, bars, reason } = chooseAutonomousStrategy(
     fromAnalysis,
     toAnalysis,
-    safeDuration,
-    isManualQuickTest
+    safeDuration
   );
 
   const barSec =
@@ -318,16 +313,28 @@ export function buildTransitionPlan(
   const durationSec = Number(clamp(bars * barSec, 2, maxAllowedSec).toFixed(2));
 
   const outroEnd = fromAnalysis?.cues.outroEndSec ?? safeDuration;
+  const latestSafeTrigger = Math.max(1, outroEnd - durationSec - 0.5);
+  const minTrigger = Math.min(latestSafeTrigger, Math.max(1, safeDuration * 0.2));
   const suggestedMixOut =
-    fromAnalysis?.cues.mixOutSec ?? Math.max(1, safeDuration - durationSec);
+    fromAnalysis?.cues.mixOutSec ?? Math.max(1, outroEnd - durationSec - 1);
 
-  const triggerAtSec = Number(
-    clamp(
-      Math.min(suggestedMixOut, outroEnd - durationSec * 0.72),
-      Math.max(1, safeDuration * 0.15),
-      Math.max(1, safeDuration - durationSec * 0.5)
-    ).toFixed(2)
+  const rawTrigger = clamp(
+    Math.min(suggestedMixOut, latestSafeTrigger),
+    minTrigger,
+    latestSafeTrigger
   );
+
+  let triggerAtSec = rawTrigger;
+  if (fromAnalysis) {
+    const beatSec = 60 / clamp(fromAnalysis.bpm, 78, 162);
+    const k = Math.round((rawTrigger - fromAnalysis.firstBeatSec) / beatSec);
+    let aligned = fromAnalysis.firstBeatSec + k * beatSec;
+    if (aligned > latestSafeTrigger) {
+      aligned -= beatSec;
+    }
+    triggerAtSec = clamp(aligned, minTrigger, latestSafeTrigger);
+  }
+  triggerAtSec = Number(triggerAtSec.toFixed(2));
 
   const targetPlaybackRate =
     strategy === 'echo_cut' || !config.enabled
@@ -457,10 +464,10 @@ export function computeTransitionCurves(
   }
 
   // 'echo_cut' (2 mesures, zéro superposition rythmique)
-  if (p < 0.5) {
-    const r = smoothStep(p / 0.5);
+  if (p < 0.48) {
+    const r = smoothStep(p / 0.48);
     return {
-      outGain: Number((1 - r * 0.15).toFixed(4)),
+      outGain: Number((1 - r * 0.1).toFixed(4)),
       inGain: 0,
       outBassCutHz: Number((20 + r * 1380).toFixed(1)),
       inBassCutHz: 250,
@@ -468,23 +475,23 @@ export function computeTransitionCurves(
       inVocalMidDb: 0,
       outHighDb: 0,
       inHighDb: 0,
-      outEchoSend: Number((r * 0.78).toFixed(3)),
+      outEchoSend: Number((r * 0.8).toFixed(3)),
       inEchoSend: 0,
     };
   }
 
-  if (p < 0.58) {
-    const r = (p - 0.5) / 0.08;
+  if (p < 0.52) {
+    const r = (p - 0.48) / 0.04;
     return {
-      outGain: Number((0.85 * (1 - r)).toFixed(4)),
+      outGain: Number((0.9 * (1 - r)).toFixed(4)),
       inGain: Number(smoothStep(r).toFixed(4)),
       outBassCutHz: 1600,
-      inBassCutHz: Number((120 * (1 - r) + 20).toFixed(1)),
+      inBassCutHz: Number((250 - r * 230).toFixed(1)),
       outVocalMidDb: -8,
       inVocalMidDb: 0,
       outHighDb: -6,
       inHighDb: 0,
-      outEchoSend: Number((0.78 * (1 - r * 0.6)).toFixed(3)),
+      outEchoSend: Number((0.8 * (1 - r)).toFixed(3)),
       inEchoSend: 0,
     };
   }

@@ -9,7 +9,6 @@ export interface DeckPlayerProps {
   readonly onPrev: () => void;
   readonly onNext: () => void;
   readonly onSeek: (timeSec: number) => void;
-  readonly onTriggerTransition: () => void;
   readonly getFrequencyData: (target: Uint8Array<ArrayBuffer>) => boolean;
 }
 
@@ -29,7 +28,6 @@ export function DeckPlayer({
   onPrev,
   onNext,
   onSeek,
-  onTriggerTransition,
   getFrequencyData,
 }: DeckPlayerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -41,7 +39,6 @@ export function DeckPlayer({
 
   const isPlaying = activeDeck.state === 'playing';
   const isMixing = Boolean(engineState.transition?.isActive);
-  const hasNextTrack = Boolean(nextEntry);
   const progressRatio =
     activeDeck.durationSec > 0
       ? Math.min(1, Math.max(0, activeDeck.currentTimeSec / activeDeck.durationSec))
@@ -206,15 +203,6 @@ export function DeckPlayer({
           onClick={onNext}
         >
           ⏭
-        </button>
-
-        <button
-          type="button"
-          className="btn btn-ghost"
-          disabled={!hasNextTrack || isMixing}
-          onClick={onTriggerTransition}
-        >
-          {isMixing ? 'Enchaînement…' : 'Enchaîner maintenant'}
         </button>
       </div>
     </section>
