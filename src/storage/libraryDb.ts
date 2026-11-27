@@ -5,8 +5,6 @@ import type {
   PlaylistTrackItem,
   TrackAnalysis,
   TrackMeta,
-  TransitionBars,
-  TransitionStyle,
 } from '../types/music';
 import { parseFileDisplayMeta } from '../utils/fileMeta';
 
@@ -19,26 +17,8 @@ const STORE_AUDIO_BLOBS = 'audioBlobs';
 const STORE_SETTINGS = 'settings';
 const AUTOMIX_SETTINGS_KEY = 'automix-config';
 
-const VALID_STYLES: readonly TransitionStyle[] = [
-  'phrase_16',
-  'bass_swap',
-  'echo_drop',
-  'smooth_fade',
-];
-
-const VALID_BARS: readonly TransitionBars[] = [4, 8, 16];
-
 export const DEFAULT_AUTOMIX_CONFIG: AutoMixConfig = {
   enabled: true,
-  style: 'phrase_16',
-  transitionBars: 16,
-  transitionDurationSec: 32,
-  beatmatchEnabled: true,
-  beatPhaseSync: true,
-  harmonicTempoRamp: true,
-  maxTempoShiftRatio: 0.08,
-  skipDeadIntro: true,
-  cutBeforeOutro: true,
 };
 
 interface FallbackBlobRecord {
@@ -306,27 +286,8 @@ export async function getAutoMixConfig(): Promise<AutoMixConfig> {
     store.get(AUTOMIX_SETTINGS_KEY)
   )) as SettingRecord<Partial<AutoMixConfig>> | undefined;
 
-  if (!record) {
-    return DEFAULT_AUTOMIX_CONFIG;
-  }
-
-  const candidateStyle = record.value.style;
-  const safeStyle: TransitionStyle =
-    candidateStyle && VALID_STYLES.includes(candidateStyle)
-      ? candidateStyle
-      : DEFAULT_AUTOMIX_CONFIG.style;
-
-  const candidateBars = record.value.transitionBars;
-  const safeBars: TransitionBars =
-    candidateBars && VALID_BARS.includes(candidateBars)
-      ? candidateBars
-      : DEFAULT_AUTOMIX_CONFIG.transitionBars;
-
   return {
-    ...DEFAULT_AUTOMIX_CONFIG,
-    ...record.value,
-    style: safeStyle,
-    transitionBars: safeBars,
+    enabled: record?.value.enabled ?? DEFAULT_AUTOMIX_CONFIG.enabled,
   };
 }
 

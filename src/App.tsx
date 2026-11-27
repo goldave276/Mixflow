@@ -7,7 +7,6 @@ import {
   type EngineState,
   type QueueEntry,
 } from './audio/dualDeckEngine';
-import { BotSettingsPanel } from './components/BotSettingsPanel';
 import { DeckPlayer } from './components/DeckPlayer';
 import { PlaylistView } from './components/PlaylistView';
 import {
@@ -149,9 +148,12 @@ export function App() {
         }
         await refreshQuota();
 
-        // Re-analyser silencieusement les fichiers déjà en cache s'il manque Camelot ou bi-bande
+        // Re-analyser silencieusement les fichiers déjà en cache s'ils utilisent l'ancien schéma de cues
         const assetsNeedingUpgrade = loadedAssets.filter(
-          (a) => !a.analysis?.camelotKey || !a.analysis?.lowPeaks
+          (a) =>
+            !a.analysis?.cues ||
+            !('mixInSec' in a.analysis.cues) ||
+            !a.analysis?.camelotKey
         );
         if (assetsNeedingUpgrade.length > 0 && !cancelled) {
           const upgraded = [...loadedAssets];
@@ -455,7 +457,7 @@ export function App() {
           <div>
             <h1 className="brand-title">MixFlow</h1>
             <p className="brand-sub">
-              Console DJ Offline-First · Cache {formatBytes(storageUsedBytes)}
+              AutoMix Hors-Ligne · Cache {formatBytes(storageUsedBytes)}
             </p>
           </div>
         </div>
@@ -470,23 +472,19 @@ export function App() {
       {globalError && <div className="error-banner">{globalError}</div>}
 
       <main className="workspace-grid">
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <DeckPlayer
-            engineState={engineState}
-            selectedBars={config.transitionBars}
-            selectedStyle={config.style}
-            onChangeBars={(bars) =>
-              handleConfigChange({ ...config, transitionBars: bars })
-            }
-            onTogglePlay={() => void engine.togglePlayPause()}
-            onPrev={() => void engine.skipPrevious()}
-            onNext={() => void engine.skipNext()}
-            onSeek={(t) => engine.seekActive(t)}
-            onTriggerTransition={() => void engine.triggerTransitionNow()}
-            getFrequencyData={getFrequencyData}
-          />
-          <BotSettingsPanel config={config} onChange={handleConfigChange} />
-        </div>
+        <DeckPlayer
+          engineState={engineState}
+          autoMixEnabled={config.enabled}
+          onToggleAutoMix={() =>
+            handleConfigChange({ enabled: !config.enabled })
+          }
+          onTogglePlay={() => void engine.togglePlayPause()}
+          onPrev={() => void engine.skipPrevious()}
+          onNext={() => void engine.skipNext()}
+          onSeek={(t) => engine.seekActive(t)}
+          onTriggerTransition={() => void engine.triggerTransitionNow()}
+          getFrequencyData={getFrequencyData}
+        />
 
         <PlaylistView
           playlistsState={playlistsState}

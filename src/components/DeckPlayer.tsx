@@ -1,13 +1,10 @@
 import { useEffect, useRef } from 'react';
 import type { EngineState } from '../audio/dualDeckEngine';
-import type { TransitionBars, TransitionStyle } from '../types/music';
-import { TransitionDeckVisualizer } from './TransitionDeckVisualizer';
 
-interface DeckPlayerProps {
+export interface DeckPlayerProps {
   readonly engineState: EngineState;
-  readonly selectedBars: TransitionBars;
-  readonly selectedStyle: TransitionStyle;
-  readonly onChangeBars: (bars: TransitionBars) => void;
+  readonly autoMixEnabled: boolean;
+  readonly onToggleAutoMix: () => void;
   readonly onTogglePlay: () => void;
   readonly onPrev: () => void;
   readonly onNext: () => void;
@@ -16,19 +13,18 @@ interface DeckPlayerProps {
   readonly getFrequencyData: (target: Uint8Array<ArrayBuffer>) => boolean;
 }
 
-function formatTime(sec: number): string {
-  if (!Number.isFinite(sec) || sec < 0) return '0:00';
-  const total = Math.floor(sec);
-  const mins = Math.floor(total / 60);
-  const secs = total % 60;
-  return `${mins}:${secs.toString().padStart(2, '0')}`;
+function formatTime(totalSec: number): string {
+  if (!Number.isFinite(totalSec) || totalSec <= 0) return '0:00';
+  const rounded = Math.floor(totalSec);
+  const mins = Math.floor(rounded / 60);
+  const secs = rounded % 60;
+  return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
 }
 
 export function DeckPlayer({
   engineState,
-  selectedBars,
-  selectedStyle,
-  onChangeBars,
+  autoMixEnabled,
+  onToggleAutoMix,
   onTogglePlay,
   onPrev,
   onNext,
@@ -37,19 +33,19 @@ export function DeckPlayer({
   getFrequencyData,
 }: DeckPlayerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const activeDeck =
-    engineState.activeDeck === 'A' ? engineState.decks.A : engineState.decks.B;
-  const standbyDeck =
-    engineState.activeDeck === 'A' ? engineState.decks.B : engineState.decks.A;
+  const activeDeck = engineState.decks[engineState.activeDeck];
+  const nextEntry =
+    engineState.currentIndex >= 0
+      ? engineState.queue[engineState.currentIndex + 1]
+      : undefined;
 
   const isPlaying = activeDeck.state === 'playing';
-  const isTransitionActive = engineState.transition?.isActive === true;
-  const hasNextTrack =
-    engineState.currentIndex >= 0 &&
-    engineState.currentIndex + 1 < engineState.queue.length;
-  const nextQueueItem = hasNextTrack
-    ? engineState.queue[engineState.currentIndex + 1]
-    : undefined;
+  const isMixing = Boolean(engineState.transition?.isActive);
+  const hasNextTrack = Boolean(nextEntry);
+  const progressRatio =
+    activeDeck.durationSec > 0
+      ? Math.min(1, Math.max(0, activeDeck.currentTimeSec / activeDeck.durationSec))
+      : 0;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -57,199 +53,168 @@ export function DeckPlayer({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const buffer = new Uint8Array(new ArrayBuffer(64));
-    let raf = 0;
-    let lastDraw = 0;
+    const buffer = new ArrayBuffer(64);
+    const bins = new Uint8Array(buffer);
+    let rafId = 0;
 
-    const renderFrame = (now: number) => {
-      if (now - lastDraw >= 40) {
-        lastDraw = now;
-        const dpr = Math.min(2, window.devicePixelRatio || 1);
-        const width = canvas.clientWidth;
-        const height = canvas.clientHeight;
-        if (width > 0 && height > 0) {
-          if (canvas.width !== Math.floor(width * dpr)) {
-            canvas.width = Math.floor(width * dpr);
-            canvas.height = Math.floor(height * dpr);
-          }
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          ctx.clearRect(0, 0, width, height);
+    const render = () => {
+      const width = canvas.width;
+      const height = canvas.height;
+      ctx.clearRect(0, 0, width, height);
 
-          const hasData = isPlaying && getFrequencyData(buffer);
-          const bars = 32;
-          const gap = 4;
-          const barWidth = Math.max(2, (width - gap * (bars - 1)) / bars);
+      const hasData = isPlaying && getFrequencyData(bins);
+      const barCount = 36;
+      const gap = 3;
+      const barWidth = Math.max(2, (width - gap * (barCount - 1)) / barCount);
 
-          for (let i = 0; i < bars; i++) {
-            const raw = hasData ? (buffer[i] ?? 0) / 255 : 0.08;
-            const barH = Math.max(4, raw * (height - 8));
-            const x = i * (barWidth + gap);
-            const y = height - barH;
+      for (let i = 0; i < barCount; i++) {
+        const val = hasData ? (bins[i] ?? 0) / 255 : 0.08;
+        const barH = Math.max(3, val * (height - 6));
+        const x = i * (barWidth + gap);
+        const y = (height - barH) / 2;
 
-            ctx.fillStyle = isTransitionActive
-              ? '#facc15'
-              : i % 2 === 0
-                ? '#38bdf8'
-                : '#fb923c';
-            ctx.fillRect(x, y, barWidth, barH);
-          }
-        }
+        ctx.fillStyle = isMixing
+          ? 'rgba(30, 215, 96, 0.85)'
+          : autoMixEnabled
+            ? 'rgba(139, 92, 246, 0.82)'
+            : 'rgba(148, 163, 184, 0.55)';
+        ctx.beginPath();
+        ctx.roundRect(x, y, barWidth, barH, 3);
+        ctx.fill();
       }
 
       if (isPlaying) {
-        raf = requestAnimationFrame(renderFrame);
+        rafId = requestAnimationFrame(render);
       }
     };
 
-    raf = requestAnimationFrame(renderFrame);
-    return () => cancelAnimationFrame(raf);
-  }, [isPlaying, isTransitionActive, getFrequencyData]);
-
-  const duration = Math.max(0.1, activeDeck.durationSec);
-  const progressPct = Math.min(100, (activeDeck.currentTimeSec / duration) * 100);
-
-  const mixOutPct = engineState.transition
-    ? Math.min(100, (engineState.transition.triggerAtSec / duration) * 100)
-    : null;
-  const mixZoneWidthPct = engineState.transition
-    ? Math.min(
-        100 - (mixOutPct ?? 0),
-        (engineState.transition.durationSec / duration) * 100
-      )
-    : 0;
+    render();
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [isPlaying, isMixing, autoMixEnabled, getFrequencyData]);
 
   return (
-    <section className="card" aria-label="Console Dual-Deck">
+    <section className="card apple-player-card" aria-label="Lecteur AutoMix">
       <div className="card-header">
-        <h2 className="card-title">Console Automix · 16-Bar DJ</h2>
-        <span className="bpm-chip">
-          File :{' '}
-          {engineState.queue.length > 0
-            ? `${Math.max(0, engineState.currentIndex + 1)}/${engineState.queue.length}`
-            : '0'}
-        </span>
+        <span className="now-playing-label">En lecture</span>
+        <button
+          type="button"
+          className={`automix-pill ${autoMixEnabled ? 'active' : ''}`}
+          aria-pressed={autoMixEnabled}
+          onClick={onToggleAutoMix}
+        >
+          <span className="automix-dot" />
+          AutoMix · {autoMixEnabled ? 'Activé' : 'Désactivé'}
+        </button>
       </div>
 
-      <div className={`bot-banner ${isTransitionActive ? 'mixing' : ''}`}>
-        <div>
-          <span className="bot-dot" />
-          <strong>{engineState.botStatusLabel}</strong>
+      {engineState.error && (
+        <div className="error-banner">{engineState.error}</div>
+      )}
+
+      <div className="now-playing-hero">
+        <div
+          className={`now-playing-disc ${isPlaying ? 'spinning' : ''} ${
+            isMixing ? 'mixing' : ''
+          }`}
+          aria-hidden="true"
+        >
+          <div className="now-playing-disc-core" />
         </div>
-        {engineState.transition && (
-          <div className="dsp-badges">
-            <span className="bpm-chip">
-              {engineState.transition.transitionBars} bars · ×
-              {engineState.transition.targetPlaybackRate.toFixed(2)}
+
+        <div className="now-playing-meta">
+          <h2 className="now-playing-title">
+            {activeDeck.title || 'Choisis un titre dans ta playlist'}
+          </h2>
+          <p className="now-playing-artist">
+            {activeDeck.artist || 'Importe tes fichiers audio pour lancer AutoMix'}
+          </p>
+
+          <div className="up-next-line">
+            <span className={`mix-status-pill ${isMixing ? 'mixing' : ''}`}>
+              {engineState.botStatusLabel}
             </span>
-            {isTransitionActive && (
-              <>
-                <span className="bpm-chip">
-                  Bass {Math.round(activeDeck.lowDb)}dB
-                </span>
-                <span className="bpm-chip">
-                  Echo {Math.round(activeDeck.echoSend * 100)}%
-                </span>
-              </>
+            {nextEntry && (
+              <span className="up-next-track">
+                À suivre : <strong>{nextEntry.title}</strong> — {nextEntry.artist}
+              </span>
             )}
           </div>
-        )}
+        </div>
       </div>
 
-      {engineState.error && <div className="error-banner">{engineState.error}</div>}
-
-      <TransitionDeckVisualizer
-        activeDeck={activeDeck}
-        standbyDeck={standbyDeck}
-        nextPreview={
-          nextQueueItem
-            ? {
-                title: nextQueueItem.title,
-                artist: nextQueueItem.artist,
-                analysis: nextQueueItem.asset.analysis,
-              }
-            : undefined
-        }
-        transition={engineState.transition}
-        selectedBars={selectedBars}
-        selectedStyle={selectedStyle}
-        onChangeBars={onChangeBars}
+      <canvas
+        ref={canvasRef}
+        width={480}
+        height={44}
+        className="spectrum-canvas"
       />
 
-      <canvas ref={canvasRef} className="spectrum-canvas" aria-hidden="true" />
-
-      <div className="timeline-wrap">
+      <div className="timeline-block">
         <div
           className="timeline-track"
           role="slider"
           aria-label="Position de lecture"
           aria-valuemin={0}
-          aria-valuemax={Math.round(duration)}
-          aria-valuenow={Math.round(activeDeck.currentTimeSec)}
+          aria-valuemax={Math.round(activeDeck.durationSec || 0)}
+          aria-valuenow={Math.round(activeDeck.currentTimeSec || 0)}
           tabIndex={0}
           onClick={(e) => {
-            if (activeDeck.state === 'empty') return;
+            if (!activeDeck.durationSec) return;
             const rect = e.currentTarget.getBoundingClientRect();
-            const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-            onSeek(ratio * duration);
+            const ratio = Math.min(
+              1,
+              Math.max(0, (e.clientX - rect.left) / rect.width)
+            );
+            onSeek(ratio * activeDeck.durationSec);
           }}
         >
-          {mixOutPct !== null && (
-            <div
-              className="timeline-mixzone"
-              style={{ left: `${mixOutPct}%`, width: `${mixZoneWidthPct}%` }}
-              title="Zone de transition 16-Bar DJ"
-            />
-          )}
-          <div className="timeline-progress" style={{ width: `${progressPct}%` }} />
+          <div
+            className="timeline-fill"
+            style={{ width: `${(progressRatio * 100).toFixed(2)}%` }}
+          />
         </div>
         <div className="timeline-times">
           <span>{formatTime(activeDeck.currentTimeSec)}</span>
-          <span>
-            {engineState.transition
-              ? `Mix Out à ${formatTime(engineState.transition.triggerAtSec)} (${engineState.transition.transitionBars} bars)`
-              : 'Mix Out —'}
-          </span>
           <span>{formatTime(activeDeck.durationSec)}</span>
         </div>
       </div>
 
       <div className="transport-row">
-        <div className="transport-main">
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={engineState.queue.length === 0}
-            onClick={onPrev}
-            aria-label="Piste précédente"
-          >
-            ⏮
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={engineState.queue.length === 0}
-            onClick={onTogglePlay}
-          >
-            {isPlaying ? '⏸ Pause' : '▶ Lecture'}
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={!hasNextTrack}
-            onClick={onNext}
-            aria-label="Piste suivante"
-          >
-            ⏭
-          </button>
-        </div>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          aria-label="Piste précédente"
+          onClick={onPrev}
+        >
+          ⏮
+        </button>
+
+        <button
+          type="button"
+          className="btn btn-primary transport-play-btn"
+          onClick={onTogglePlay}
+        >
+          {isPlaying ? '⏸ Pause' : '▶ Lecture'}
+        </button>
 
         <button
           type="button"
           className="btn btn-secondary"
-          disabled={!isPlaying || !hasNextTrack || isTransitionActive}
+          aria-label="Piste suivante"
+          onClick={onNext}
+        >
+          ⏭
+        </button>
+
+        <button
+          type="button"
+          className="btn btn-ghost"
+          disabled={!hasNextTrack || isMixing}
           onClick={onTriggerTransition}
         >
-          🔥 Tester la transition
+          {isMixing ? 'Enchaînement…' : 'Enchaîner maintenant'}
         </button>
       </div>
     </section>

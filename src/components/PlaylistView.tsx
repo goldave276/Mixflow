@@ -24,6 +24,14 @@ interface PlaylistViewProps {
   readonly onPlayItem: (item: PlaylistTrackItem) => void;
 }
 
+function formatTrackDuration(totalSec: number | undefined): string {
+  if (!totalSec || !Number.isFinite(totalSec) || totalSec <= 0) return '';
+  const rounded = Math.floor(totalSec);
+  const mins = Math.floor(rounded / 60);
+  const secs = rounded % 60;
+  return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+}
+
 export function PlaylistView({
   playlistsState,
   activePlaylistId,
@@ -65,15 +73,12 @@ export function PlaylistView({
     const q = searchQuery.trim().toLowerCase();
     if (!q) return activePlaylist.tracks;
     return activePlaylist.tracks.filter((item) => {
-      const asset = assetById.get(item.assetId);
-      const bpmText = asset?.analysis?.bpm ? String(asset.analysis.bpm) : '';
       return (
         item.meta.title.toLowerCase().includes(q) ||
-        item.meta.artists.join(' ').toLowerCase().includes(q) ||
-        bpmText.includes(q)
+        item.meta.artists.join(' ').toLowerCase().includes(q)
       );
     });
-  }, [activePlaylist, searchQuery, assetById]);
+  }, [activePlaylist, searchQuery]);
 
   const handleCreateSubmit = () => {
     const trimmed = newPlaylistName.trim();
@@ -252,7 +257,7 @@ export function PlaylistView({
             <input
               type="search"
               className="text-input search-input"
-              placeholder="Filtrer titre, artiste, BPM ou clé…"
+              placeholder="Filtrer par titre ou artiste…"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
@@ -263,7 +268,7 @@ export function PlaylistView({
                   className="btn btn-secondary btn-sm"
                   onClick={() => onSortHarmonic(activePlaylist.id)}
                 >
-                  ✨ Trier Harmonique
+                  ✨ Ordre intelligent
                 </button>
               )}
               {activePlaylist.source !== 'local_library' && (
@@ -298,13 +303,8 @@ export function PlaylistView({
                       <div className="track-meta">
                         <span>{item.meta.artists.join(', ')}</span>
                         <span className="badge badge-exact">Hors-ligne</span>
-                        {asset?.analysis && (
-                          <>
-                            <span>· {asset.analysis.bpm} BPM</span>
-                            <span className="camelot-badge">
-                              {asset.analysis.camelotKey}
-                            </span>
-                          </>
+                        {asset && asset.durationSec > 0 && (
+                          <span>· {formatTrackDuration(asset.durationSec)}</span>
                         )}
                       </div>
                     </div>

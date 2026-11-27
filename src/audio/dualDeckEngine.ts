@@ -5,12 +5,12 @@ import type {
   DeckId,
   DeckSnapshot,
   LocalAudioAsset,
-  TransitionStyle,
 } from '../types/music';
 import {
   buildTransitionPlan,
   computeBeatAlignedEntrySec,
   computeEchoDelaySec,
+  computePhaseLockRate,
   computeTransitionCurves,
 } from './autoMixBot';
 
@@ -254,8 +254,8 @@ export class DualDeckEngine {
 
     const midPeak = ctx.createBiquadFilter();
     midPeak.type = 'peaking';
-    midPeak.frequency.value = 1000;
-    midPeak.Q.value = 0.9;
+    midPeak.frequency.value = 1600;
+    midPeak.Q.value = 0.8;
 
     const highShelf = ctx.createBiquadFilter();
     highShelf.type = 'highshelf';
@@ -263,8 +263,8 @@ export class DualDeckEngine {
 
     const sweepFilter = ctx.createBiquadFilter();
     sweepFilter.type = 'highpass';
-    sweepFilter.frequency.value = 25;
-    sweepFilter.Q.value = 0.7;
+    sweepFilter.frequency.value = 20;
+    sweepFilter.Q.value = 0.707;
 
     const gainNode = ctx.createGain();
     gainNode.gain.value = deck.deckId === this.activeDeckId ? 1 : 0;
@@ -333,7 +333,7 @@ export class DualDeckEngine {
       deck.highShelf.gain.setTargetAtTime(0, now, 0.02);
     }
     if (deck.sweepFilter && this.ctx) {
-      deck.sweepFilter.frequency.setTargetAtTime(25, now, 0.02);
+      deck.sweepFilter.frequency.setTargetAtTime(20, now, 0.02);
     }
     if (deck.echoSendGain && this.ctx) {
       deck.echoSendGain.gain.setTargetAtTime(0, now, 0.02);
@@ -444,12 +444,12 @@ export class DualDeckEngine {
     return true;
   }
 
-  private refreshTransitionPlan(): void {
+  private refreshTransitionPlan(isManualQuickTest = false): void {
     const activeDeck = this.getDeck(this.activeDeckId);
     const nextIndex = this.currentIndex + 1;
     const nextEntry = nextIndex < this.queue.length ? this.queue[nextIndex] : undefined;
 
-    if (!this.config.enabled || !activeDeck.entry || !nextEntry) {
+    if ((!this.config.enabled && !isManualQuickTest) || !activeDeck.entry || !nextEntry) {
       this.plannedTransition = null;
       return;
     }
@@ -466,6 +466,7 @@ export class DualDeckEngine {
       fromDurationSec: durationSec,
       fromAnalysis: activeDeck.entry.asset.analysis,
       toAnalysis: nextEntry.asset.analysis,
+      isManualQuickTest,
     });
   }
 
@@ -615,9 +616,7 @@ export class DualDeckEngine {
     if (nextIndex >= this.queue.length) return;
 
     await this.ensureAudioGraph();
-    if (!this.plannedTransition) {
-      this.refreshTransitionPlan();
-    }
+    this.refreshTransitionPlan(true);
     if (!this.plannedTransition) return;
 
     await this.preloadNextTrackIfNeeded(true);
@@ -679,16 +678,14 @@ export class DualDeckEngine {
       toDurationSec: toDuration,
       fromAnalysis: fromDeck.entry?.asset.analysis,
       toAnalysis: nextEntry.asset.analysis,
-      skipDeadIntro: this.config.skipDeadIntro,
-      beatPhaseSync: this.config.beatPhaseSync,
+      strategy: this.plannedTransition.strategy,
     });
     if (entryCue > 0.05 && entryCue < toDuration - 3) {
       toDeck.audio.currentTime = entryCue;
     }
 
-    // Initialiser les courbes DSP et le Send Echo-Out synchronisé au BPM de Deck A
-    const effectiveStyle = this.plannedTransition.style;
-    const initialCurves = computeTransitionCurves(0, effectiveStyle);
+    // Initialiser les courbes DSP autonomes (HPF Isolator + Creux vocal + Echo-Out BPM)
+    const initialCurves = computeTransitionCurves(0, this.plannedTransition.strategy);
     const now = this.ctx.currentTime;
     const echoDelay = computeEchoDelaySec(fromDeck.entry?.asset.analysis?.bpm, 0.5);
 
@@ -696,10 +693,10 @@ export class DualDeckEngine {
     fromDeck.echoFeedbackGain?.gain.setTargetAtTime(0.42, now, 0.02);
 
     toDeck.gainNode?.gain.setTargetAtTime(initialCurves.inGain, now, 0.015);
-    toDeck.lowShelf?.gain.setTargetAtTime(initialCurves.inLowDb, now, 0.015);
-    toDeck.midPeak?.gain.setTargetAtTime(initialCurves.inMidDb, now, 0.015);
+    toDeck.lowShelf?.gain.setTargetAtTime(0, now, 0.015);
+    toDeck.midPeak?.gain.setTargetAtTime(initialCurves.inVocalMidDb, now, 0.015);
     toDeck.highShelf?.gain.setTargetAtTime(initialCurves.inHighDb, now, 0.015);
-    toDeck.sweepFilter?.frequency.setTargetAtTime(initialCurves.inFilterHz, now, 0.015);
+    toDeck.sweepFilter?.frequency.setTargetAtTime(initialCurves.inBassCutHz, now, 0.015);
     toDeck.echoSendGain?.gain.setTargetAtTime(initialCurves.inEchoSend, now, 0.015);
     toDeck.audio.playbackRate = this.plannedTransition.targetPlaybackRate;
 
@@ -776,8 +773,7 @@ export class DualDeckEngine {
         elapsed / Math.max(1, this.plannedTransition.durationSec)
       );
 
-      const effectiveStyle = this.plannedTransition.style;
-      const curves = computeTransitionCurves(progress, effectiveStyle);
+      const curves = computeTransitionCurves(progress, this.plannedTransition.strategy);
 
       const fromDeck = this.getDeck(this.plannedTransition.fromDeck);
       const toDeck = this.getDeck(this.plannedTransition.toDeck);
@@ -786,29 +782,37 @@ export class DualDeckEngine {
       fromDeck.gainNode?.gain.setTargetAtTime(curves.outGain, now, 0.025);
       toDeck.gainNode?.gain.setTargetAtTime(curves.inGain, now, 0.025);
 
-      fromDeck.lowShelf?.gain.setTargetAtTime(curves.outLowDb, now, 0.025);
-      toDeck.lowShelf?.gain.setTargetAtTime(curves.inLowDb, now, 0.025);
+      fromDeck.sweepFilter?.frequency.setTargetAtTime(curves.outBassCutHz, now, 0.025);
+      toDeck.sweepFilter?.frequency.setTargetAtTime(curves.inBassCutHz, now, 0.025);
 
-      fromDeck.midPeak?.gain.setTargetAtTime(curves.outMidDb, now, 0.025);
-      toDeck.midPeak?.gain.setTargetAtTime(curves.inMidDb, now, 0.025);
+      fromDeck.midPeak?.gain.setTargetAtTime(curves.outVocalMidDb, now, 0.025);
+      toDeck.midPeak?.gain.setTargetAtTime(curves.inVocalMidDb, now, 0.025);
 
       fromDeck.highShelf?.gain.setTargetAtTime(curves.outHighDb, now, 0.025);
       toDeck.highShelf?.gain.setTargetAtTime(curves.inHighDb, now, 0.025);
 
-      fromDeck.sweepFilter?.frequency.setTargetAtTime(curves.outFilterHz, now, 0.03);
-      toDeck.sweepFilter?.frequency.setTargetAtTime(curves.inFilterHz, now, 0.03);
-
       fromDeck.echoSendGain?.gain.setTargetAtTime(curves.outEchoSend, now, 0.025);
       toDeck.echoSendGain?.gain.setTargetAtTime(curves.inEchoSend, now, 0.025);
 
-      // Glissement de tempo harmonique après le Bass-Swap (50% -> 100%)
-      if (progress > 0.5 && this.plannedTransition.targetPlaybackRate !== 1) {
-        const ramp = (progress - 0.5) / 0.5;
+      // Verrouillage de phase PLL en temps réel (0% -> 52%), puis retour fluide vers le tempo natif (52% -> 100%)
+      if (this.plannedTransition.strategy !== 'echo_cut') {
         const targetRate = this.plannedTransition.targetPlaybackRate;
-        const toRate = targetRate + (1 - targetRate) * ramp;
-        toDeck.audio.playbackRate = Number(toRate.toFixed(4));
+        if (progress < 0.52) {
+          const lockedRate = computePhaseLockRate(
+            targetRate,
+            fromDeck.audio.currentTime || 0,
+            toDeck.audio.currentTime || 0,
+            fromDeck.entry?.asset.analysis,
+            toDeck.entry?.asset.analysis
+          );
+          if (Math.abs(toDeck.audio.playbackRate - lockedRate) > 0.002) {
+            toDeck.audio.playbackRate = lockedRate;
+          }
+        } else if (targetRate !== 1) {
+          const ramp = (progress - 0.52) / 0.48;
+          const toRate = targetRate + (1 - targetRate) * ramp;
+          toDeck.audio.playbackRate = Number(toRate.toFixed(4));
 
-        if (this.config.harmonicTempoRamp) {
           const fromEndRate = 1 / targetRate;
           const fromRate = 1 + (fromEndRate - 1) * ramp;
           fromDeck.audio.playbackRate = Number(fromRate.toFixed(4));
@@ -867,7 +871,7 @@ export class DualDeckEngine {
       playbackRate: Number(deck.audio.playbackRate.toFixed(3)),
       gain: Number((deck.gainNode?.gain.value ?? 1).toFixed(2)),
       echoSend: Number((deck.echoSendGain?.gain.value ?? 0).toFixed(2)),
-      filterHz: Math.round(deck.sweepFilter?.frequency.value ?? 25),
+      filterHz: Math.round(deck.sweepFilter?.frequency.value ?? 20),
       lowDb: Number((deck.lowShelf?.gain.value ?? 0).toFixed(1)),
       midDb: Number((deck.midPeak?.gain.value ?? 0).toFixed(1)),
       highDb: Number((deck.highShelf?.gain.value ?? 0).toFixed(1)),
@@ -881,49 +885,16 @@ export class DualDeckEngine {
   }
 
   private buildStatusLabel(): string {
-    if (!this.config.enabled) {
-      return 'Bot DJ en pause (enchaînement standard)';
+    if (!this.config.enabled && !this.transitionActive) {
+      return 'AutoMix désactivé';
     }
     if (this.transitionActive && this.plannedTransition) {
-      const pct = Math.round(this.plannedTransition.progress * 100);
-      const bars = this.plannedTransition.transitionBars;
-      const styleMap: Record<TransitionStyle, string> = {
-        phrase_16:
-          this.plannedTransition.progress >= 0.52
-            ? `💥 ${bars}-Bar · Basses sur B`
-            : this.plannedTransition.progress >= 0.48
-              ? `⚡ ${bars}-Bar · Bass-Swap !`
-              : `🎛️ ${bars}-Bar · Montée Deck B`,
-        bass_swap:
-          this.plannedTransition.progress >= 0.45 &&
-          this.plannedTransition.progress <= 0.55
-            ? '⚡ Club Bass-Swap'
-            : `🎛️ ${bars}-Bar Bass-Swap`,
-        echo_drop:
-          this.plannedTransition.progress >= 0.66
-            ? '💥 Drop 100% !'
-            : this.plannedTransition.progress >= 0.55
-              ? '🌊 Echo-Out Cut'
-              : '⚡ Tension HPF + Echo',
-        smooth_fade: `AutoMix Doux (${bars} bars)`,
-      };
-      const label = styleMap[this.plannedTransition.style];
-      return `${label} · ${pct}%`;
+      return 'Enchaînement en cours…';
     }
-    if (this.isPreloadingNext) {
-      return `Pré-chargement Deck ${this.getOtherDeckId(this.activeDeckId)}…`;
+    if (this.isPreloadingNext || this.plannedTransition) {
+      return 'Prochain titre prêt';
     }
-    if (this.plannedTransition) {
-      const remaining = Math.max(
-        0,
-        Math.round(
-          this.plannedTransition.triggerAtSec -
-            this.getDeck(this.activeDeckId).audio.currentTime
-        )
-      );
-      return `Bot prêt · Mix Out dans ${remaining}s`;
-    }
-    return 'En veille · Fin de file';
+    return 'AutoMix activé';
   }
 
   public getState(): EngineState {

@@ -103,7 +103,7 @@ function computeCuePoints(
   durationSec: number
 ): AudioCuePoints {
   if (samples.length === 0 || sampleRate <= 0 || durationSec <= 0) {
-    return { introStartSec: 0, dropEntrySec: 0, mixOutSec: 0, outroEndSec: 0 };
+    return { introStartSec: 0, mixInSec: 0, mixOutSec: 0, outroEndSec: 0 };
   }
 
   const windowSize = Math.max(128, Math.floor(sampleRate * 0.1));
@@ -146,16 +146,18 @@ function computeCuePoints(
     Math.max(introStartSec + 2, Math.min(durationSec, outroWindow * 0.1)).toFixed(2)
   );
 
-  // Détecter le premier saut d'énergie / Drop dans les 35 premières secondes
+  // Entrée rythmique propre (sans sauter directement sur la voix) bornée à [introStartSec, min(12, duration * 0.15)]
+  const maxMixInSec = Math.max(introStartSec, Math.min(12, durationSec * 0.15));
   const blockSizeHalfSec = Math.max(256, Math.floor(sampleRate * 0.5));
-  const maxDropScanBlocks = Math.min(
+  const maxMixInBlocks = Math.min(
     Math.floor(samples.length / blockSizeHalfSec),
-    70
+    Math.ceil(maxMixInSec / 0.5) + 1
   );
+  const introBlockStart = Math.floor(introStartSec / 0.5);
   const blockRms: number[] = [];
-  let maxBlockRms = 0.0001;
+  let maxIntroBlockRms = 0.0001;
 
-  for (let b = 0; b < maxDropScanBlocks; b++) {
+  for (let b = 0; b < maxMixInBlocks; b++) {
     const start = b * blockSizeHalfSec;
     let sumSq = 0;
     for (let i = 0; i < blockSizeHalfSec; i++) {
@@ -164,38 +166,35 @@ function computeCuePoints(
     }
     const rms = Math.sqrt(sumSq / blockSizeHalfSec);
     blockRms.push(rms);
-    if (rms > maxBlockRms) maxBlockRms = rms;
+    if (rms > maxIntroBlockRms) maxIntroBlockRms = rms;
   }
 
-  const introRefBlocks = Math.min(8, blockRms.length);
-  let introAvg = 0;
-  for (let b = 0; b < introRefBlocks; b++) {
-    introAvg += blockRms[b] ?? 0;
-  }
-  introAvg = introRefBlocks > 0 ? introAvg / introRefBlocks : 0;
-
-  let dropEntrySec = introStartSec;
-  if (durationSec >= 45 && blockRms.length > 10) {
-    for (let b = 8; b < blockRms.length; b++) {
-      const val = blockRms[b] ?? 0;
-      if (val > introAvg * 1.45 && val > maxBlockRms * 0.65) {
-        dropEntrySec = Number(
-          Math.max(introStartSec, Math.min(durationSec * 0.35, b * 0.5)).toFixed(2)
-        );
-        break;
+  let mixInSec = introStartSec;
+  if (durationSec >= 35 && maxMixInSec > introStartSec + 0.5 && blockRms.length > introBlockStart + 2) {
+    const startVal = blockRms[introBlockStart] ?? 0;
+    // Si l'intro démarre très doucement (pad/ambiance), avancer au premier palier rythmique propre dans les 12s max
+    if (startVal < maxIntroBlockRms * 0.45) {
+      for (let b = introBlockStart + 1; b < blockRms.length; b++) {
+        const val = blockRms[b] ?? 0;
+        if (val >= maxIntroBlockRms * 0.55 && val > SILENCE_RMS_THRESHOLD * 2) {
+          mixInSec = Number(
+            Math.max(introStartSec, Math.min(maxMixInSec, b * 0.5)).toFixed(2)
+          );
+          break;
+        }
       }
     }
   }
 
-  // Chercher la chute d'énergie dans le dernier quart pour couper dans le groove
+  // Chercher la chute d'énergie dans le dernier tiers pour enchaîner avant que le morceau ne s'éteigne
   const totalHalfSec = Math.floor(samples.length / blockSizeHalfSec);
-  const tailScanStart = Math.max(introWindow, Math.floor(totalHalfSec * 0.72));
+  const tailScanStart = Math.max(introWindow, Math.floor(totalHalfSec * 0.67));
   let energyDropOffSec = outroEndSec;
 
   if (durationSec >= 45 && totalHalfSec - tailScanStart >= 8) {
     let midEnergySum = 0;
     let midCount = 0;
-    const midStart = Math.floor(totalHalfSec * 0.45);
+    const midStart = Math.floor(totalHalfSec * 0.4);
     const midEnd = tailScanStart;
     for (let b = midStart; b < midEnd; b++) {
       const start = b * blockSizeHalfSec;
@@ -217,7 +216,7 @@ function computeCuePoints(
         sumSq += s * s;
       }
       const rms = Math.sqrt(sumSq / blockSizeHalfSec);
-      if (midAvg > 0 && rms < midAvg * 0.42) {
+      if (midAvg > 0 && rms < midAvg * 0.45) {
         energyDropOffSec = Number(Math.max(introStartSec + 6, b * 0.5).toFixed(2));
         break;
       }
@@ -230,7 +229,7 @@ function computeCuePoints(
 
   return {
     introStartSec,
-    dropEntrySec,
+    mixInSec,
     mixOutSec: Math.min(mixOutSec, Math.max(0, outroEndSec - 2)),
     outroEndSec,
   };
@@ -268,15 +267,21 @@ function estimateBpmAndBeatgrid(
       : 0;
   const sliceLen = Math.min(samples.length - startOffset, maxSectionSamples);
 
-  // Enveloppe d'énergie par trames de ~23ms
-  const hop = Math.max(64, Math.floor(sampleRate * 0.023));
+  // Enveloppe basse-fréquence (<= 150 Hz via 2 LPF en cascade) par trames de ~20ms
+  const hop = Math.max(64, Math.floor(sampleRate * 0.02));
   const numFrames = Math.floor(sliceLen / hop);
   if (numFrames < 60) {
     return { bpm: 120, confidence: 0.25, firstBeatSec: 0, barSec: 2 };
   }
 
-  const onset = new Float32Array(numFrames);
-  let prevEnergy = 0;
+  const dt = 1 / sampleRate;
+  const rc = 1 / (2 * Math.PI * 150);
+  const alpha = dt / (rc + dt);
+  let lp1 = 0;
+  let lp2 = 0;
+
+  const bassOnset = new Float32Array(numFrames);
+  let prevBassEnergy = 0;
   let meanOnset = 0;
 
   for (let f = 0; f < numFrames; f++) {
@@ -284,26 +289,29 @@ function estimateBpmAndBeatgrid(
     let energy = 0;
     for (let i = 0; i < hop; i++) {
       const s = samples[base + i] ?? 0;
-      energy += s * s;
+      lp1 += alpha * (s - lp1);
+      lp2 += alpha * (lp1 - lp2);
+      energy += lp2 * lp2;
     }
     energy = Math.sqrt(energy / hop);
-    const diff = Math.max(0, energy - prevEnergy);
-    onset[f] = diff;
+    const diff = Math.max(0, energy - prevBassEnergy);
+    bassOnset[f] = diff;
     meanOnset += diff;
-    prevEnergy = energy;
+    prevBassEnergy = energy;
   }
 
   meanOnset /= numFrames;
   for (let f = 0; f < numFrames; f++) {
-    onset[f] = Math.max(0, (onset[f] ?? 0) - meanOnset * 0.65);
+    bassOnset[f] = Math.max(0, (bassOnset[f] ?? 0) - meanOnset * 0.65);
   }
 
   const frameRate = sampleRate / hop;
   const minLag = Math.max(4, Math.floor((60 / 162) * frameRate));
   const maxLag = Math.min(Math.floor(numFrames / 2), Math.ceil((60 / 78) * frameRate));
 
-  let bestLag = Math.round((60 / 120) * frameRate);
-  let bestScore = -1;
+  let bestLag = Math.round((60 / 112) * frameRate);
+  let bestWeightedScore = -1;
+  let bestRawScore = 0;
   let totalScore = 0;
   let lagCount = 0;
 
@@ -311,14 +319,19 @@ function estimateBpmAndBeatgrid(
     let corr = 0;
     const limit = numFrames - lag;
     for (let i = 0; i < limit; i++) {
-      corr += (onset[i] ?? 0) * (onset[i + lag] ?? 0);
+      corr += (bassOnset[i] ?? 0) * (bassOnset[i + lag] ?? 0);
     }
     corr /= Math.max(1, limit);
     totalScore += corr;
     lagCount++;
 
-    if (corr > bestScore) {
-      bestScore = corr;
+    const candidateBpm = (60 * frameRate) / lag;
+    const tempoPrior = 1 + 0.25 * Math.exp(-Math.pow((candidateBpm - 112) / 28, 2));
+    const weightedScore = corr * tempoPrior;
+
+    if (weightedScore > bestWeightedScore) {
+      bestWeightedScore = weightedScore;
+      bestRawScore = corr;
       bestLag = lag;
     }
   }
@@ -331,10 +344,10 @@ function estimateBpmAndBeatgrid(
   const beatSec = 60 / bpm;
   const barSec = Number((beatSec * 4).toFixed(3));
   const avgScore = lagCount > 0 ? totalScore / lagCount : 0;
-  const ratio = avgScore > 0 ? bestScore / avgScore : 1;
+  const ratio = avgScore > 0 ? bestRawScore / avgScore : 1;
   const confidence = Number(Math.max(0.2, Math.min(0.98, (ratio - 1) / 2.2)).toFixed(2));
 
-  // Détection de phase du beatgrid (24 phases candidates dans [0, beatSec))
+  // Détection de phase du beatgrid sur les kicks basse fréquence (24 phases candidates dans [0, beatSec))
   const sectionStartSec = startOffset / sampleRate;
   let bestPhaseInSection = 0;
   let bestPhaseEnergy = -1;
@@ -346,9 +359,9 @@ function estimateBpmAndBeatgrid(
     for (let beatT = candidateSec; beatT * frameRate < numFrames; beatT += beatSec) {
       const idx = Math.floor(beatT * frameRate);
       const localPeak = Math.max(
-        onset[Math.max(0, idx - 1)] ?? 0,
-        onset[idx] ?? 0,
-        onset[Math.min(numFrames - 1, idx + 1)] ?? 0
+        bassOnset[Math.max(0, idx - 1)] ?? 0,
+        bassOnset[idx] ?? 0,
+        bassOnset[Math.min(numFrames - 1, idx + 1)] ?? 0
       );
       score += localPeak;
     }
@@ -526,9 +539,12 @@ self.onmessage = (event: MessageEvent<AnalyzerWorkerRequest>) => {
   const beatSec = 60 / bpm;
   const cues: AudioCuePoints = {
     introStartSec: rawCues.introStartSec,
-    dropEntrySec: Math.min(
-      Math.max(0, durationSec - 4),
-      snapToBeatGrid(rawCues.dropEntrySec, firstBeatSec, beatSec)
+    mixInSec: Math.min(
+      Math.max(rawCues.introStartSec, Math.min(12, durationSec * 0.15)),
+      Math.max(
+        rawCues.introStartSec,
+        snapToBeatGrid(rawCues.mixInSec, firstBeatSec, beatSec)
+      )
     ),
     mixOutSec: Math.min(
       Math.max(0, rawCues.outroEndSec - 2),

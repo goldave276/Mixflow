@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildTransitionPlan,
+  chooseAutonomousStrategy,
   computeBeatAlignedEntrySec,
   computeEchoDelaySec,
   computeHarmonicCompatibility,
+  computePhaseLockRate,
   computeTargetPlaybackRate,
   computeTransitionCurves,
-  computeTransitionDurationFromBars,
   sortTracksHarmonically,
 } from '../autoMixBot';
 import type { AutoMixConfig, TrackAnalysis } from '../../types/music';
@@ -15,18 +16,19 @@ function makeAnalysis(
   bpm: number,
   firstBeatSec: number,
   camelotKey = '8A',
-  dropEntrySec = 16
+  mixInSec = 8,
+  confidence = 0.92
 ): TrackAnalysis {
   return {
     bpm,
-    confidence: 0.92,
+    confidence,
     firstBeatSec,
     barSec: Number(((60 / bpm) * 4).toFixed(3)),
     camelotKey,
     musicalKey: 'A minor',
     cues: {
       introStartSec: 0,
-      dropEntrySec,
+      mixInSec,
       mixOutSec: 160,
       outroEndSec: 210,
     },
@@ -36,18 +38,9 @@ function makeAnalysis(
   };
 }
 
-describe('autoMixBot 16-Bar & Harmonic DJ Engine', () => {
+describe('autoMixBot Autonomous DJ Brain & PLL', () => {
   const defaultConfig: AutoMixConfig = {
     enabled: true,
-    style: 'phrase_16',
-    transitionBars: 16,
-    transitionDurationSec: 32,
-    beatmatchEnabled: true,
-    beatPhaseSync: true,
-    harmonicTempoRamp: true,
-    maxTempoShiftRatio: 0.08,
-    skipDeadIntro: true,
-    cutBeforeOutro: true,
   };
 
   it('calcule la compatibilité harmonique sur la roue Camelot (avec wrap 12 <-> 1)', () => {
@@ -69,47 +62,82 @@ describe('autoMixBot 16-Bar & Harmonic DJ Engine', () => {
     expect(sorted.map((t) => t.id)).toEqual(['t1', 't2', 't3', 'far']);
   });
 
-  it('calcule la durée en bars et réduit proprement sur morceaux courts', () => {
-    const a120 = makeAnalysis(120, 0);
-    // 16 bars à 120 BPM = 32s (autorisé sur morceau de 220s)
-    const longTrack = computeTransitionDurationFromBars(16, 220, a120);
-    expect(longTrack.effectiveBars).toBe(16);
-    expect(longTrack.durationSec).toBe(32);
+  it('choisit automatiquement harmonic_blend, tight_swap ou echo_cut selon le duo de pistes', () => {
+    const a112 = makeAnalysis(112, 0, '11A');
+    const b115Compat = makeAnalysis(115, 0, '12A');
+    const harmonic = chooseAutonomousStrategy(a112, b115Compat, 200, false);
+    expect(harmonic.strategy).toBe('harmonic_blend');
+    expect(harmonic.bars).toBe(8);
 
-    // Sur une piste démo de 32s (max 45% = 14.4s), 16 bars est réduit à 4 bars (8s)
-    const shortTrack = computeTransitionDurationFromBars(16, 32, a120);
-    expect(shortTrack.effectiveBars).toBe(4);
-    expect(shortTrack.durationSec).toBe(8);
+    const b118Clash = makeAnalysis(118, 0, '5B');
+    const tight = chooseAutonomousStrategy(a112, b118Clash, 200, false);
+    expect(tight.strategy).toBe('tight_swap');
+    expect(tight.bars).toBe(4);
+
+    const b132Far = makeAnalysis(132, 0, '11A');
+    const echo = chooseAutonomousStrategy(a112, b132Far, 200, false);
+    expect(echo.strategy).toBe('echo_cut');
+    expect(echo.bars).toBe(2);
+
+    const lowConf = makeAnalysis(114, 0, '11A', 8, 0.25);
+    const fallbackEcho = chooseAutonomousStrategy(a112, lowConf, 200, false);
+    expect(fallbackEcho.strategy).toBe('echo_cut');
+    expect(fallbackEcho.bars).toBe(2);
   });
 
-  it('borne le ratio de beatmatch à ±maxTempoShiftRatio', () => {
-    expect(computeTargetPlaybackRate(120, 120, true, 0.08)).toBe(1);
-    expect(computeTargetPlaybackRate(113, 119, true, 0.08)).toBeCloseTo(0.9496, 3);
-    expect(computeTargetPlaybackRate(160, 100, true, 0.08)).toBe(1.08);
-    expect(computeTargetPlaybackRate(124, 120, false, 0.08)).toBe(1);
+  it('corrige la dérive de phase des kicks en temps réel via la boucle PLL', () => {
+    const fromA = makeAnalysis(120, 0, '8A');
+    const toB = makeAnalysis(120, 0, '8A');
+
+    // En phase (< 0.018 beat d'écart) : aucune correction
+    expect(computePhaseLockRate(1, 10.002, 10.0, fromA, toB)).toBe(1);
+
+    // Deck B en retard de phase (-0.1 beat) -> légère accélération (> 1)
+    const faster = computePhaseLockRate(1, 10.2, 10.1, fromA, toB);
+    expect(faster).toBeGreaterThan(1);
+    expect(faster).toBeLessThanOrEqual(1.05);
+
+    // Deck B en avance de phase (+0.1 beat) -> léger ralentissement (< 1)
+    const slower = computePhaseLockRate(1, 10.1, 10.2, fromA, toB);
+    expect(slower).toBeLessThan(1);
+    expect(slower).toBeGreaterThanOrEqual(0.95);
   });
 
-  it('calcule un délai Echo-Out synchronisé au BPM et aligne la phase des kicks', () => {
+  it('borne le ratio de beatmatch à ±7.5%', () => {
+    expect(computeTargetPlaybackRate(120, 120, true, 0.075)).toBe(1);
+    expect(computeTargetPlaybackRate(113, 119, true, 0.075)).toBeCloseTo(0.9496, 3);
+    expect(computeTargetPlaybackRate(160, 100, true, 0.075)).toBe(1.075);
+  });
+
+  it('calcule un délai Echo-Out synchronisé au BPM et aligne le point mixInSec sur le beat', () => {
     expect(computeEchoDelaySec(120, 0.5)).toBe(0.25);
 
     const fromA = makeAnalysis(120, 0, '2A');
-    const toB = makeAnalysis(120, 0, '2A', 16);
-    const entry = computeBeatAlignedEntrySec({
+    const toB = makeAnalysis(120, 0, '2A', 8);
+    const blendEntry = computeBeatAlignedEntrySec({
       deckACurrentTime: 10.25,
       toDurationSec: 210,
       fromAnalysis: fromA,
       toAnalysis: toB,
-      skipDeadIntro: true,
-      beatPhaseSync: true,
+      strategy: 'harmonic_blend',
     });
-    expect(entry).toBeCloseTo(16.25, 2);
+    expect(blendEntry).toBeCloseTo(8.25, 2);
+
+    const cutEntry = computeBeatAlignedEntrySec({
+      deckACurrentTime: 10.25,
+      toDurationSec: 210,
+      fromAnalysis: fromA,
+      toAnalysis: toB,
+      strategy: 'echo_cut',
+    });
+    expect(cutEntry).toBe(0);
   });
 
-  it('construit un plan de transition respectant la fenêtre en bars', () => {
+  it('construit un plan autonome adapté aux pistes et au mode test rapide', () => {
     const fromA = makeAnalysis(113, 0.1, '11A');
-    const toB = makeAnalysis(119, 0.2, '12A');
+    const toB = makeAnalysis(118, 0.2, '12A');
 
-    const plan = buildTransitionPlan({
+    const normalPlan = buildTransitionPlan({
       fromDeck: 'A',
       toDeck: 'B',
       config: defaultConfig,
@@ -118,42 +146,48 @@ describe('autoMixBot 16-Bar & Harmonic DJ Engine', () => {
       toAnalysis: toB,
     });
 
-    expect(plan.style).toBe('phrase_16');
-    expect(plan.transitionBars).toBe(16);
-    expect(plan.durationSec).toBeCloseTo(33.98, 1);
-    expect(plan.targetPlaybackRate).toBeCloseTo(113 / 119, 3);
+    expect(normalPlan.strategy).toBe('harmonic_blend');
+    expect(normalPlan.bars).toBe(8);
+    expect(normalPlan.targetPlaybackRate).toBeCloseTo(113 / 118, 3);
+
+    const quickPlan = buildTransitionPlan({
+      fromDeck: 'A',
+      toDeck: 'B',
+      config: defaultConfig,
+      fromDurationSec: 220,
+      fromAnalysis: fromA,
+      toAnalysis: toB,
+      isManualQuickTest: true,
+    });
+    expect(quickPlan.bars).toBe(4);
   });
 
-  it('exécute les 3 courbes phrase_16 avec Bass-Swap vertical à la barre 8', () => {
-    const beforeSwap = computeTransitionCurves(0.4, 'phrase_16');
-    expect(beforeSwap.outGain).toBe(1);
-    expect(beforeSwap.inGain).toBeGreaterThan(0.8);
-    expect(beforeSwap.outLowDb).toBe(0);
-    expect(beforeSwap.inLowDb).toBe(-26);
+  it('génère des courbes avec véritable Bass-Kill HPF 250 Hz et creux vocal -7 dB', () => {
+    const preSwap = computeTransitionCurves(0.25, 'harmonic_blend');
+    expect(preSwap.outBassCutHz).toBe(20);
+    expect(preSwap.inBassCutHz).toBe(250);
+    expect(preSwap.inVocalMidDb).toBe(-7);
+    expect(preSwap.outVocalMidDb).toBe(0);
 
-    const afterSwap = computeTransitionCurves(0.55, 'phrase_16');
-    expect(afterSwap.outGain).toBe(1);
-    expect(afterSwap.inGain).toBe(1);
-    expect(afterSwap.outLowDb).toBe(-26);
-    expect(afterSwap.inLowDb).toBe(0);
+    const postSwap = computeTransitionCurves(0.75, 'harmonic_blend');
+    expect(postSwap.outBassCutHz).toBeGreaterThan(250);
+    expect(postSwap.inBassCutHz).toBe(20);
+    expect(postSwap.outVocalMidDb).toBe(-7);
+    expect(postSwap.inVocalMidDb).toBe(0);
+    expect(postSwap.outEchoSend).toBeGreaterThan(0);
 
-    const exitTail = computeTransitionCurves(0.9, 'phrase_16');
-    expect(exitTail.outGain).toBeLessThan(0.4);
-    expect(exitTail.inGain).toBe(1);
-    expect(exitTail.outEchoSend).toBeGreaterThan(0);
-  });
+    const tightSwap = computeTransitionCurves(0.45, 'tight_swap');
+    expect(tightSwap.outBassCutHz).toBeGreaterThan(20);
+    expect(tightSwap.inBassCutHz).toBeLessThan(250);
 
-  it('pilote les courbes bass_swap, echo_drop et smooth_fade', () => {
-    const eqSwap = computeTransitionCurves(0.5, 'bass_swap');
-    expect(eqSwap.outLowDb).toBeCloseTo(-12, 1);
-    expect(eqSwap.inLowDb).toBeCloseTo(-12, 1);
+    const echoCutSweep = computeTransitionCurves(0.45, 'echo_cut');
+    expect(echoCutSweep.inGain).toBe(0);
+    expect(echoCutSweep.outEchoSend).toBeGreaterThan(0.5);
+    expect(echoCutSweep.outBassCutHz).toBeGreaterThan(1000);
 
-    const echoCut = computeTransitionCurves(0.6, 'echo_drop');
-    expect(echoCut.outGain).toBe(0);
-    expect(echoCut.outEchoSend).toBe(0.8);
-
-    const fade = computeTransitionCurves(0.5, 'smooth_fade');
-    expect(fade.outEchoSend).toBe(0);
-    expect(fade.outGain).toBeCloseTo(Math.SQRT1_2, 3);
+    const echoCutDone = computeTransitionCurves(0.8, 'echo_cut');
+    expect(echoCutDone.outGain).toBe(0);
+    expect(echoCutDone.inGain).toBe(1);
+    expect(echoCutDone.inBassCutHz).toBe(20);
   });
 });

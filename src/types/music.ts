@@ -11,20 +11,14 @@ export type AsyncState<T, E = string> =
 
 export type DeckId = 'A' | 'B';
 
-export type TransitionBars = 4 | 8 | 16;
-
-export type TransitionStyle =
-  | 'phrase_16'
-  | 'bass_swap'
-  | 'echo_drop'
-  | 'smooth_fade';
+export type AutoStrategy = 'harmonic_blend' | 'tight_swap' | 'echo_cut';
 
 export interface AudioCuePoints {
   /** Début réel du signal utile (silence d'intro ignoré), en secondes */
   readonly introStartSec: number;
-  /** Point d'entrée énergie / Drop recommandé pour skipper l'intro molle, en secondes */
-  readonly dropEntrySec: number;
-  /** Point recommandé pour couper en zone d'énergie et démarrer la transition, en secondes */
+  /** Point d'entrée rythmique propre (avant la voix principale), en secondes */
+  readonly mixInSec: number;
+  /** Point recommandé pour démarrer la transition avant chute d'énergie, en secondes */
   readonly mixOutSec: number;
   /** Fin réelle du signal utile (silence d'outro ignoré), en secondes */
   readonly outroEndSec: number;
@@ -111,25 +105,17 @@ export interface DeckSnapshot {
 export interface BotTransitionPlan {
   readonly fromDeck: DeckId;
   readonly toDeck: DeckId;
-  readonly style: TransitionStyle;
-  readonly transitionBars: TransitionBars;
+  readonly strategy: AutoStrategy;
+  readonly bars: number;
   readonly durationSec: number;
   readonly triggerAtSec: number;
   readonly targetPlaybackRate: number;
   readonly echoDelaySec: number;
   readonly isActive: boolean;
   readonly progress: number;
+  readonly reason: string;
 }
 
 export interface AutoMixConfig {
   readonly enabled: boolean;
-  readonly style: TransitionStyle;
-  readonly transitionBars: TransitionBars;
-  readonly transitionDurationSec: number;
-  readonly beatmatchEnabled: boolean;
-  readonly beatPhaseSync: boolean;
-  readonly harmonicTempoRamp: boolean;
-  readonly maxTempoShiftRatio: number;
-  readonly skipDeadIntro: boolean;
-  readonly cutBeforeOutro: boolean;
 }
