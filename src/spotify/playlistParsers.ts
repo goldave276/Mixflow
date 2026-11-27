@@ -233,15 +233,18 @@ interface JsonTrackLike {
   readonly duration_ms?: unknown;
   readonly durationMs?: unknown;
   readonly track?: unknown;
+  readonly item?: unknown;
 }
 
 function normalizeJsonTrack(raw: unknown, index: number): SpotifyTrackMeta | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const obj = raw as JsonTrackLike;
   const target =
-    typeof obj.track === 'object' && obj.track !== null
-      ? (obj.track as JsonTrackLike)
-      : obj;
+    typeof obj.item === 'object' && obj.item !== null
+      ? (obj.item as JsonTrackLike)
+      : typeof obj.track === 'object' && obj.track !== null
+        ? (obj.track as JsonTrackLike)
+        : obj;
 
   const titleRaw =
     typeof target.title === 'string'

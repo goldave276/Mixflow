@@ -32,6 +32,7 @@ interface SpotifyPlaylistsApiResponse {
   readonly items?: readonly {
     readonly id?: string;
     readonly name?: string;
+    readonly items?: { readonly total?: number };
     readonly tracks?: { readonly total?: number };
     readonly owner?: { readonly display_name?: string };
     readonly images?: readonly { readonly url?: string }[];
@@ -39,19 +40,22 @@ interface SpotifyPlaylistsApiResponse {
   readonly next?: string | null;
 }
 
+interface SpotifyApiTrackObject {
+  readonly id?: string | null;
+  readonly name?: string;
+  readonly duration_ms?: number;
+  readonly artists?: readonly { readonly name?: string }[];
+  readonly album?: {
+    readonly name?: string;
+    readonly images?: readonly { readonly url?: string }[];
+  };
+  readonly external_ids?: { readonly isrc?: string };
+}
+
 interface SpotifyTrackApiResponse {
   readonly items?: readonly {
-    readonly track?: {
-      readonly id?: string | null;
-      readonly name?: string;
-      readonly duration_ms?: number;
-      readonly artists?: readonly { readonly name?: string }[];
-      readonly album?: {
-        readonly name?: string;
-        readonly images?: readonly { readonly url?: string }[];
-      };
-      readonly external_ids?: { readonly isrc?: string };
-    } | null;
+    readonly item?: SpotifyApiTrackObject | null;
+    readonly track?: SpotifyApiTrackObject | null;
   }[];
   readonly next?: string | null;
 }
@@ -227,7 +231,18 @@ async function fetchSpotifyJson<T>(url: string, accessToken: string): Promise<T>
     throw new Error('Session Spotify expirée. Reconnecte-toi.');
   }
   if (!response.ok) {
-    throw new Error(`Erreur API Spotify (${response.status})`);
+    let detail = '';
+    try {
+      const errBody = (await response.json()) as {
+        readonly error?: { readonly message?: string };
+      };
+      if (typeof errBody.error?.message === 'string' && errBody.error.message.trim()) {
+        detail = ` : ${errBody.error.message.trim()}`;
+      }
+    } catch {
+      // Corps non-JSON ignoré
+    }
+    throw new Error(`Erreur API Spotify (${response.status})${detail}`);
   }
   return (await response.json()) as T;
 }
@@ -249,7 +264,7 @@ export async function fetchUserPlaylists(
       playlists.push({
         id: item.id,
         name: item.name,
-        trackCount: item.tracks?.total ?? 0,
+        trackCount: item.items?.total ?? item.tracks?.total ?? 0,
         ownerName: item.owner?.display_name ?? 'Spotify',
         imageUrl: firstImage,
       });
@@ -265,7 +280,7 @@ export async function fetchPlaylistTracks(
   playlistId: string
 ): Promise<readonly SpotifyTrackMeta[]> {
   const tracks: SpotifyTrackMeta[] = [];
-  let nextUrl: string | null = `${SPOTIFY_API_BASE}/playlists/${encodeURIComponent(playlistId)}/tracks?limit=100`;
+  let nextUrl: string | null = `${SPOTIFY_API_BASE}/playlists/${encodeURIComponent(playlistId)}/items?limit=50`;
 
   while (nextUrl && tracks.length < 500) {
     const data: SpotifyTrackApiResponse = await fetchSpotifyJson<SpotifyTrackApiResponse>(
@@ -273,7 +288,7 @@ export async function fetchPlaylistTracks(
       accessToken
     );
     for (const entry of data.items ?? []) {
-      const tr = entry.track;
+      const tr = entry.item ?? entry.track;
       if (!tr || !tr.name) continue;
       const artists = (tr.artists ?? [])
         .map((a) => a.name ?? '')

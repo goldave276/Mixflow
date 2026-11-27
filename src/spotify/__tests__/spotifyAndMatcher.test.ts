@@ -47,6 +47,29 @@ describe('playlistParsers', () => {
     expect(playlist.tracks[0]?.meta.artists).toEqual(['Pulse Collective']);
   });
 
+  it('parse le schéma Spotify 2026 imbriqué avec clé item', () => {
+    const json = JSON.stringify({
+      name: 'Afro rap franglais',
+      items: [
+        {
+          item: {
+            id: 'sp_2026',
+            name: 'Lomé Sunset Groove',
+            duration_ms: 195000,
+            artists: [{ name: 'Kofi' }],
+            album: { name: 'Studio 228' },
+          },
+        },
+      ],
+    });
+
+    const playlist = parseSpotifyJson(json);
+    expect(playlist.name).toBe('Afro rap franglais');
+    expect(playlist.tracks).toHaveLength(1);
+    expect(playlist.tracks[0]?.meta.title).toBe('Lomé Sunset Groove');
+    expect(playlist.tracks[0]?.meta.artists).toEqual(['Kofi']);
+  });
+
   it('rejette un CSV vide avec erreur explicite', () => {
     expect(() => parseExportifyCsv('   ')).toThrow(/vide/i);
   });
