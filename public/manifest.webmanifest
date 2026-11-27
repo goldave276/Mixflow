@@ -1,7 +1,7 @@
 {
-  "name": "MixFlow — DJ AutoMix PWA",
+  "name": "MixFlow — Console DJ AutoMix PWA",
   "short_name": "MixFlow",
-  "description": "Importe tes playlists Spotify, associe tes fichiers locaux hors-ligne et laisse le Bot DJ enchaîner les transitions.",
+  "description": "Lecteur audio offline-first avec Bot DJ Beat-Phase Sync, Beat-Loop et Echo-Out synchronisé au BPM.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0b0d14",

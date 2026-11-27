@@ -6,29 +6,9 @@ import {
   type EngineState,
   type QueueEntry,
 } from './audio/dualDeckEngine';
-import {
-  SpotifyPlayerEngine,
-  type SpotifyEngineState,
-} from './audio/spotifyPlayerEngine';
 import { BotSettingsPanel } from './components/BotSettingsPanel';
-import {
-  DeckPlayer,
-  type DeckPlayerViewState,
-} from './components/DeckPlayer';
+import { DeckPlayer } from './components/DeckPlayer';
 import { PlaylistView } from './components/PlaylistView';
-import { SpotifyImportModal } from './components/SpotifyImportModal';
-import {
-  getStoredSpotifyClientId,
-  getStoredSpotifySession,
-  handleSpotifyCallback,
-  startSpotifyLogin,
-  type SpotifySession,
-} from './spotify/spotifyAuth';
-import {
-  matchTrackToAssets,
-  parseFileNameMetadata,
-  rematchPlaylist,
-} from './spotify/trackMatcher';
 import {
   DEFAULT_AUTOMIX_CONFIG,
   deletePlaylist,
@@ -44,16 +24,19 @@ import { getStorageQuota, saveAudioBlob } from './storage/opfsStore';
 import type {
   AsyncState,
   AutoMixConfig,
-  ImportedPlaylist,
   LocalAudioAsset,
+  MixPlaylist,
   PlaylistTrackItem,
 } from './types/music';
+import { parseFileDisplayMeta } from './utils/fileMeta';
 
-function createAssetId(): string {
+const LOCAL_LIBRARY_PLAYLIST_ID = 'pl_local_library';
+
+function createUniqueId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `asset_${crypto.randomUUID()}`;
+    return `${prefix}_${crypto.randomUUID()}`;
   }
-  return `asset_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 }
 
 function formatBytes(bytes: number): string {
@@ -62,108 +45,27 @@ function formatBytes(bytes: number): string {
   return `${mb.toFixed(1)} Mo`;
 }
 
-const LOCAL_LIBRARY_PLAYLIST_ID = 'pl_local_library';
+function assetToTrackItem(asset: LocalAudioAsset, itemIdPrefix = 'local'): PlaylistTrackItem {
+  return {
+    itemId: `${itemIdPrefix}_${asset.assetId}`,
+    meta: {
+      id: asset.assetId,
+      title: asset.title,
+      artists: [asset.artist],
+      album: 'Bibliothèque hors-ligne',
+      durationMs: Math.round(asset.durationSec * 1000),
+    },
+    assetId: asset.assetId,
+  };
+}
 
-function buildLocalLibraryPlaylist(
-  localAssets: readonly LocalAudioAsset[]
-): ImportedPlaylist {
+function buildLocalLibraryPlaylist(localAssets: readonly LocalAudioAsset[]): MixPlaylist {
   return {
     id: LOCAL_LIBRARY_PLAYLIST_ID,
     name: 'Mes fichiers locaux',
-    source: 'local_folder',
-    importedAt: Date.now(),
-    tracks: localAssets.map((asset) => {
-      const cleanName = asset.fileName
-        .replace(/\.(mp3|m4a|aac|flac|wav|ogg|opus|webm)$/i, '')
-        .replace(/^\d{1,3}[\s._-]+/, '')
-        .trim();
-      const parts = cleanName.split(/\s+[-–—]\s+/);
-      const hasArtist = parts.length >= 2 && (parts[0]?.trim().length ?? 0) > 0;
-      const artist = hasArtist ? (parts[0]?.trim() ?? 'Fichier local') : 'Fichier local';
-      const title = hasArtist ? parts.slice(1).join(' - ').trim() || cleanName : cleanName;
-
-      return {
-        itemId: `local_${asset.assetId}`,
-        meta: {
-          spotifyId: `local_${asset.assetId}`,
-          title: title || asset.fileName,
-          artists: [artist],
-          album: 'Bibliothèque hors-ligne',
-          durationMs: Math.round(asset.durationSec * 1000),
-        },
-        matchStatus: 'matched_exact',
-        matchScore: 1,
-        localAssetId: asset.assetId,
-      };
-    }),
-  };
-}
-
-function toLocalPlayerViewState(state: EngineState): DeckPlayerViewState {
-  const next =
-    state.currentIndex >= 0
-      ? state.queue[state.currentIndex + 1]
-      : undefined;
-  return {
-    activeDeck: state.activeDeck,
-    queueCount: state.queue.length,
-    currentIndex: state.currentIndex,
-    nextPreview: next ? { title: next.title, artist: next.artist } : undefined,
-    decks: state.decks,
-    transition: state.transition,
-    botStatusLabel: state.botStatusLabel,
-    error: state.error,
-  };
-}
-
-function toSpotifyPlayerViewState(sp: SpotifyEngineState): DeckPlayerViewState {
-  const hasTrack = sp.title !== undefined;
-  const activeState = sp.isPlaying ? 'playing' : hasTrack ? 'paused' : 'empty';
-
-  return {
-    activeDeck: 'A',
-    queueCount: sp.queueCount,
-    currentIndex: sp.currentIndex,
-    nextPreview: sp.nextTitle
-      ? { title: sp.nextTitle, artist: sp.nextArtist ?? '' }
-      : undefined,
-    decks: {
-      A: {
-        deckId: 'A',
-        state: activeState,
-        title: sp.title,
-        artist: sp.artist,
-        currentTimeSec: sp.positionSec,
-        durationSec: sp.durationSec,
-        playbackRate: 1,
-        gain: sp.volume,
-      },
-      B: {
-        deckId: 'B',
-        state: sp.nextTitle ? 'ready' : 'empty',
-        title: sp.nextTitle,
-        artist: sp.nextArtist,
-        currentTimeSec: 0,
-        durationSec: 0,
-        playbackRate: 1,
-        gain: sp.fadePhase === 'fading_out' ? sp.fadeProgress : 0,
-      },
-    },
-    transition:
-      sp.durationSec > 12 && sp.nextTitle
-        ? {
-            fromDeck: 'A',
-            toDeck: 'B',
-            style: 'smooth_fade',
-            durationSec: sp.fadeDurationSec,
-            triggerAtSec: sp.triggerAtSec,
-            targetPlaybackRate: 1,
-            isActive: sp.fadePhase !== 'none',
-            progress: sp.fadeProgress,
-          }
-        : null,
-    botStatusLabel: sp.botStatusLabel,
-    error: sp.error,
+    source: 'local_library',
+    createdAt: Date.now(),
+    tracks: localAssets.map((asset) => assetToTrackItem(asset)),
   };
 }
 
@@ -174,32 +76,19 @@ export function App() {
   }
   const engine = engineRef.current;
 
-  const spotifyEngineRef = useRef<SpotifyPlayerEngine | null>(null);
-  if (!spotifyEngineRef.current) {
-    spotifyEngineRef.current = new SpotifyPlayerEngine(DEFAULT_AUTOMIX_CONFIG);
-  }
-  const spotifyEngine = spotifyEngineRef.current;
-
   const [engineState, setEngineState] = useState<EngineState>(() => engine.getState());
-  const [spotifyState, setSpotifyState] = useState<SpotifyEngineState>(() =>
-    spotifyEngine.getState()
-  );
-  const [playbackMode, setPlaybackMode] = useState<'local' | 'spotify'>('local');
   const [config, setConfig] = useState<AutoMixConfig>(DEFAULT_AUTOMIX_CONFIG);
   const [playlistsState, setPlaylistsState] = useState<
-    AsyncState<readonly ImportedPlaylist[]>
+    AsyncState<readonly MixPlaylist[]>
   >({ status: 'loading' });
   const [assets, setAssets] = useState<readonly LocalAudioAsset[]>([]);
   const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
-  const [isImportOpen, setIsImportOpen] = useState(false);
-  const [spotifySession, setSpotifySession] = useState<SpotifySession | null>(() =>
-    getStoredSpotifySession()
-  );
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [storageUsedBytes, setStorageUsedBytes] = useState<number>(0);
   const [ingestionProgress, setIngestionProgress] = useState<string | null>(null);
+  const [isGeneratingDemo, setIsGeneratingDemo] = useState<boolean>(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
 
   const refreshQuota = useCallback(async () => {
@@ -209,22 +98,11 @@ export function App() {
 
   useEffect(() => {
     const unsubscribe = engine.subscribe(setEngineState);
-    const unsubSpotify = spotifyEngine.subscribe(setSpotifyState);
     return () => {
       unsubscribe();
-      unsubSpotify();
       engine.dispose();
-      spotifyEngine.disconnect();
     };
-  }, [engine, spotifyEngine]);
-
-  useEffect(() => {
-    if (isOnline && spotifySession?.hasPlaybackScopes) {
-      void spotifyEngine.connect(
-        () => getStoredSpotifySession()?.accessToken ?? null
-      );
-    }
-  }, [isOnline, spotifySession, spotifyEngine]);
+  }, [engine]);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -259,7 +137,6 @@ export function App() {
 
         setConfig(loadedConfig);
         engine.setConfig(loadedConfig);
-        spotifyEngine.setConfig(loadedConfig);
         setAssets(loadedAssets);
         setPlaylistsState(
           loadedPlaylists.length > 0
@@ -270,12 +147,6 @@ export function App() {
           setActivePlaylistId(loadedPlaylists[0].id);
         }
         await refreshQuota();
-
-        const callbackSession = await handleSpotifyCallback();
-        if (!cancelled && callbackSession) {
-          setSpotifySession(callbackSession);
-          setIsImportOpen(true);
-        }
       } catch (err) {
         if (cancelled) return;
         const message =
@@ -289,7 +160,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [engine, spotifyEngine, refreshQuota]);
+  }, [engine, refreshQuota]);
 
   const activePlaylist = useMemo(() => {
     if (playlistsState.status !== 'success') return null;
@@ -305,14 +176,12 @@ export function App() {
     const byId = new Map(assets.map((a) => [a.assetId, a]));
     const entries: QueueEntry[] = [];
     for (const item of activePlaylist.tracks) {
-      if (!item.localAssetId) continue;
-      const asset = byId.get(item.localAssetId);
+      const asset = byId.get(item.assetId);
       if (!asset) continue;
       entries.push({
         itemId: item.itemId,
         title: item.meta.title,
         artist: item.meta.artists.join(', '),
-        coverUrl: item.meta.coverUrl,
         asset,
       });
     }
@@ -326,21 +195,8 @@ export function App() {
   const handleConfigChange = (next: AutoMixConfig) => {
     setConfig(next);
     engine.setConfig(next);
-    spotifyEngine.setConfig(next);
     void saveAutoMixConfig(next);
   };
-
-  const rematchAndPersistAllPlaylists = useCallback(
-    async (nextAssets: readonly LocalAudioAsset[]) => {
-      const current = await getAllPlaylists();
-      const updated = current.map((pl) => rematchPlaylist(pl, nextAssets));
-      await Promise.all(updated.map((pl) => savePlaylist(pl)));
-      setPlaylistsState(
-        updated.length > 0 ? { status: 'success', data: updated } : { status: 'empty' }
-      );
-    },
-    []
-  );
 
   const ingestLocalFiles = useCallback(
     async (files: readonly File[]) => {
@@ -357,18 +213,17 @@ export function App() {
       setGlobalError(null);
       const nextAssets = [...assets];
 
-      // Traitement séquentiel (1 fichier à la fois) pour préserver la RAM sur mobile
       for (let i = 0; i < audioFiles.length; i++) {
         const file = audioFiles[i];
         if (!file) continue;
 
         setIngestionProgress(
-          `Analyse offline ${i + 1}/${audioFiles.length} : ${file.name}`
+          `Analyse Beatgrid ${i + 1}/${audioFiles.length} : ${file.name}`
         );
 
-        const assetId = createAssetId();
+        const assetId = createUniqueId('asset');
         const opfsPath = await saveAudioBlob(assetId, file);
-        const parsed = parseFileNameMetadata(file.name);
+        const parsed = parseFileDisplayMeta(file.name);
 
         const baseAsset: LocalAudioAsset = {
           assetId,
@@ -377,8 +232,8 @@ export function App() {
           sizeBytes: file.size,
           durationSec: 0,
           opfsPath,
-          titleNormalized: parsed.title,
-          artistNormalized: parsed.artist,
+          title: parsed.title,
+          artist: parsed.artist,
         };
         await saveAsset(baseAsset);
 
@@ -394,66 +249,93 @@ export function App() {
       }
 
       setAssets(nextAssets);
-      const localPlaylist = buildLocalLibraryPlaylist(nextAssets);
-      await savePlaylist(localPlaylist);
-      await rematchAndPersistAllPlaylists(nextAssets);
+      await savePlaylist(buildLocalLibraryPlaylist(nextAssets));
+      const all = await getAllPlaylists();
+      setPlaylistsState({ status: 'success', data: all });
       setActivePlaylistId(LOCAL_LIBRARY_PLAYLIST_ID);
-      void spotifyEngine.pause();
-      setPlaybackMode('local');
       await refreshQuota();
       setIngestionProgress(null);
     },
-    [assets, refreshQuota, rematchAndPersistAllPlaylists, spotifyEngine]
+    [assets, refreshQuota]
   );
 
-  const handlePlaylistImported = async (imported: ImportedPlaylist) => {
-    const matched = rematchPlaylist(imported, assets);
-    await savePlaylist(matched);
-    const all = await getAllPlaylists();
-    setPlaylistsState({ status: 'success', data: all });
-    setActivePlaylistId(matched.id);
+  const handleLoadDemoPack = async () => {
+    setIsGeneratingDemo(true);
+    setGlobalError(null);
+    try {
+      const { playlistName, files } = await generateDemoPack();
+      const nextAssets = [...assets];
+      const demoItems: PlaylistTrackItem[] = [];
+
+      for (let i = 0; i < files.length; i++) {
+        const entry = files[i];
+        if (!entry) continue;
+        setIngestionProgress(`Synthèse piste Club ${i + 1}/${files.length}…`);
+        const assetId = createUniqueId('asset');
+        const opfsPath = await saveAudioBlob(assetId, entry.file);
+        const baseAsset: LocalAudioAsset = {
+          assetId,
+          fileName: entry.file.name,
+          mimeType: entry.file.type,
+          sizeBytes: entry.file.size,
+          durationSec: 32,
+          opfsPath,
+          title: entry.meta.title,
+          artist: entry.meta.artists[0] ?? 'MixFlow Studio',
+        };
+        await saveAsset(baseAsset);
+        const { durationSec, analysis } = await analyzeAudioBlob(entry.file);
+        const analyzed =
+          (await updateAssetAnalysis(assetId, analysis, durationSec)) ?? {
+            ...baseAsset,
+            durationSec,
+            analysis,
+          };
+        nextAssets.push(analyzed);
+        demoItems.push({
+          itemId: createUniqueId('demo_item'),
+          meta: entry.meta,
+          assetId: analyzed.assetId,
+        });
+      }
+
+      const demoPlaylist: MixPlaylist = {
+        id: createUniqueId('pl_demo'),
+        name: playlistName,
+        source: 'demo',
+        createdAt: Date.now(),
+        tracks: demoItems,
+      };
+      await savePlaylist(demoPlaylist);
+      await savePlaylist(buildLocalLibraryPlaylist(nextAssets));
+
+      setAssets(nextAssets);
+      const all = await getAllPlaylists();
+      setPlaylistsState({ status: 'success', data: all });
+      setActivePlaylistId(demoPlaylist.id);
+      await refreshQuota();
+    } catch (err) {
+      setGlobalError(
+        err instanceof Error ? err.message : 'Erreur création Pack Démo.'
+      );
+    } finally {
+      setIsGeneratingDemo(false);
+      setIngestionProgress(null);
+    }
   };
 
-  const handleLoadDemoPack = async () => {
-    const { playlist, files } = await generateDemoPack();
-    const createdAssets: LocalAudioAsset[] = [...assets];
-
-    for (let i = 0; i < files.length; i++) {
-      const entry = files[i];
-      if (!entry) continue;
-      setIngestionProgress(`Préparation piste démo ${i + 1}/${files.length}…`);
-      const assetId = createAssetId();
-      const opfsPath = await saveAudioBlob(assetId, entry.file);
-      const parsed = parseFileNameMetadata(entry.file.name);
-      const baseAsset: LocalAudioAsset = {
-        assetId,
-        fileName: entry.file.name,
-        mimeType: entry.file.type,
-        sizeBytes: entry.file.size,
-        durationSec: 32,
-        opfsPath,
-        titleNormalized: parsed.title,
-        artistNormalized: parsed.artist,
-      };
-      await saveAsset(baseAsset);
-      const { durationSec, analysis } = await analyzeAudioBlob(entry.file);
-      const analyzed =
-        (await updateAssetAnalysis(assetId, analysis, durationSec)) ?? {
-          ...baseAsset,
-          durationSec,
-          analysis,
-        };
-      createdAssets.push(analyzed);
-    }
-
-    setAssets(createdAssets);
-    const matched = rematchPlaylist(playlist, createdAssets);
-    await savePlaylist(matched);
+  const handleCreatePlaylist = async (name: string) => {
+    const newPlaylist: MixPlaylist = {
+      id: createUniqueId('pl_custom'),
+      name,
+      source: 'custom',
+      createdAt: Date.now(),
+      tracks: [],
+    };
+    await savePlaylist(newPlaylist);
     const all = await getAllPlaylists();
     setPlaylistsState({ status: 'success', data: all });
-    setActivePlaylistId(matched.id);
-    await refreshQuota();
-    setIngestionProgress(null);
+    setActivePlaylistId(newPlaylist.id);
   };
 
   const handleDeletePlaylist = async (id: string) => {
@@ -467,26 +349,37 @@ export function App() {
     }
   };
 
-  const handleManualLink = async (itemId: string, assetId: string) => {
-    if (!activePlaylist) return;
+  const handleAddTrackToPlaylist = async (playlistId: string, assetId: string) => {
+    if (playlistsState.status !== 'success') return;
+    const targetPlaylist = playlistsState.data.find((p) => p.id === playlistId);
     const asset = assets.find((a) => a.assetId === assetId);
-    if (!asset) return;
+    if (!targetPlaylist || !asset) return;
 
-    const updatedPlaylist: ImportedPlaylist = {
-      ...activePlaylist,
-      tracks: activePlaylist.tracks.map((item) => {
-        if (item.itemId !== itemId) return item;
-        const score = matchTrackToAssets(item.meta, [asset]).matchScore;
-        return {
-          ...item,
-          localAssetId: asset.assetId,
-          matchStatus: 'matched_exact',
-          matchScore: Math.max(0.85, score),
-        };
-      }),
+    const updated: MixPlaylist = {
+      ...targetPlaylist,
+      tracks: [
+        ...targetPlaylist.tracks,
+        assetToTrackItem(asset, createUniqueId('item')),
+      ],
     };
+    await savePlaylist(updated);
+    const all = await getAllPlaylists();
+    setPlaylistsState({ status: 'success', data: all });
+  };
 
-    await savePlaylist(updatedPlaylist);
+  const handleRemoveTrackFromPlaylist = async (
+    playlistId: string,
+    itemId: string
+  ) => {
+    if (playlistsState.status !== 'success') return;
+    const targetPlaylist = playlistsState.data.find((p) => p.id === playlistId);
+    if (!targetPlaylist) return;
+
+    const updated: MixPlaylist = {
+      ...targetPlaylist,
+      tracks: targetPlaylist.tracks.filter((t) => t.itemId !== itemId),
+    };
+    await savePlaylist(updated);
     const all = await getAllPlaylists();
     setPlaylistsState({ status: 'success', data: all });
   };
@@ -494,68 +387,19 @@ export function App() {
   const handlePlayItem = (item: PlaylistTrackItem) => {
     const queueIdx = queueEntries.findIndex((q) => q.itemId === item.itemId);
     if (queueIdx !== -1) {
-      void spotifyEngine.pause();
-      setPlaybackMode('local');
       void engine.playTrackAt(queueIdx);
     }
   };
 
-  const handlePlaySpotifyItem = (item: PlaylistTrackItem) => {
-    if (!activePlaylist) return;
-    const itemIdx = activePlaylist.tracks.findIndex(
-      (t) => t.itemId === item.itemId
-    );
-    if (itemIdx === -1) return;
-
-    const activeLocalDeck =
-      engineState.activeDeck === 'A' ? engineState.decks.A : engineState.decks.B;
-    if (activeLocalDeck.state === 'playing') {
-      void engine.togglePlayPause();
-    }
-    setPlaybackMode('spotify');
-    void spotifyEngine.playPlaylistFromIndex(activePlaylist.tracks, itemIdx);
-  };
-
-  const handleActivateSpotifyPlayback = () => {
-    const clientId = getStoredSpotifyClientId();
-    if (!clientId) {
-      setIsImportOpen(true);
-      return;
-    }
-    void startSpotifyLogin(clientId, true).catch((err: unknown) => {
-      setGlobalError(
-        err instanceof Error ? err.message : 'Erreur autorisation Spotify.'
-      );
-    });
-  };
-
   const currentPlayingItemId =
-    playbackMode === 'spotify'
-      ? spotifyState.currentItemId
-      : engineState.currentIndex >= 0
-        ? (queueEntries[engineState.currentIndex]?.itemId ?? null)
-        : null;
+    engineState.currentIndex >= 0
+      ? (queueEntries[engineState.currentIndex]?.itemId ?? null)
+      : null;
 
   const getFrequencyData = useCallback(
-    (target: Uint8Array<ArrayBuffer>) =>
-      playbackMode === 'local' ? engine.getFrequencyData(target) : false,
-    [engine, playbackMode]
+    (target: Uint8Array<ArrayBuffer>) => engine.getFrequencyData(target),
+    [engine]
   );
-
-  const playerViewState = useMemo(
-    () =>
-      playbackMode === 'spotify'
-        ? toSpotifyPlayerViewState(spotifyState)
-        : toLocalPlayerViewState(engineState),
-    [playbackMode, spotifyState, engineState]
-  );
-
-  const spotifyReady =
-    isOnline &&
-    spotifySession?.hasPlaybackScopes === true &&
-    spotifyState.sdkStatus === 'ready';
-  const spotifyNeedsUpgrade =
-    isOnline && spotifySession !== null && !spotifySession.hasPlaybackScopes;
 
   return (
     <div className="app-shell">
@@ -565,7 +409,7 @@ export function App() {
           <div>
             <h1 className="brand-title">MixFlow</h1>
             <p className="brand-sub">
-              Bot Club DJ & Playlists Spotify · Cache {formatBytes(storageUsedBytes)}
+              Console DJ Offline-First · Cache {formatBytes(storageUsedBytes)}
             </p>
           </div>
         </div>
@@ -574,13 +418,6 @@ export function App() {
           <span className={`status-pill ${isOnline ? 'online' : 'offline'}`}>
             {isOnline ? 'En ligne' : 'Hors-ligne prêt'}
           </span>
-          <button
-            type="button"
-            className="btn btn-spotify btn-sm"
-            onClick={() => setIsImportOpen(true)}
-          >
-            + Importer Spotify
-          </button>
         </div>
       </header>
 
@@ -589,38 +426,12 @@ export function App() {
       <main className="workspace-grid">
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <DeckPlayer
-            engineState={playerViewState}
-            modeLabel={
-              playbackMode === 'spotify'
-                ? 'Spotify Stream · Afro-Club Drop'
-                : 'Console Dual-Deck · Afro-Club DJ'
-            }
-            transitionButtonLabel="🔥 Tester le Cut / Drop"
-            onTogglePlay={() =>
-              void (playbackMode === 'spotify'
-                ? spotifyEngine.togglePlayPause()
-                : engine.togglePlayPause())
-            }
-            onPrev={() =>
-              void (playbackMode === 'spotify'
-                ? spotifyEngine.skipPrevious()
-                : engine.skipPrevious())
-            }
-            onNext={() =>
-              void (playbackMode === 'spotify'
-                ? spotifyEngine.skipNext()
-                : engine.skipNext())
-            }
-            onSeek={(t) =>
-              playbackMode === 'spotify'
-                ? void spotifyEngine.seek(t)
-                : engine.seekActive(t)
-            }
-            onTriggerTransition={() =>
-              void (playbackMode === 'spotify'
-                ? spotifyEngine.triggerTransitionNow()
-                : engine.triggerTransitionNow())
-            }
+            engineState={engineState}
+            onTogglePlay={() => void engine.togglePlayPause()}
+            onPrev={() => void engine.skipPrevious()}
+            onNext={() => void engine.skipNext()}
+            onSeek={(t) => engine.seekActive(t)}
+            onTriggerTransition={() => void engine.triggerTransitionNow()}
             getFrequencyData={getFrequencyData}
           />
           <BotSettingsPanel config={config} onChange={handleConfigChange} />
@@ -632,38 +443,23 @@ export function App() {
           assets={assets}
           currentPlayingItemId={currentPlayingItemId}
           ingestionProgress={ingestionProgress}
-          spotifyReady={spotifyReady}
-          spotifyNeedsUpgrade={spotifyNeedsUpgrade}
-          spotifyError={playbackMode === 'spotify' ? null : spotifyState.error}
+          isGeneratingDemo={isGeneratingDemo}
           onSelectPlaylist={setActivePlaylistId}
+          onCreatePlaylist={(name) => void handleCreatePlaylist(name)}
           onDeletePlaylist={(id) => void handleDeletePlaylist(id)}
+          onAddTrackToPlaylist={(plId, assetId) =>
+            void handleAddTrackToPlaylist(plId, assetId)
+          }
+          onRemoveTrackFromPlaylist={(plId, itemId) =>
+            void handleRemoveTrackFromPlaylist(plId, itemId)
+          }
           onFilesSelected={(fileList) =>
             void ingestLocalFiles(Array.from(fileList))
           }
+          onLoadDemoPack={() => void handleLoadDemoPack()}
           onPlayItem={handlePlayItem}
-          onPlaySpotifyItem={handlePlaySpotifyItem}
-          onActivateSpotifyPlayback={handleActivateSpotifyPlayback}
-          onManualLink={(itemId, assetId) =>
-            void handleManualLink(itemId, assetId)
-          }
-          onOpenImport={() => setIsImportOpen(true)}
         />
       </main>
-
-      <SpotifyImportModal
-        isOpen={isImportOpen}
-        session={spotifySession}
-        onClose={() => setIsImportOpen(false)}
-        onPlaylistImported={handlePlaylistImported}
-        onLoadDemoPack={handleLoadDemoPack}
-        onSessionCleared={() => {
-          setSpotifySession(null);
-          spotifyEngine.disconnect();
-          if (playbackMode === 'spotify') {
-            setPlaybackMode('local');
-          }
-        }}
-      />
     </div>
   );
 }

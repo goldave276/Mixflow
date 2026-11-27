@@ -1,9 +1,5 @@
 /**
- * Contrats TypeScript stricts (zéro `any`) pour MixFlow PWA.
- * Sépare nettement :
- *  - Les métadonnées importées (Spotify / CSV / JSON)
- *  - Les sources audio locales / offline (OPFS / FileSystem)
- *  - L'état temps réel du moteur Dual-Deck & Bot DJ
+ * Contrats TypeScript stricts (zéro `any`) pour MixFlow PWA (100% Local Offline-First).
  */
 
 export type AsyncState<T, E = string> =
@@ -16,18 +12,17 @@ export type AsyncState<T, E = string> =
 export type DeckId = 'A' | 'B';
 
 export type TransitionStyle =
-  | 'club_drop'
+  | 'cultur_loop'
+  | 'echo_drop'
   | 'club_eq'
-  | 'automix'
-  | 'filter_sweep'
   | 'smooth_fade';
 
 export interface AudioCuePoints {
   /** Début réel du signal utile (silence d'intro ignoré), en secondes */
   readonly introStartSec: number;
   /** Point d'entrée énergie / Drop recommandé pour skipper l'intro molle, en secondes */
-  readonly dropEntrySec?: number;
-  /** Point recommandé pour démarrer l'entrée de la piste suivante, en secondes */
+  readonly dropEntrySec: number;
+  /** Point recommandé pour couper en zone d'énergie et démarrer la transition, en secondes */
   readonly mixOutSec: number;
   /** Fin réelle du signal utile (silence d'outro ignoré), en secondes */
   readonly outroEndSec: number;
@@ -36,27 +31,21 @@ export interface AudioCuePoints {
 export interface TrackAnalysis {
   readonly bpm: number;
   readonly confidence: number;
+  /** Phase du premier temps fort détecté dans [0, beatSec), en secondes */
+  readonly firstBeatSec: number;
+  /** Durée d'une mesure 4/4 (4 * 60 / bpm), en secondes */
+  readonly barSec: number;
   readonly cues: AudioCuePoints;
   /** Enveloppe RMS normalisée (0..1) sur 64 points pour affichage waveform léger */
   readonly waveformPeaks: readonly number[];
 }
 
-export interface SpotifyTrackMeta {
-  readonly spotifyId: string;
+export interface TrackMeta {
+  readonly id: string;
   readonly title: string;
   readonly artists: readonly string[];
   readonly album: string;
   readonly durationMs: number;
-  readonly isrc?: string;
-  readonly coverUrl?: string;
-}
-
-export interface ImportedPlaylist {
-  readonly id: string;
-  readonly name: string;
-  readonly source: 'spotify_oauth' | 'spotify_json' | 'csv' | 'local_folder';
-  readonly importedAt: number;
-  readonly tracks: readonly PlaylistTrackItem[];
 }
 
 export interface LocalAudioAsset {
@@ -65,21 +54,25 @@ export interface LocalAudioAsset {
   readonly mimeType: string;
   readonly sizeBytes: number;
   readonly durationSec: number;
-  /** Clé dans OPFS (Origin Private File System) pour lecture offline-first */
+  /** Clé dans OPFS (Origin Private File System) ou fallback IndexedDB */
   readonly opfsPath: string;
-  readonly titleNormalized: string;
-  readonly artistNormalized: string;
+  readonly title: string;
+  readonly artist: string;
   readonly analysis?: TrackAnalysis;
 }
 
-export type MatchStatus = 'matched_exact' | 'matched_fuzzy' | 'unmatched';
-
 export interface PlaylistTrackItem {
   readonly itemId: string;
-  readonly meta: SpotifyTrackMeta;
-  readonly matchStatus: MatchStatus;
-  readonly matchScore: number;
-  readonly localAssetId?: string;
+  readonly meta: TrackMeta;
+  readonly assetId: string;
+}
+
+export interface MixPlaylist {
+  readonly id: string;
+  readonly name: string;
+  readonly source: 'local_library' | 'custom' | 'demo';
+  readonly createdAt: number;
+  readonly tracks: readonly PlaylistTrackItem[];
 }
 
 export interface DeckSnapshot {
@@ -92,7 +85,11 @@ export interface DeckSnapshot {
   readonly durationSec: number;
   readonly playbackRate: number;
   readonly gain: number;
+  readonly echoSend: number;
+  readonly filterHz: number;
+  readonly lowDb: number;
   readonly bpm?: number;
+  readonly waveformPeaks?: readonly number[];
   readonly error?: string;
 }
 
@@ -103,6 +100,7 @@ export interface BotTransitionPlan {
   readonly durationSec: number;
   readonly triggerAtSec: number;
   readonly targetPlaybackRate: number;
+  readonly echoDelaySec: number;
   readonly isActive: boolean;
   readonly progress: number;
 }
@@ -112,6 +110,8 @@ export interface AutoMixConfig {
   readonly style: TransitionStyle;
   readonly transitionDurationSec: number;
   readonly beatmatchEnabled: boolean;
+  readonly beatPhaseSync: boolean;
+  readonly beatLoopEnabled: boolean;
   readonly maxTempoShiftRatio: number;
   readonly skipDeadIntro: boolean;
   readonly cutBeforeOutro: boolean;

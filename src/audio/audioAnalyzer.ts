@@ -24,8 +24,11 @@ function buildFallbackAnalysis(durationSec: number): TrackAnalysis {
   return {
     bpm: 120,
     confidence: 0.25,
+    firstBeatSec: 0,
+    barSec: 2,
     cues: {
       introStartSec: 0,
+      dropEntrySec: 0,
       mixOutSec: Number(Math.max(2, safeDuration - leadOut).toFixed(2)),
       outroEndSec: Number(safeDuration.toFixed(2)),
     },

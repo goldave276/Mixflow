@@ -26,7 +26,7 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  // Never cache Spotify API / auth calls
+  // Ne jamais cacher les requêtes externes
   if (url.origin !== self.location.origin) return;
 
   event.respondWith(

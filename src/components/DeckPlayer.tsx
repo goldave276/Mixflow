@@ -1,24 +1,9 @@
 import { useEffect, useRef } from 'react';
-import type { BotTransitionPlan, DeckId, DeckSnapshot } from '../types/music';
-
-export interface DeckPlayerViewState {
-  readonly activeDeck: DeckId;
-  readonly queueCount: number;
-  readonly currentIndex: number;
-  readonly nextPreview?: { readonly title: string; readonly artist: string };
-  readonly decks: {
-    readonly A: DeckSnapshot;
-    readonly B: DeckSnapshot;
-  };
-  readonly transition: BotTransitionPlan | null;
-  readonly botStatusLabel: string;
-  readonly error: string | null;
-}
+import type { EngineState } from '../audio/dualDeckEngine';
+import type { DeckSnapshot } from '../types/music';
 
 interface DeckPlayerProps {
-  readonly engineState: DeckPlayerViewState;
-  readonly modeLabel: string;
-  readonly transitionButtonLabel?: string;
+  readonly engineState: EngineState;
   readonly onTogglePlay: () => void;
   readonly onPrev: () => void;
   readonly onNext: () => void;
@@ -35,10 +20,42 @@ function formatTime(sec: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
+function MiniWaveform({ deck, isActive }: { readonly deck: DeckSnapshot; readonly isActive: boolean }) {
+  const peaks = deck.waveformPeaks;
+  if (!peaks || peaks.length === 0) {
+    return (
+      <div className="deck-meter-bar">
+        <div
+          className="deck-meter-fill"
+          style={{ width: `${Math.round(deck.gain * 100)}%` }}
+        />
+      </div>
+    );
+  }
+
+  const progressRatio =
+    deck.durationSec > 0 ? Math.min(1, deck.currentTimeSec / deck.durationSec) : 0;
+  const activeBars = Math.floor(progressRatio * peaks.length);
+
+  return (
+    <div className="mini-waveform" aria-hidden="true">
+      {peaks.map((peak, idx) => {
+        const played = idx <= activeBars;
+        const heightPct = Math.max(16, Math.round(peak * 100));
+        return (
+          <span
+            key={idx}
+            className={`wave-bar ${played ? (isActive ? 'played-active' : 'played-next') : ''}`}
+            style={{ height: `${heightPct}%` }}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
 export function DeckPlayer({
   engineState,
-  modeLabel,
-  transitionButtonLabel = '⚡ Tester la transition Club',
   onTogglePlay,
   onPrev,
   onNext,
@@ -56,7 +73,10 @@ export function DeckPlayer({
   const isTransitionActive = engineState.transition?.isActive === true;
   const hasNextTrack =
     engineState.currentIndex >= 0 &&
-    engineState.currentIndex + 1 < engineState.queueCount;
+    engineState.currentIndex + 1 < engineState.queue.length;
+  const nextQueueItem = hasNextTrack
+    ? engineState.queue[engineState.currentIndex + 1]
+    : undefined;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -88,11 +108,7 @@ export function DeckPlayer({
           const barWidth = Math.max(2, (width - gap * (bars - 1)) / bars);
 
           for (let i = 0; i < bars; i++) {
-            const raw = hasData
-              ? (buffer[i] ?? 0) / 255
-              : isPlaying
-                ? 0.22 + 0.36 * Math.abs(Math.sin(now * 0.004 + i * 0.45))
-                : 0.08;
+            const raw = hasData ? (buffer[i] ?? 0) / 255 : 0.08;
             const barH = Math.max(4, raw * (height - 8));
             const x = i * (barWidth + gap);
             const y = height - barH;
@@ -123,15 +139,21 @@ export function DeckPlayer({
     ? Math.min(100, (engineState.transition.triggerAtSec / duration) * 100)
     : null;
   const mixZoneWidthPct = engineState.transition
-    ? Math.min(100 - (mixOutPct ?? 0), (engineState.transition.durationSec / duration) * 100)
+    ? Math.min(
+        100 - (mixOutPct ?? 0),
+        (engineState.transition.durationSec / duration) * 100
+      )
     : 0;
 
   return (
-    <section className="card" aria-label="Lecteur Dual-Deck">
+    <section className="card" aria-label="Console Dual-Deck">
       <div className="card-header">
-        <h2 className="card-title">{modeLabel}</h2>
+        <h2 className="card-title">Console Dual-Deck · Club DJ</h2>
         <span className="bpm-chip">
-          File : {engineState.queueCount > 0 ? `${Math.max(0, engineState.currentIndex + 1)}/${engineState.queueCount}` : '0'}
+          File :{' '}
+          {engineState.queue.length > 0
+            ? `${Math.max(0, engineState.currentIndex + 1)}/${engineState.queue.length}`
+            : '0'}
         </span>
       </div>
 
@@ -141,9 +163,19 @@ export function DeckPlayer({
           <strong>{engineState.botStatusLabel}</strong>
         </div>
         {engineState.transition && (
-          <span>
-            Tempo ×{engineState.transition.targetPlaybackRate.toFixed(2)}
-          </span>
+          <div className="dsp-badges">
+            <span className="bpm-chip">
+              Tempo ×{engineState.transition.targetPlaybackRate.toFixed(2)}
+            </span>
+            {isTransitionActive && (
+              <>
+                <span className="bpm-chip">
+                  Echo {Math.round(activeDeck.echoSend * 100)}%
+                </span>
+                <span className="bpm-chip">HPF {activeDeck.filterHz}Hz</span>
+              </>
+            )}
+          </div>
         )}
       </div>
 
@@ -161,41 +193,29 @@ export function DeckPlayer({
             {activeDeck.title ?? 'Aucune piste chargée'}
           </div>
           <div className="deck-track-artist">
-            {activeDeck.artist ?? 'Importe un pack démo ou tes fichiers locaux'}
+            {activeDeck.artist ?? 'Importe tes fichiers audio ou le Pack Démo'}
           </div>
-          <div className="deck-meter-bar">
-            <div
-              className="deck-meter-fill"
-              style={{ width: `${Math.round(activeDeck.gain * 100)}%` }}
-            />
-          </div>
+          <MiniWaveform deck={activeDeck} isActive />
         </div>
 
         <div className="deck-box">
           <div className="deck-box-head">
             <span>Deck {standbyDeck.deckId} · Suivant</span>
             <span className="bpm-chip">
-              {standbyDeck.bpm ? `${standbyDeck.bpm} BPM` : '— BPM'}
+              {standbyDeck.bpm
+                ? `${standbyDeck.bpm} BPM`
+                : nextQueueItem?.asset.analysis?.bpm
+                  ? `${nextQueueItem.asset.analysis.bpm} BPM`
+                  : '— BPM'}
             </span>
           </div>
           <div className="deck-track-title">
-            {standbyDeck.title ??
-              (hasNextTrack
-                ? engineState.nextPreview?.title
-                : 'En attente de piste')}
+            {standbyDeck.title ?? nextQueueItem?.title ?? 'En attente de piste'}
           </div>
           <div className="deck-track-artist">
-            {standbyDeck.artist ??
-              (hasNextTrack
-                ? engineState.nextPreview?.artist
-                : 'Fin de file')}
+            {standbyDeck.artist ?? nextQueueItem?.artist ?? 'Fin de file'}
           </div>
-          <div className="deck-meter-bar">
-            <div
-              className="deck-meter-fill"
-              style={{ width: `${Math.round(standbyDeck.gain * 100)}%` }}
-            />
-          </div>
+          <MiniWaveform deck={standbyDeck} isActive={false} />
         </div>
       </div>
 
@@ -242,7 +262,7 @@ export function DeckPlayer({
           <button
             type="button"
             className="btn btn-secondary"
-            disabled={engineState.queueCount === 0}
+            disabled={engineState.queue.length === 0}
             onClick={onPrev}
             aria-label="Piste précédente"
           >
@@ -251,7 +271,7 @@ export function DeckPlayer({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={engineState.queueCount === 0}
+            disabled={engineState.queue.length === 0}
             onClick={onTogglePlay}
           >
             {isPlaying ? '⏸ Pause' : '▶ Lecture'}
@@ -273,7 +293,7 @@ export function DeckPlayer({
           disabled={!isPlaying || !hasNextTrack || isTransitionActive}
           onClick={onTriggerTransition}
         >
-          {transitionButtonLabel}
+          🔥 Tester la transition
         </button>
       </div>
     </section>

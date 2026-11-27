@@ -56,7 +56,7 @@ function computeCuePoints(
   durationSec: number
 ): AudioCuePoints {
   if (samples.length === 0 || sampleRate <= 0 || durationSec <= 0) {
-    return { introStartSec: 0, mixOutSec: 0, outroEndSec: 0 };
+    return { introStartSec: 0, dropEntrySec: 0, mixOutSec: 0, outroEndSec: 0 };
   }
 
   const windowSize = Math.max(128, Math.floor(sampleRate * 0.1));
@@ -189,12 +189,28 @@ function computeCuePoints(
   };
 }
 
-function estimateBpm(
+function snapToBeatGrid(
+  timeSec: number,
+  firstBeatSec: number,
+  beatSec: number
+): number {
+  if (beatSec <= 0) return timeSec;
+  const k = Math.round((timeSec - firstBeatSec) / beatSec);
+  const snapped = firstBeatSec + k * beatSec;
+  return Number(Math.max(0, snapped).toFixed(2));
+}
+
+function estimateBpmAndBeatgrid(
   samples: Float32Array,
   sampleRate: number
-): { readonly bpm: number; readonly confidence: number } {
+): {
+  readonly bpm: number;
+  readonly confidence: number;
+  readonly firstBeatSec: number;
+  readonly barSec: number;
+} {
   if (samples.length < sampleRate * 4) {
-    return { bpm: 120, confidence: 0.2 };
+    return { bpm: 120, confidence: 0.2, firstBeatSec: 0, barSec: 2 };
   }
 
   // Analyser au maximum 30s centrales pour économiser CPU/RAM sur mobile
@@ -209,7 +225,7 @@ function estimateBpm(
   const hop = Math.max(64, Math.floor(sampleRate * 0.023));
   const numFrames = Math.floor(sliceLen / hop);
   if (numFrames < 60) {
-    return { bpm: 120, confidence: 0.25 };
+    return { bpm: 120, confidence: 0.25, firstBeatSec: 0, barSec: 2 };
   }
 
   const onset = new Float32Array(numFrames);
@@ -264,27 +280,78 @@ function estimateBpm(
   while (rawBpm < 78) rawBpm *= 2;
   while (rawBpm > 162) rawBpm /= 2;
 
+  const bpm = Math.round(rawBpm);
+  const beatSec = 60 / bpm;
+  const barSec = Number((beatSec * 4).toFixed(3));
   const avgScore = lagCount > 0 ? totalScore / lagCount : 0;
   const ratio = avgScore > 0 ? bestScore / avgScore : 1;
   const confidence = Number(Math.max(0.2, Math.min(0.98, (ratio - 1) / 2.2)).toFixed(2));
 
+  // Détection de phase du beatgrid (24 phases candidates dans [0, beatSec))
+  const sectionStartSec = startOffset / sampleRate;
+  let bestPhaseInSection = 0;
+  let bestPhaseEnergy = -1;
+  const phaseSteps = 24;
+
+  for (let p = 0; p < phaseSteps; p++) {
+    const candidateSec = (p / phaseSteps) * beatSec;
+    let score = 0;
+    for (let beatT = candidateSec; beatT * frameRate < numFrames; beatT += beatSec) {
+      const idx = Math.floor(beatT * frameRate);
+      const localPeak = Math.max(
+        onset[Math.max(0, idx - 1)] ?? 0,
+        onset[idx] ?? 0,
+        onset[Math.min(numFrames - 1, idx + 1)] ?? 0
+      );
+      score += localPeak;
+    }
+    if (score > bestPhaseEnergy) {
+      bestPhaseEnergy = score;
+      bestPhaseInSection = candidateSec;
+    }
+  }
+
+  const absoluteBeatSec = sectionStartSec + bestPhaseInSection;
+  const firstBeatSec = Number((absoluteBeatSec % beatSec).toFixed(3));
+
   return {
-    bpm: Math.round(rawBpm),
+    bpm,
     confidence,
+    firstBeatSec,
+    barSec,
   };
 }
 
 self.onmessage = (event: MessageEvent<AnalyzerWorkerRequest>) => {
   const { id, samples, sampleRate, durationSec } = event.data;
   const waveformPeaks = computeWaveformPeaks(samples);
-  const cues = computeCuePoints(samples, sampleRate, durationSec);
-  const { bpm, confidence } = estimateBpm(samples, sampleRate);
+  const rawCues = computeCuePoints(samples, sampleRate, durationSec);
+  const { bpm, confidence, firstBeatSec, barSec } = estimateBpmAndBeatgrid(
+    samples,
+    sampleRate
+  );
+
+  const beatSec = 60 / bpm;
+  const cues: AudioCuePoints = {
+    introStartSec: rawCues.introStartSec,
+    dropEntrySec: Math.min(
+      Math.max(0, durationSec - 4),
+      snapToBeatGrid(rawCues.dropEntrySec, firstBeatSec, beatSec)
+    ),
+    mixOutSec: Math.min(
+      Math.max(0, rawCues.outroEndSec - 2),
+      snapToBeatGrid(rawCues.mixOutSec, firstBeatSec, beatSec)
+    ),
+    outroEndSec: rawCues.outroEndSec,
+  };
 
   const response: AnalyzerWorkerResponse = {
     id,
     analysis: {
       bpm,
       confidence,
+      firstBeatSec,
+      barSec,
       cues,
       waveformPeaks,
     },

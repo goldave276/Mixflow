@@ -11,29 +11,24 @@ const STYLE_OPTIONS: readonly {
   readonly desc: string;
 }[] = [
   {
-    id: 'club_drop',
-    label: 'Afro-Club Drop (défaut)',
-    desc: 'Riser + Micro-Cut + Drop 100%',
+    id: 'cultur_loop',
+    label: 'Cultur Beat-Loop (défaut)',
+    desc: 'Boucle 1 mesure + Echo-Out + Drop',
+  },
+  {
+    id: 'echo_drop',
+    label: 'Echo-Out Drop',
+    desc: 'HPF + Echo 1/2 temps + Cut sec',
   },
   {
     id: 'club_eq',
-    label: 'Club EQ Bass-Swap',
-    desc: 'Beatmatch + bascule des basses',
-  },
-  {
-    id: 'automix',
-    label: 'AutoMix IA',
-    desc: 'Choisit Drop ou EQ selon BPM',
-  },
-  {
-    id: 'filter_sweep',
-    label: 'Filter Sweep',
-    desc: 'Balayage passe-haut progressif',
+    label: 'Club Bass-Swap',
+    desc: 'Superposition + bascule des basses',
   },
   {
     id: 'smooth_fade',
-    label: 'Smooth Fade',
-    desc: 'Fondu rapide sans effet',
+    label: 'AutoMix Doux',
+    desc: 'Crossfade S-curve en phase',
   },
 ];
 
@@ -44,7 +39,7 @@ export function BotSettingsPanel({ config, onChange }: BotSettingsPanelProps) {
         <h2 className="card-title">Bot DJ AutoMix</h2>
         <button
           type="button"
-          className={`btn btn-sm ${config.enabled ? 'btn-spotify' : 'btn-secondary'}`}
+          className={`btn btn-sm ${config.enabled ? 'btn-success' : 'btn-secondary'}`}
           onClick={() => onChange({ ...config, enabled: !config.enabled })}
         >
           {config.enabled ? 'Activé' : 'Désactivé'}
@@ -96,6 +91,36 @@ export function BotSettingsPanel({ config, onChange }: BotSettingsPanelProps) {
             }
           >
             {config.beatmatchEnabled ? 'Sync ON' : 'Sync OFF'}
+          </button>
+        </div>
+
+        <div className="setting-row">
+          <span>Sync Phase des Kicks</span>
+          <button
+            type="button"
+            className={`btn btn-sm ${
+              config.beatPhaseSync ? 'btn-primary' : 'btn-secondary'
+            }`}
+            onClick={() =>
+              onChange({ ...config, beatPhaseSync: !config.beatPhaseSync })
+            }
+          >
+            {config.beatPhaseSync ? 'Phase ON' : 'Phase OFF'}
+          </button>
+        </div>
+
+        <div className="setting-row">
+          <span>Beat-Loop 1 mesure (Cultur)</span>
+          <button
+            type="button"
+            className={`btn btn-sm ${
+              config.beatLoopEnabled ? 'btn-primary' : 'btn-secondary'
+            }`}
+            onClick={() =>
+              onChange({ ...config, beatLoopEnabled: !config.beatLoopEnabled })
+            }
+          >
+            {config.beatLoopEnabled ? 'Loop ON' : 'Loop OFF'}
           </button>
         </div>
 

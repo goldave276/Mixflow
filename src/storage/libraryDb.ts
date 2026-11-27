@@ -1,9 +1,13 @@
 import type {
   AutoMixConfig,
-  ImportedPlaylist,
   LocalAudioAsset,
+  MixPlaylist,
+  PlaylistTrackItem,
   TrackAnalysis,
+  TrackMeta,
+  TransitionStyle,
 } from '../types/music';
+import { parseFileDisplayMeta } from '../utils/fileMeta';
 
 const DB_NAME = 'mixflow-db';
 const DB_VERSION = 1;
@@ -14,11 +18,20 @@ const STORE_AUDIO_BLOBS = 'audioBlobs';
 const STORE_SETTINGS = 'settings';
 const AUTOMIX_SETTINGS_KEY = 'automix-config';
 
+const VALID_STYLES: readonly TransitionStyle[] = [
+  'cultur_loop',
+  'echo_drop',
+  'club_eq',
+  'smooth_fade',
+];
+
 export const DEFAULT_AUTOMIX_CONFIG: AutoMixConfig = {
   enabled: true,
-  style: 'club_drop',
-  transitionDurationSec: 8,
+  style: 'cultur_loop',
+  transitionDurationSec: 10,
   beatmatchEnabled: true,
+  beatPhaseSync: true,
+  beatLoopEnabled: true,
   maxTempoShiftRatio: 0.08,
   skipDeadIntro: true,
   cutBeforeOutro: true,
@@ -114,14 +127,88 @@ function runTx<T>(
   );
 }
 
-export async function getAllPlaylists(): Promise<readonly ImportedPlaylist[]> {
-  const list = (await runTx(STORE_PLAYLISTS, 'readonly', (store) =>
-    store.getAll()
-  )) as ImportedPlaylist[];
-  return [...list].sort((a, b) => b.importedAt - a.importedAt);
+interface LegacyTrackItemLike {
+  readonly itemId?: string;
+  readonly assetId?: string;
+  readonly localAssetId?: string;
+  readonly meta?: {
+    readonly id?: string;
+    readonly title?: string;
+    readonly artists?: readonly string[];
+    readonly album?: string;
+    readonly durationMs?: number;
+  };
 }
 
-export async function savePlaylist(playlist: ImportedPlaylist): Promise<void> {
+interface LegacyPlaylistLike {
+  readonly id?: string;
+  readonly name?: string;
+  readonly source?: string;
+  readonly createdAt?: number;
+  readonly importedAt?: number;
+  readonly tracks?: readonly LegacyTrackItemLike[];
+}
+
+interface LegacyAssetLike extends Omit<LocalAudioAsset, 'title' | 'artist'> {
+  readonly title?: string;
+  readonly artist?: string;
+}
+
+function migrateLegacyPlaylist(raw: LegacyPlaylistLike): MixPlaylist | null {
+  if (!raw.id || !raw.name || !Array.isArray(raw.tracks)) return null;
+
+  const tracks: PlaylistTrackItem[] = [];
+  for (const item of raw.tracks) {
+    const assetId = item.assetId ?? item.localAssetId;
+    if (!assetId || !item.itemId || !item.meta?.title) continue;
+
+    const meta: TrackMeta = {
+      id: item.meta.id ?? assetId,
+      title: item.meta.title,
+      artists:
+        Array.isArray(item.meta.artists) && item.meta.artists.length > 0
+          ? item.meta.artists
+          : ['Fichier local'],
+      album: item.meta.album ?? 'Bibliothèque locale',
+      durationMs: item.meta.durationMs ?? 0,
+    };
+    tracks.push({ itemId: item.itemId, meta, assetId });
+  }
+
+  if (tracks.length === 0 && raw.source !== 'custom') {
+    return null;
+  }
+
+  const source: MixPlaylist['source'] =
+    raw.source === 'demo'
+      ? 'demo'
+      : raw.source === 'custom'
+        ? 'custom'
+        : 'local_library';
+
+  return {
+    id: raw.id,
+    name: raw.name,
+    source,
+    createdAt: raw.createdAt ?? raw.importedAt ?? Date.now(),
+    tracks,
+  };
+}
+
+export async function getAllPlaylists(): Promise<readonly MixPlaylist[]> {
+  const list = (await runTx(STORE_PLAYLISTS, 'readonly', (store) =>
+    store.getAll()
+  )) as LegacyPlaylistLike[];
+
+  const migrated: MixPlaylist[] = [];
+  for (const raw of list) {
+    const clean = migrateLegacyPlaylist(raw);
+    if (clean) migrated.push(clean);
+  }
+  return migrated.sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export async function savePlaylist(playlist: MixPlaylist): Promise<void> {
   await runTx(STORE_PLAYLISTS, 'readwrite', (store) => store.put(playlist));
 }
 
@@ -130,9 +217,21 @@ export async function deletePlaylist(id: string): Promise<void> {
 }
 
 export async function getAllAssets(): Promise<readonly LocalAudioAsset[]> {
-  return (await runTx(STORE_ASSETS, 'readonly', (store) =>
+  const rawList = (await runTx(STORE_ASSETS, 'readonly', (store) =>
     store.getAll()
-  )) as LocalAudioAsset[];
+  )) as LegacyAssetLike[];
+
+  return rawList.map((raw) => {
+    if (typeof raw.title === 'string' && typeof raw.artist === 'string') {
+      return raw as LocalAudioAsset;
+    }
+    const parsed = parseFileDisplayMeta(raw.fileName);
+    return {
+      ...raw,
+      title: raw.title ?? parsed.title,
+      artist: raw.artist ?? parsed.artist,
+    };
+  });
 }
 
 export async function getAssetById(assetId: string): Promise<LocalAudioAsset | undefined> {
@@ -201,15 +300,22 @@ export async function deleteFallbackBlob(assetId: string): Promise<void> {
 export async function getAutoMixConfig(): Promise<AutoMixConfig> {
   const record = (await runTx(STORE_SETTINGS, 'readonly', (store) =>
     store.get(AUTOMIX_SETTINGS_KEY)
-  )) as SettingRecord<AutoMixConfig> | undefined;
+  )) as SettingRecord<Partial<AutoMixConfig>> | undefined;
 
   if (!record) {
     return DEFAULT_AUTOMIX_CONFIG;
   }
 
+  const candidateStyle = record.value.style;
+  const safeStyle: TransitionStyle =
+    candidateStyle && VALID_STYLES.includes(candidateStyle)
+      ? candidateStyle
+      : DEFAULT_AUTOMIX_CONFIG.style;
+
   return {
     ...DEFAULT_AUTOMIX_CONFIG,
     ...record.value,
+    style: safeStyle,
   };
 }
 

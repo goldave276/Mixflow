@@ -1,48 +1,26 @@
-import { useRef } from 'react';
-import { isPlayableSpotifyTrackId } from '../spotify/spotifyAuth';
+import { useMemo, useRef, useState } from 'react';
 import type {
   AsyncState,
-  ImportedPlaylist,
   LocalAudioAsset,
+  MixPlaylist,
   PlaylistTrackItem,
 } from '../types/music';
 
 interface PlaylistViewProps {
-  readonly playlistsState: AsyncState<readonly ImportedPlaylist[]>;
+  readonly playlistsState: AsyncState<readonly MixPlaylist[]>;
   readonly activePlaylistId: string | null;
   readonly assets: readonly LocalAudioAsset[];
   readonly currentPlayingItemId: string | null;
   readonly ingestionProgress: string | null;
-  readonly spotifyReady: boolean;
-  readonly spotifyNeedsUpgrade: boolean;
-  readonly spotifyError: string | null;
+  readonly isGeneratingDemo: boolean;
   readonly onSelectPlaylist: (id: string) => void;
+  readonly onCreatePlaylist: (name: string) => void;
   readonly onDeletePlaylist: (id: string) => void;
+  readonly onAddTrackToPlaylist: (playlistId: string, assetId: string) => void;
+  readonly onRemoveTrackFromPlaylist: (playlistId: string, itemId: string) => void;
   readonly onFilesSelected: (files: FileList) => void;
+  readonly onLoadDemoPack: () => void;
   readonly onPlayItem: (item: PlaylistTrackItem) => void;
-  readonly onPlaySpotifyItem: (item: PlaylistTrackItem) => void;
-  readonly onActivateSpotifyPlayback: () => void;
-  readonly onManualLink: (itemId: string, assetId: string) => void;
-  readonly onOpenImport: () => void;
-}
-
-function matchBadgeLabel(item: PlaylistTrackItem): {
-  readonly className: string;
-  readonly text: string;
-} {
-  if (item.matchStatus === 'matched_exact') {
-    return {
-      className: 'badge badge-exact',
-      text: `Exact ${Math.round(item.matchScore * 100)}%`,
-    };
-  }
-  if (item.matchStatus === 'matched_fuzzy') {
-    return {
-      className: 'badge badge-fuzzy',
-      text: `Approximatif ${Math.round(item.matchScore * 100)}%`,
-    };
-  }
-  return { className: 'badge badge-unmatched', text: 'Fichier manquant' };
 }
 
 export function PlaylistView({
@@ -51,23 +29,26 @@ export function PlaylistView({
   assets,
   currentPlayingItemId,
   ingestionProgress,
-  spotifyReady,
-  spotifyNeedsUpgrade,
-  spotifyError,
+  isGeneratingDemo,
   onSelectPlaylist,
+  onCreatePlaylist,
   onDeletePlaylist,
+  onAddTrackToPlaylist,
+  onRemoveTrackFromPlaylist,
   onFilesSelected,
+  onLoadDemoPack,
   onPlayItem,
-  onPlaySpotifyItem,
-  onActivateSpotifyPlayback,
-  onManualLink,
-  onOpenImport,
 }: PlaylistViewProps) {
   const filesInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showNewPlaylist, setShowNewPlaylist] = useState(false);
+  const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [isDragging, setIsDragging] = useState(false);
 
-  const assetById = new Map<string, LocalAudioAsset>(
-    assets.map((a) => [a.assetId, a])
+  const assetById = useMemo(
+    () => new Map<string, LocalAudioAsset>(assets.map((a) => [a.assetId, a])),
+    [assets]
   );
 
   const playlists =
@@ -75,20 +56,51 @@ export function PlaylistView({
   const activePlaylist =
     playlists.find((p) => p.id === activePlaylistId) ?? playlists[0] ?? null;
 
-  const matchedCount = activePlaylist
-    ? activePlaylist.tracks.filter((t) => t.localAssetId !== undefined).length
-    : 0;
-  const spotifyStreamableCount = activePlaylist
-    ? activePlaylist.tracks.filter((t) =>
-        isPlayableSpotifyTrackId(t.meta.spotifyId)
-      ).length
-    : 0;
+  const customPlaylists = playlists.filter((p) => p.source === 'custom');
+
+  const filteredTracks = useMemo(() => {
+    if (!activePlaylist) return [];
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return activePlaylist.tracks;
+    return activePlaylist.tracks.filter((item) => {
+      const asset = assetById.get(item.assetId);
+      const bpmText = asset?.analysis?.bpm ? String(asset.analysis.bpm) : '';
+      return (
+        item.meta.title.toLowerCase().includes(q) ||
+        item.meta.artists.join(' ').toLowerCase().includes(q) ||
+        bpmText.includes(q)
+      );
+    });
+  }, [activePlaylist, searchQuery, assetById]);
+
+  const handleCreateSubmit = () => {
+    const trimmed = newPlaylistName.trim();
+    if (!trimmed) return;
+    onCreatePlaylist(trimmed);
+    setNewPlaylistName('');
+    setShowNewPlaylist(false);
+  };
 
   return (
-    <section className="card" aria-label="Playlists et bibliothèque locale">
+    <section
+      className={`card ${isDragging ? 'dropzone-active' : ''}`}
+      aria-label="Bibliothèque audio locale et playlists"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragging(true);
+      }}
+      onDragLeave={() => setIsDragging(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDragging(false);
+        if (e.dataTransfer.files.length > 0) {
+          onFilesSelected(e.dataTransfer.files);
+        }
+      }}
+    >
       <div className="card-header">
-        <h2 className="card-title">Playlists & Fichiers Offline</h2>
-        <span className="bpm-chip">{assets.length} fichiers en cache</span>
+        <h2 className="card-title">Bibliothèque & Playlists</h2>
+        <span className="bpm-chip">{assets.length} pistes offline</span>
       </div>
 
       <div className="upload-bar">
@@ -125,7 +137,7 @@ export function PlaylistView({
         />
         <button
           type="button"
-          className="btn btn-secondary btn-sm"
+          className="btn btn-primary btn-sm"
           onClick={() => filesInputRef.current?.click()}
         >
           + Fichiers audio
@@ -137,7 +149,45 @@ export function PlaylistView({
         >
           + Dossier local
         </button>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={isGeneratingDemo}
+          onClick={onLoadDemoPack}
+        >
+          {isGeneratingDemo ? 'Synthèse…' : '🎧 Pack Démo'}
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          onClick={() => setShowNewPlaylist((v) => !v)}
+        >
+          + Playlist
+        </button>
       </div>
+
+      {showNewPlaylist && (
+        <div className="upload-bar">
+          <input
+            type="text"
+            className="text-input"
+            style={{ flex: 1 }}
+            placeholder="Nom de la playlist (ex. Soirée Afro)"
+            value={newPlaylistName}
+            onChange={(e) => setNewPlaylistName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleCreateSubmit();
+            }}
+          />
+          <button
+            type="button"
+            className="btn btn-success btn-sm"
+            onClick={handleCreateSubmit}
+          >
+            Créer
+          </button>
+        </div>
+      )}
 
       {ingestionProgress && (
         <div className="bot-banner">
@@ -157,15 +207,25 @@ export function PlaylistView({
         playlistsState.status !== 'loading' && (
           <div className="state-box">
             <span>
-              Aucune playlist importée. Transfère depuis Spotify ou génère le Pack Démo Club.
+              Glisse tes fichiers MP3/M4A/FLAC ici, choisis un dossier local ou génère le Pack Démo Club (120–124 BPM).
             </span>
-            <button
-              type="button"
-              className="btn btn-spotify"
-              onClick={onOpenImport}
-            >
-              Importer une playlist
-            </button>
+            <div className="upload-bar">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => filesInputRef.current?.click()}
+              >
+                Ajouter mes musiques
+              </button>
+              <button
+                type="button"
+                className="btn btn-success"
+                disabled={isGeneratingDemo}
+                onClick={onLoadDemoPack}
+              >
+                🎧 Pack Démo Club
+              </button>
+            </div>
           </div>
         )}
 
@@ -187,116 +247,98 @@ export function PlaylistView({
           </div>
 
           <div className="card-header">
-            <span className="brand-sub">
-              {matchedCount}/{activePlaylist.tracks.length} pistes hors-ligne
-              {spotifyReady && spotifyStreamableCount > 0
-                ? ` · ${spotifyStreamableCount} en stream Spotify`
-                : ''}
-            </span>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => onDeletePlaylist(activePlaylist.id)}
-            >
-              Supprimer
-            </button>
-          </div>
-
-          {spotifyNeedsUpgrade && spotifyStreamableCount > 0 && (
-            <div className="bot-banner">
-              <span>
-                Active la lecture Spotify directe (Premium) pour jouer ces {spotifyStreamableCount} titres sans MP3 locaux :
-              </span>
+            <input
+              type="search"
+              className="text-input search-input"
+              placeholder="Filtrer titre, artiste ou BPM…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+            {activePlaylist.source !== 'local_library' && (
               <button
                 type="button"
-                className="btn btn-spotify btn-sm"
-                onClick={onActivateSpotifyPlayback}
+                className="btn btn-ghost btn-sm"
+                onClick={() => onDeletePlaylist(activePlaylist.id)}
               >
-                Autoriser lecture Spotify
+                Supprimer
               </button>
+            )}
+          </div>
+
+          {filteredTracks.length === 0 ? (
+            <div className="state-box">
+              <span>Aucune piste dans cette vue.</span>
             </div>
-          )}
+          ) : (
+            <div className="track-list">
+              {filteredTracks.map((item) => {
+                const asset = assetById.get(item.assetId);
+                const isCurrent = item.itemId === currentPlayingItemId;
 
-          {spotifyError && <div className="error-banner">{spotifyError}</div>}
-
-          <div className="track-list">
-            {activePlaylist.tracks.map((item) => {
-              const linkedAsset = item.localAssetId
-                ? assetById.get(item.localAssetId)
-                : undefined;
-              const canStreamSpotify =
-                !linkedAsset &&
-                spotifyReady &&
-                isPlayableSpotifyTrackId(item.meta.spotifyId);
-              const badge =
-                activePlaylist.source === 'local_folder' && linkedAsset
-                  ? { className: 'badge badge-exact', text: 'Fichier local · Hors-ligne' }
-                  : canStreamSpotify
-                    ? { className: 'badge badge-exact', text: 'Spotify Stream' }
-                    : matchBadgeLabel(item);
-              const isCurrent = item.itemId === currentPlayingItemId;
-
-              return (
-                <div
-                  key={item.itemId}
-                  className={`track-row ${isCurrent ? 'playing' : ''}`}
-                >
-                  <div className="track-info">
-                    <div className="track-title">{item.meta.title}</div>
-                    <div className="track-meta">
-                      <span>{item.meta.artists.join(', ')}</span>
-                      <span className={badge.className}>{badge.text}</span>
-                      {linkedAsset?.analysis && (
-                        <span>· {linkedAsset.analysis.bpm} BPM</span>
-                      )}
+                return (
+                  <div
+                    key={item.itemId}
+                    className={`track-row ${isCurrent ? 'playing' : ''}`}
+                  >
+                    <div className="track-info">
+                      <div className="track-title">{item.meta.title}</div>
+                      <div className="track-meta">
+                        <span>{item.meta.artists.join(', ')}</span>
+                        <span className="badge badge-exact">Hors-ligne</span>
+                        {asset?.analysis && (
+                          <span>· {asset.analysis.bpm} BPM</span>
+                        )}
+                      </div>
                     </div>
-                  </div>
 
-                  {linkedAsset ? (
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={() => onPlayItem(item)}
-                    >
-                      {isCurrent ? '▶ En cours' : '▶ Mix'}
-                    </button>
-                  ) : (
                     <div className="upload-bar" style={{ justifyContent: 'flex-end' }}>
-                      {canStreamSpotify && (
+                      {customPlaylists.length > 0 &&
+                        activePlaylist.source !== 'custom' && (
+                          <select
+                            aria-label={`Ajouter ${item.meta.title} à une playlist`}
+                            className="text-input"
+                            style={{ width: 'auto', maxWidth: 120, padding: '6px 8px' }}
+                            defaultValue=""
+                            onChange={(e) => {
+                              if (e.target.value) {
+                                onAddTrackToPlaylist(e.target.value, item.assetId);
+                                e.target.value = '';
+                              }
+                            }}
+                          >
+                            <option value="">+ Playlist…</option>
+                            {customPlaylists.map((cp) => (
+                              <option key={cp.id} value={cp.id}>
+                                {cp.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      {activePlaylist.source === 'custom' && (
                         <button
                           type="button"
-                          className="btn btn-spotify btn-sm"
-                          onClick={() => onPlaySpotifyItem(item)}
+                          className="btn btn-ghost btn-sm"
+                          title="Retirer de la playlist"
+                          onClick={() =>
+                            onRemoveTrackFromPlaylist(activePlaylist.id, item.itemId)
+                          }
                         >
-                          {isCurrent ? '▶ En cours' : '▶ Spotify'}
+                          ✕
                         </button>
                       )}
-                      {assets.length > 0 && (
-                        <select
-                          aria-label={`Lier un fichier à ${item.meta.title}`}
-                          className="text-input"
-                          style={{ width: 'auto', maxWidth: 140, padding: '6px 8px' }}
-                          defaultValue=""
-                          onChange={(e) => {
-                            if (e.target.value) {
-                              onManualLink(item.itemId, e.target.value);
-                            }
-                          }}
-                        >
-                          <option value="">Lier MP3…</option>
-                          {assets.map((asset) => (
-                            <option key={asset.assetId} value={asset.assetId}>
-                              {asset.fileName}
-                            </option>
-                          ))}
-                        </select>
-                      )}
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => onPlayItem(item)}
+                      >
+                        {isCurrent ? '▶ En cours' : '▶ Mix'}
+                      </button>
                     </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </>
       )}
     </section>

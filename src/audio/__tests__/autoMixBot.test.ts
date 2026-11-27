@@ -1,35 +1,45 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildTransitionPlan,
+  computeBeatAlignedEntrySec,
+  computeEchoDelaySec,
   computeTargetPlaybackRate,
   computeTransitionCurves,
-  resolveEffectiveStyle,
 } from '../autoMixBot';
-import {
-  computeSmartSpotifyCutSec,
-  computeSpotifyDropEntryMs,
-  computeSpotifyFadeVolume,
-} from '../spotifyPlayerEngine';
-import type { AutoMixConfig } from '../../types/music';
+import type { AutoMixConfig, TrackAnalysis } from '../../types/music';
 
-describe('autoMixBot', () => {
-  const clubConfig: AutoMixConfig = {
+function makeAnalysis(
+  bpm: number,
+  firstBeatSec: number,
+  dropEntrySec = 16
+): TrackAnalysis {
+  return {
+    bpm,
+    confidence: 0.92,
+    firstBeatSec,
+    barSec: Number(((60 / bpm) * 4).toFixed(3)),
+    cues: {
+      introStartSec: 0,
+      dropEntrySec,
+      mixOutSec: 120,
+      outroEndSec: 150,
+    },
+    waveformPeaks: new Array<number>(64).fill(0.5),
+  };
+}
+
+describe('autoMixBot DSP Pro', () => {
+  const defaultConfig: AutoMixConfig = {
     enabled: true,
-    style: 'club_eq',
-    transitionDurationSec: 12,
+    style: 'cultur_loop',
+    transitionDurationSec: 10,
     beatmatchEnabled: true,
+    beatPhaseSync: true,
+    beatLoopEnabled: true,
     maxTempoShiftRatio: 0.08,
     skipDeadIntro: true,
     cutBeforeOutro: true,
   };
-
-  it('résout le style effectif en mode AutoMix IA selon l’écart BPM', () => {
-    expect(resolveEffectiveStyle('automix', 120, 124)).toBe('club_eq');
-    expect(resolveEffectiveStyle('automix', 100, 130)).toBe('club_drop');
-    expect(resolveEffectiveStyle('automix', undefined, 120)).toBe('club_drop');
-    expect(resolveEffectiveStyle('club_eq', 90, 140)).toBe('club_eq');
-    expect(resolveEffectiveStyle('club_drop', 100, 120)).toBe('club_drop');
-  });
 
   it('borne le ratio de beatmatch à ±maxTempoShiftRatio', () => {
     expect(computeTargetPlaybackRate(120, 120, true, 0.08)).toBe(1);
@@ -39,100 +49,90 @@ describe('autoMixBot', () => {
     expect(computeTargetPlaybackRate(124, 120, false, 0.08)).toBe(1);
   });
 
-  it('construit un plan de transition borné à la durée du morceau', () => {
+  it('calcule un délai Echo-Out synchronisé au BPM', () => {
+    expect(computeEchoDelaySec(120, 0.5)).toBe(0.25);
+    expect(computeEchoDelaySec(100, 0.5)).toBe(0.3);
+    expect(computeEchoDelaySec(120, 0.75)).toBe(0.375);
+    expect(computeEchoDelaySec(undefined, 0.5)).toBe(0.25);
+  });
+
+  it('aligne la phase des kicks de Deck B sur celle de Deck A', () => {
+    // 120 BPM => beatSec = 0.5s. Deck A à 10.25s => phase = 0.5 du temps.
+    const fromA = makeAnalysis(120, 0);
+    const toB = makeAnalysis(120, 0, 16);
+    const entry = computeBeatAlignedEntrySec({
+      deckACurrentTime: 10.25,
+      toDurationSec: 180,
+      fromAnalysis: fromA,
+      toAnalysis: toB,
+      skipDeadIntro: true,
+      beatPhaseSync: true,
+    });
+    expect(entry).toBeCloseTo(16.25, 2);
+
+    const noSync = computeBeatAlignedEntrySec({
+      deckACurrentTime: 10.25,
+      toDurationSec: 180,
+      fromAnalysis: fromA,
+      toAnalysis: toB,
+      skipDeadIntro: false,
+      beatPhaseSync: false,
+    });
+    expect(noSync).toBe(0);
+  });
+
+  it('construit un plan respectant cutBeforeOutro et echoDelaySec', () => {
+    const fromA = makeAnalysis(125, 0.1);
+    const toB = makeAnalysis(122, 0.2);
+
     const plan = buildTransitionPlan({
       fromDeck: 'A',
       toDeck: 'B',
-      config: clubConfig,
-      fromDurationSec: 32,
-      fromAnalysis: {
-        bpm: 120,
-        confidence: 0.9,
-        cues: { introStartSec: 0, mixOutSec: 20, outroEndSec: 31 },
-        waveformPeaks: [],
-      },
-      toAnalysis: {
-        bpm: 122,
-        confidence: 0.9,
-        cues: { introStartSec: 0, mixOutSec: 20, outroEndSec: 31 },
-        waveformPeaks: [],
-      },
+      config: defaultConfig,
+      fromDurationSec: 155,
+      fromAnalysis: fromA,
+      toAnalysis: toB,
     });
 
-    expect(plan.style).toBe('club_eq');
-    expect(plan.durationSec).toBeLessThanOrEqual(32 * 0.42);
-    expect(plan.triggerAtSec).toBeGreaterThanOrEqual(8);
-    expect(plan.targetPlaybackRate).toBeCloseTo(120 / 122, 3);
+    expect(plan.style).toBe('cultur_loop');
+    expect(plan.triggerAtSec).toBeLessThanOrEqual(120);
+    expect(plan.echoDelaySec).toBeCloseTo(0.24, 3);
+    expect(plan.targetPlaybackRate).toBeCloseTo(125 / 122, 3);
   });
 
-  it('exécute un Bass-Swap DJ propre en mode club_eq', () => {
-    const early = computeTransitionCurves(0.2, 'club_eq');
-    expect(early.outLowDb).toBe(0);
-    expect(early.inLowDb).toBe(-20);
-    expect(early.outGain).toBeGreaterThan(early.inGain);
+  it('pilote les courbes cultur_loop (Blend -> Echo Wash -> Drop 100%)', () => {
+    const blend = computeTransitionCurves(0.4, 'cultur_loop');
+    expect(blend.outGain).toBeGreaterThan(0.8);
+    expect(blend.inGain).toBeGreaterThan(0.3);
+    expect(blend.inLowDb).toBe(-24);
+    expect(blend.outEchoSend).toBeGreaterThan(0.2);
 
-    const mid = computeTransitionCurves(0.5, 'club_eq');
-    expect(mid.outLowDb).toBeCloseTo(-10, 1);
-    expect(mid.inLowDb).toBeCloseTo(-10, 1);
-    expect(mid.outGain).toBeCloseTo(mid.inGain, 3);
+    const wash = computeTransitionCurves(0.7, 'cultur_loop');
+    expect(wash.outEchoSend).toBeGreaterThan(0.6);
+    expect(wash.outGain).toBeLessThan(0.5);
 
-    const late = computeTransitionCurves(0.8, 'club_eq');
-    expect(late.outLowDb).toBe(-20);
-    expect(late.inLowDb).toBe(0);
-    expect(late.inGain).toBeGreaterThan(late.outGain);
-    expect(late.outFilterHz).toBeGreaterThan(100);
+    const drop = computeTransitionCurves(0.85, 'cultur_loop');
+    expect(drop.outGain).toBe(0);
+    expect(drop.inGain).toBe(1);
+    expect(drop.inLowDb).toBe(0);
   });
 
-  it('applique un balayage passe-haut progressif en mode filter_sweep', () => {
-    const start = computeTransitionCurves(0.1, 'filter_sweep');
-    const end = computeTransitionCurves(0.9, 'filter_sweep');
-    expect(end.outFilterHz).toBeGreaterThan(start.outFilterHz);
-    expect(end.outFilterHz).toBeGreaterThan(1000);
-  });
+  it('pilote les courbes echo_drop, club_eq et smooth_fade', () => {
+    const echoCut = computeTransitionCurves(0.6, 'echo_drop');
+    expect(echoCut.outGain).toBe(0);
+    expect(echoCut.outEchoSend).toBe(0.8);
 
-  it('maintient un EQ neutre en mode smooth_fade', () => {
-    const mid = computeTransitionCurves(0.5, 'smooth_fade');
-    expect(mid.outLowDb).toBe(0);
-    expect(mid.inLowDb).toBe(0);
-    expect(mid.outGain).toBeCloseTo(Math.SQRT1_2, 3);
-    expect(mid.inGain).toBeCloseTo(Math.SQRT1_2, 3);
-  });
+    const echoDrop = computeTransitionCurves(0.8, 'echo_drop');
+    expect(echoDrop.inGain).toBe(1);
+    expect(echoDrop.inLowDb).toBe(0);
+    expect(echoDrop.outEchoSend).toBe(0);
 
-  it('calcule des courbes cosinus propres pour le Bot Spotify Auto-Fade', () => {
-    expect(computeSpotifyFadeVolume(0, 'out')).toBe(1);
-    expect(computeSpotifyFadeVolume(0.5, 'out')).toBeCloseTo(0.53, 2);
-    expect(computeSpotifyFadeVolume(1, 'out')).toBe(0.06);
+    const eqSwap = computeTransitionCurves(0.5, 'club_eq');
+    expect(eqSwap.outLowDb).toBeCloseTo(-11, 1);
+    expect(eqSwap.inLowDb).toBeCloseTo(-11, 1);
 
-    expect(computeSpotifyFadeVolume(0, 'in')).toBe(0.06);
-    expect(computeSpotifyFadeVolume(0.5, 'in')).toBeCloseTo(0.53, 2);
-    expect(computeSpotifyFadeVolume(1, 'in')).toBe(1);
-  });
-
-  it('exécute la séquence Afro-Club Drop (Build-Up -> Micro-Cut -> Drop 100%)', () => {
-    const buildUp = computeTransitionCurves(0.5, 'club_drop');
-    expect(buildUp.outGain).toBeGreaterThanOrEqual(0.85);
-    expect(buildUp.outFilterHz).toBeGreaterThan(400);
-    expect(buildUp.inLowDb).toBe(-24);
-
-    const microCut = computeTransitionCurves(0.76, 'club_drop');
-    expect(microCut.outGain).toBeLessThan(0.1);
-    expect(microCut.inGain).toBeLessThan(0.1);
-
-    const dropHit = computeTransitionCurves(0.85, 'club_drop');
-    expect(dropHit.outGain).toBe(0);
-    expect(dropHit.inGain).toBe(1);
-    expect(dropHit.inLowDb).toBe(0);
-  });
-
-  it('calcule la coupe rythmique avant outro et le point Drop Spotify', () => {
-    const cut180 = computeSmartSpotifyCutSec(180, true);
-    expect(cut180).toBeGreaterThanOrEqual(142);
-    expect(cut180).toBeLessThanOrEqual(162);
-
-    expect(computeSmartSpotifyCutSec(180, false)).toBe(174);
-
-    expect(computeSpotifyDropEntryMs(190_000, true)).toBe(15_500);
-    expect(computeSpotifyDropEntryMs(60_000, true)).toBe(8_000);
-    expect(computeSpotifyDropEntryMs(190_000, false)).toBe(0);
+    const fade = computeTransitionCurves(0.5, 'smooth_fade');
+    expect(fade.outEchoSend).toBe(0);
+    expect(fade.outGain).toBeCloseTo(Math.SQRT1_2, 3);
   });
 });

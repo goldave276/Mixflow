@@ -1,11 +1,10 @@
-import { buildPlaylistFromSpotifyTracks } from '../spotify/playlistParsers';
-import type { ImportedPlaylist, SpotifyTrackMeta } from '../types/music';
+import type { TrackMeta } from '../types/music';
 
 const DEMO_SAMPLE_RATE = 22050;
 const DEMO_DURATION_SEC = 32;
 
 interface DemoTrackBlueprint {
-  readonly spotifyId: string;
+  readonly trackId: string;
   readonly title: string;
   readonly artist: string;
   readonly album: string;
@@ -16,7 +15,7 @@ interface DemoTrackBlueprint {
 
 const DEMO_BLUEPRINTS: readonly DemoTrackBlueprint[] = [
   {
-    spotifyId: 'demo_midnight_pulse',
+    trackId: 'demo_midnight_pulse',
     title: 'Midnight Pulse',
     artist: 'MixFlow Studio',
     album: 'Club AutoMix Sessions',
@@ -25,7 +24,7 @@ const DEMO_BLUEPRINTS: readonly DemoTrackBlueprint[] = [
     chordHz: [220.0, 261.63, 329.63],
   },
   {
-    spotifyId: 'demo_lome_sunset',
+    trackId: 'demo_lome_sunset',
     title: 'Lomé Sunset Groove',
     artist: 'Kofi & Neon',
     album: 'Club AutoMix Sessions',
@@ -34,7 +33,7 @@ const DEMO_BLUEPRINTS: readonly DemoTrackBlueprint[] = [
     chordHz: [293.66, 349.23, 440.0],
   },
   {
-    spotifyId: 'demo_neon_drift',
+    trackId: 'demo_neon_drift',
     title: 'Neon Drift',
     artist: 'Pulse Collective',
     album: 'Club AutoMix Sessions',
@@ -43,7 +42,7 @@ const DEMO_BLUEPRINTS: readonly DemoTrackBlueprint[] = [
     chordHz: [329.63, 392.0, 493.88],
   },
   {
-    spotifyId: 'demo_afterhours_echo',
+    trackId: 'demo_afterhours_echo',
     title: 'Afterhours Echo',
     artist: 'Atelier 228',
     album: 'Club AutoMix Sessions',
@@ -154,13 +153,12 @@ function synthesizeClubTrack(bp: DemoTrackBlueprint): Float32Array {
 }
 
 export interface DemoPackResult {
-  readonly playlist: ImportedPlaylist;
-  readonly files: readonly { readonly file: File; readonly meta: SpotifyTrackMeta }[];
+  readonly playlistName: string;
+  readonly files: readonly { readonly file: File; readonly meta: TrackMeta }[];
 }
 
 export async function generateDemoPack(): Promise<DemoPackResult> {
-  const metas: SpotifyTrackMeta[] = [];
-  const files: { readonly file: File; readonly meta: SpotifyTrackMeta }[] = [];
+  const files: { readonly file: File; readonly meta: TrackMeta }[] = [];
 
   for (const bp of DEMO_BLUEPRINTS) {
     const pcm = synthesizeClubTrack(bp);
@@ -168,23 +166,19 @@ export async function generateDemoPack(): Promise<DemoPackResult> {
     const safeName = `${bp.artist} - ${bp.title}.wav`;
     const file = new File([wavBlob], safeName, { type: 'audio/wav' });
 
-    const meta: SpotifyTrackMeta = {
-      spotifyId: bp.spotifyId,
+    const meta: TrackMeta = {
+      id: bp.trackId,
       title: bp.title,
       artists: [bp.artist],
       album: bp.album,
       durationMs: DEMO_DURATION_SEC * 1000,
     };
 
-    metas.push(meta);
     files.push({ file, meta });
   }
 
-  const playlist = buildPlaylistFromSpotifyTracks(
-    'MixFlow Club Démo (120–124 BPM)',
-    'spotify_json',
-    metas
-  );
-
-  return { playlist, files };
+  return {
+    playlistName: 'MixFlow Club Démo (120–124 BPM)',
+    files,
+  };
 }

@@ -6,7 +6,7 @@
   --border: rgba(255, 255, 255, 0.08);
   --text: #f5f7ff;
   --text-muted: #98a2c0;
-  --accent-spotify: #1ed760;
+  --accent-green: #1ed760;
   --accent-club: #ff3b6b;
   --accent-violet: #7c5cff;
   --accent-warn: #f59e0b;
@@ -129,7 +129,7 @@ button:disabled {
 }
 
 .status-pill.online::before {
-  background: var(--accent-spotify);
+  background: var(--accent-green);
 }
 
 .status-pill.offline::before {
@@ -158,8 +158,8 @@ button:disabled {
   color: #ffffff;
 }
 
-.btn-spotify {
-  background: var(--accent-spotify);
+.btn-success {
+  background: var(--accent-green);
   color: #07140b;
 }
 
@@ -370,7 +370,7 @@ button:disabled {
   top: 0;
   bottom: 0;
   background: rgba(30, 215, 96, 0.28);
-  border-left: 2px solid var(--accent-spotify);
+  border-left: 2px solid var(--accent-green);
 }
 
 .timeline-times {
@@ -532,7 +532,7 @@ button:disabled {
 
 .badge-exact {
   background: rgba(30, 215, 96, 0.16);
-  color: var(--accent-spotify);
+  color: var(--accent-green);
 }
 
 .badge-fuzzy {
@@ -624,10 +624,44 @@ button:disabled {
   font-size: 0.78rem;
 }
 
-.spotify-playlist-list {
+/* Waveforms & Console DJ */
+.dsp-badges {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-height: 240px;
-  overflow-y: auto;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mini-waveform {
+  height: 24px;
+  display: flex;
+  align-items: flex-end;
+  gap: 1.5px;
+  margin-top: 4px;
+}
+
+.wave-bar {
+  flex: 1;
+  min-width: 1px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.16);
+  transition: background 0.12s ease;
+}
+
+.wave-bar.played-active {
+  background: var(--accent-club);
+}
+
+.wave-bar.played-next {
+  background: var(--accent-violet);
+}
+
+.dropzone-active {
+  border-color: var(--accent-green);
+  box-shadow: inset 0 0 0 1px rgba(30, 215, 96, 0.35);
+}
+
+.search-input {
+  max-width: 280px;
+  padding: 8px 12px;
+  font-size: 0.85rem;
 }
