@@ -5,7 +5,11 @@ import {
   computeTransitionCurves,
   resolveEffectiveStyle,
 } from '../autoMixBot';
-import { computeSpotifyFadeVolume } from '../spotifyPlayerEngine';
+import {
+  computeSmartSpotifyCutSec,
+  computeSpotifyDropEntryMs,
+  computeSpotifyFadeVolume,
+} from '../spotifyPlayerEngine';
 import type { AutoMixConfig } from '../../types/music';
 
 describe('autoMixBot', () => {
@@ -15,13 +19,16 @@ describe('autoMixBot', () => {
     transitionDurationSec: 12,
     beatmatchEnabled: true,
     maxTempoShiftRatio: 0.08,
+    skipDeadIntro: true,
+    cutBeforeOutro: true,
   };
 
   it('résout le style effectif en mode AutoMix IA selon l’écart BPM', () => {
     expect(resolveEffectiveStyle('automix', 120, 124)).toBe('club_eq');
-    expect(resolveEffectiveStyle('automix', 100, 130)).toBe('filter_sweep');
-    expect(resolveEffectiveStyle('automix', undefined, 120)).toBe('smooth_fade');
+    expect(resolveEffectiveStyle('automix', 100, 130)).toBe('club_drop');
+    expect(resolveEffectiveStyle('automix', undefined, 120)).toBe('club_drop');
     expect(resolveEffectiveStyle('club_eq', 90, 140)).toBe('club_eq');
+    expect(resolveEffectiveStyle('club_drop', 100, 120)).toBe('club_drop');
   });
 
   it('borne le ratio de beatmatch à ±maxTempoShiftRatio', () => {
@@ -99,5 +106,33 @@ describe('autoMixBot', () => {
     expect(computeSpotifyFadeVolume(0, 'in')).toBe(0.06);
     expect(computeSpotifyFadeVolume(0.5, 'in')).toBeCloseTo(0.53, 2);
     expect(computeSpotifyFadeVolume(1, 'in')).toBe(1);
+  });
+
+  it('exécute la séquence Afro-Club Drop (Build-Up -> Micro-Cut -> Drop 100%)', () => {
+    const buildUp = computeTransitionCurves(0.5, 'club_drop');
+    expect(buildUp.outGain).toBeGreaterThanOrEqual(0.85);
+    expect(buildUp.outFilterHz).toBeGreaterThan(400);
+    expect(buildUp.inLowDb).toBe(-24);
+
+    const microCut = computeTransitionCurves(0.76, 'club_drop');
+    expect(microCut.outGain).toBeLessThan(0.1);
+    expect(microCut.inGain).toBeLessThan(0.1);
+
+    const dropHit = computeTransitionCurves(0.85, 'club_drop');
+    expect(dropHit.outGain).toBe(0);
+    expect(dropHit.inGain).toBe(1);
+    expect(dropHit.inLowDb).toBe(0);
+  });
+
+  it('calcule la coupe rythmique avant outro et le point Drop Spotify', () => {
+    const cut180 = computeSmartSpotifyCutSec(180, true);
+    expect(cut180).toBeGreaterThanOrEqual(142);
+    expect(cut180).toBeLessThanOrEqual(162);
+
+    expect(computeSmartSpotifyCutSec(180, false)).toBe(174);
+
+    expect(computeSpotifyDropEntryMs(190_000, true)).toBe(15_500);
+    expect(computeSpotifyDropEntryMs(60_000, true)).toBe(8_000);
+    expect(computeSpotifyDropEntryMs(190_000, false)).toBe(0);
   });
 });

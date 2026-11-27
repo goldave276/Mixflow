@@ -3,6 +3,12 @@ import {
   startSpotifyPlaybackOnDevice,
 } from '../spotify/spotifyAuth';
 import type { AutoMixConfig, PlaylistTrackItem } from '../types/music';
+import {
+  ensureFxAudioContext,
+  playRiserBuildUp,
+  playSubDropImpact,
+  playVinylBrake,
+} from './djFxSynth';
 
 const SPOTIFY_SDK_URL = 'https://sdk.scdn.co/spotify-player.js';
 
@@ -13,7 +19,13 @@ export type SpotifySdkStatus =
   | 'premium_required'
   | 'error';
 
-export type SpotifyFadePhase = 'none' | 'fading_out' | 'fading_in';
+export type SpotifyFadePhase =
+  | 'none'
+  | 'build_up'
+  | 'brake_cut'
+  | 'drop_hit'
+  | 'fading_out'
+  | 'fading_in';
 
 export interface SpotifyEngineState {
   readonly sdkStatus: SpotifySdkStatus;
@@ -127,6 +139,46 @@ function loadSpotifySdkScript(): Promise<void> {
   });
 
   return sdkLoadPromise;
+}
+
+export function computeSmartSpotifyCutSec(
+  durationSec: number,
+  cutBeforeOutro: boolean
+): number {
+  if (!Number.isFinite(durationSec) || durationSec <= 0) return 0;
+
+  if (!cutBeforeOutro) {
+    return Number(Math.max(4, durationSec - 6).toFixed(2));
+  }
+
+  if (durationSec >= 75) {
+    const rawCut = durationSec * 0.8;
+    const minCut = durationSec - 38;
+    const maxCut = durationSec - 18;
+    const clamped = Math.max(minCut, Math.min(maxCut, rawCut));
+    // Aligner sur une grille rythmique approximative de 2s (1 mesure à 120 BPM)
+    return Number((Math.round(clamped / 2) * 2).toFixed(2));
+  }
+
+  if (durationSec >= 35) {
+    return Number((durationSec * 0.78).toFixed(2));
+  }
+
+  return Number(Math.max(4, durationSec - 6).toFixed(2));
+}
+
+export function computeSpotifyDropEntryMs(
+  nextDurationMs: number,
+  skipDeadIntro: boolean
+): number {
+  if (!skipDeadIntro) return 0;
+  if (nextDurationMs <= 0 || nextDurationMs >= 90_000) {
+    return 15_500;
+  }
+  if (nextDurationMs >= 45_000) {
+    return 8_000;
+  }
+  return 0;
 }
 
 export function computeSpotifyFadeVolume(
@@ -392,10 +444,11 @@ export class SpotifyPlayerEngine {
     this.emit();
 
     try {
+      void ensureFxAudioContext();
       await this.player?.activateElement?.();
       await this.player?.setVolume(1);
       const uris = windowItems.map((it) => `spotify:track:${it.meta.spotifyId}`);
-      await startSpotifyPlaybackOnDevice(token, this.deviceId, uris);
+      await startSpotifyPlaybackOnDevice(token, this.deviceId, uris, 0);
     } catch (err) {
       this.errorMsg = err instanceof Error ? err.message : 'Échec lecture Spotify.';
       this.emit();
@@ -446,27 +499,65 @@ export class SpotifyPlayerEngine {
     if (!this.player || !this.isPlaying || this.fadePhase !== 'none') return;
     if (!this.nextTitle) return;
 
-    this.fadePhase = 'fading_out';
-    this.fadeProgress = 0;
-    this.fadeStartMs = performance.now();
-    this.fadeDurationMs = 3000;
-    this.nextFadeInMs = 2200;
-    this.manualTriggerPending = true;
+    void ensureFxAudioContext();
+    await this.player.activateElement?.();
+
+    if (this.config.style === 'smooth_fade') {
+      this.fadePhase = 'fading_out';
+      this.fadeProgress = 0;
+      this.fadeStartMs = performance.now();
+      this.fadeDurationMs = 2200;
+      this.nextFadeInMs = 1400;
+      this.manualTriggerPending = true;
+    } else {
+      this.fadePhase = 'build_up';
+      this.fadeProgress = 0;
+      this.fadeStartMs = performance.now();
+      this.fadeDurationMs = 1600;
+      this.manualTriggerPending = true;
+      playRiserBuildUp(1.55, 120);
+    }
     this.startTick();
     this.emit();
   }
 
+  private async jumpToNextDrop(): Promise<void> {
+    const token = this.getTokenFn?.();
+    const nextIdx = this.currentIndex + 1;
+    const nextWindow =
+      nextIdx >= 0 && nextIdx < this.queueItems.length
+        ? this.queueItems.slice(nextIdx, nextIdx + 50)
+        : [];
+
+    if (token && this.deviceId && nextWindow.length > 0) {
+      try {
+        const uris = nextWindow.map((it) => `spotify:track:${it.meta.spotifyId}`);
+        const dropMs = computeSpotifyDropEntryMs(
+          nextWindow[0]?.meta.durationMs ?? 0,
+          this.config.skipDeadIntro
+        );
+        await startSpotifyPlaybackOnDevice(token, this.deviceId, uris, dropMs);
+        return;
+      } catch {
+        // Fallback vers nextTrack si appel direct refusé
+      }
+    }
+
+    await this.player?.nextTrack();
+  }
+
   private getFadeDurations(): { readonly outSec: number; readonly inSec: number } {
-    const outSec = Math.min(6, Math.max(2.5, this.config.transitionDurationSec * 0.45));
-    const inSec = Math.min(3.5, Math.max(1.5, this.config.transitionDurationSec * 0.25));
-    return { outSec, inSec };
+    if (this.config.style === 'smooth_fade') {
+      return { outSec: 2.2, inSec: 1.4 };
+    }
+    return { outSec: 2.3, inSec: 0.45 };
   }
 
   private startTick(): void {
     if (this.timerId !== null) return;
     this.timerId = window.setInterval(() => {
       this.onTick();
-    }, 150);
+    }, 100);
   }
 
   private stopTick(): void {
@@ -489,32 +580,81 @@ export class SpotifyPlayerEngine {
       this.positionSec = Math.min(this.durationSec, this.positionSec + delta);
     }
 
-    const { outSec, inSec } = this.getFadeDurations();
-    const remaining = Math.max(0, this.durationSec - this.positionSec);
+    const isClubStyle = this.config.style !== 'smooth_fade';
+    const cutAtSec = isClubStyle
+      ? computeSmartSpotifyCutSec(this.durationSec, this.config.cutBeforeOutro)
+      : Math.max(4, this.durationSec - 2.2);
 
     if (
       this.config.enabled &&
       this.fadePhase === 'none' &&
       this.durationSec > 12 &&
       this.nextTitle &&
-      remaining <= outSec &&
-      remaining > 0.4
+      this.positionSec >= cutAtSec
     ) {
-      this.fadePhase = 'fading_out';
+      this.manualTriggerPending = false;
       this.fadeProgress = 0;
       this.fadeStartMs = now;
-      this.fadeDurationMs = outSec * 1000;
-      this.nextFadeInMs = inSec * 1000;
-      this.manualTriggerPending = false;
+
+      if (isClubStyle) {
+        this.fadePhase = 'build_up';
+        this.fadeDurationMs = 1900;
+        playRiserBuildUp(1.85, 120);
+      } else {
+        this.fadePhase = 'fading_out';
+        this.fadeDurationMs = 2200;
+        this.nextFadeInMs = 1400;
+      }
     }
 
-    if (this.fadePhase === 'fading_out') {
+    if (this.fadePhase === 'build_up') {
+      const progress = Math.min(1, (now - this.fadeStartMs) / Math.max(400, this.fadeDurationMs));
+      this.fadeProgress = Number(progress.toFixed(3));
+      const energyKeep = progress > 0.85 ? 0.85 : 1;
+      if (this.volume !== energyKeep) {
+        this.volume = energyKeep;
+        void this.player?.setVolume(energyKeep);
+      }
+
+      if (progress >= 1) {
+        this.fadePhase = 'brake_cut';
+        this.fadeProgress = 0;
+        this.fadeStartMs = now;
+        this.fadeDurationMs = 260;
+        this.volume = 0.14;
+        void this.player?.setVolume(0.14);
+        playVinylBrake(0.26);
+        void this.jumpToNextDrop();
+      }
+    } else if (this.fadePhase === 'brake_cut') {
+      const progress = Math.min(1, (now - this.fadeStartMs) / Math.max(150, this.fadeDurationMs));
+      this.fadeProgress = Number(progress.toFixed(3));
+
+      if (progress >= 1) {
+        this.fadePhase = 'drop_hit';
+        this.fadeProgress = 0;
+        this.fadeStartMs = now;
+        this.fadeDurationMs = 500;
+        this.volume = 1;
+        this.manualTriggerPending = false;
+        void this.player?.setVolume(1);
+        playSubDropImpact();
+      }
+    } else if (this.fadePhase === 'drop_hit') {
+      const progress = Math.min(1, (now - this.fadeStartMs) / Math.max(200, this.fadeDurationMs));
+      this.fadeProgress = Number(progress.toFixed(3));
+      if (progress >= 1) {
+        this.fadePhase = 'none';
+        this.fadeProgress = 0;
+      }
+    } else if (this.fadePhase === 'fading_out') {
       const progress = Math.min(1, (now - this.fadeStartMs) / Math.max(500, this.fadeDurationMs));
       this.fadeProgress = Number(progress.toFixed(3));
       const nextVol = computeSpotifyFadeVolume(progress, 'out');
       this.volume = nextVol;
       void this.player?.setVolume(nextVol);
 
+      const remaining = Math.max(0, this.durationSec - this.positionSec);
       if (progress >= 1 || (!this.manualTriggerPending && remaining <= 0.35)) {
         this.fadePhase = 'fading_in';
         this.fadeProgress = 0;
@@ -549,19 +689,30 @@ export class SpotifyPlayerEngine {
       return 'Connexion lecteur Spotify Web…';
     }
     if (!this.config.enabled) {
-      return 'Spotify Stream · Bot Auto-Fade en pause';
+      return 'Spotify Stream · Bot DJ en pause';
+    }
+    if (this.fadePhase === 'build_up') {
+      return `🔥 Build-Up Riser · ${Math.round(this.fadeProgress * 100)}%`;
+    }
+    if (this.fadePhase === 'brake_cut') {
+      return '⚡ Micro-Cut · Wheel-Up !';
+    }
+    if (this.fadePhase === 'drop_hit') {
+      return '💥 DROP 100% !';
     }
     if (this.fadePhase === 'fading_out') {
-      return `Auto-Fade sortie · ${Math.round(this.fadeProgress * 100)}%`;
+      return `Fade sortie · ${Math.round(this.fadeProgress * 100)}%`;
     }
     if (this.fadePhase === 'fading_in') {
-      return `Auto-Fade entrée · ${Math.round(this.fadeProgress * 100)}%`;
+      return `Fade entrée · ${Math.round(this.fadeProgress * 100)}%`;
     }
     if (this.durationSec > 12 && this.nextTitle) {
-      const { outSec } = this.getFadeDurations();
-      const triggerAt = Math.max(0, this.durationSec - outSec);
+      const triggerAt =
+        this.config.style !== 'smooth_fade'
+          ? computeSmartSpotifyCutSec(this.durationSec, this.config.cutBeforeOutro)
+          : Math.max(0, this.durationSec - 2.2);
       const remaining = Math.max(0, Math.round(triggerAt - this.positionSec));
-      return `Bot Auto-Fade prêt · Fondu dans ${remaining}s`;
+      return `Bot Club prêt · Cut rythmique dans ${remaining}s`;
     }
     return 'Spotify Stream · Prêt';
   }
@@ -569,7 +720,11 @@ export class SpotifyPlayerEngine {
   public getState(): SpotifyEngineState {
     const { outSec } = this.getFadeDurations();
     const triggerAtSec =
-      this.durationSec > 12 ? Number((this.durationSec - outSec).toFixed(2)) : 0;
+      this.durationSec > 12
+        ? this.config.style !== 'smooth_fade'
+          ? computeSmartSpotifyCutSec(this.durationSec, this.config.cutBeforeOutro)
+          : Number((this.durationSec - outSec).toFixed(2))
+        : 0;
 
     return {
       sdkStatus: this.sdkStatus,

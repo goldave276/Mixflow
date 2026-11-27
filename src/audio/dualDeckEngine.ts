@@ -11,6 +11,12 @@ import {
   computeTransitionCurves,
   type EffectiveTransitionStyle,
 } from './autoMixBot';
+import {
+  ensureFxAudioContext,
+  playRiserBuildUp,
+  playSubDropImpact,
+  playVinylBrake,
+} from './djFxSynth';
 
 export interface QueueEntry {
   readonly itemId: string;
@@ -107,6 +113,8 @@ export class DualDeckEngine {
   private plannedTransition: BotTransitionPlan | null = null;
   private transitionStartCtxTime = 0;
   private transitionActive = false;
+  private fxBrakeTriggered = false;
+  private fxDropTriggered = false;
   private errorMsg: string | null = null;
 
   private rafId: number | null = null;
@@ -565,16 +573,18 @@ export class DualDeckEngine {
       if (!ok) return;
     }
 
-    const introCue = nextEntry.asset.analysis?.cues.introStartSec ?? 0;
-    if (introCue > 0.25 && introCue < (toDeck.audio.duration || 999) - 4) {
-      toDeck.audio.currentTime = introCue;
+    const entryCue = this.config.skipDeadIntro
+      ? (nextEntry.asset.analysis?.cues.dropEntrySec ??
+          nextEntry.asset.analysis?.cues.introStartSec ??
+          0)
+      : (nextEntry.asset.analysis?.cues.introStartSec ?? 0);
+    if (entryCue > 0.25 && entryCue < (toDeck.audio.duration || 999) - 4) {
+      toDeck.audio.currentTime = entryCue;
     }
 
     // Appliquer l'état initial de la transition avant de lancer play() sur le deck entrant
-    const initialCurves = computeTransitionCurves(
-      0,
-      this.plannedTransition.style as EffectiveTransitionStyle
-    );
+    const effectiveStyle = this.plannedTransition.style as EffectiveTransitionStyle;
+    const initialCurves = computeTransitionCurves(0, effectiveStyle);
     const now = this.ctx.currentTime;
     toDeck.gainNode?.gain.setTargetAtTime(initialCurves.inGain, now, 0.015);
     toDeck.lowShelf?.gain.setTargetAtTime(initialCurves.inLowDb, now, 0.015);
@@ -585,12 +595,20 @@ export class DualDeckEngine {
       await toDeck.audio.play();
       toDeck.state = 'playing';
       this.transitionActive = true;
+      this.fxBrakeTriggered = false;
+      this.fxDropTriggered = false;
       this.transitionStartCtxTime = this.ctx.currentTime;
       this.plannedTransition = {
         ...this.plannedTransition,
         isActive: true,
         progress: 0,
       };
+      if (effectiveStyle === 'club_drop') {
+        void ensureFxAudioContext();
+        const riserDur = Math.min(2.4, Math.max(1.0, this.plannedTransition.durationSec * 0.65));
+        const bpm = nextEntry.asset.analysis?.bpm ?? 120;
+        playRiserBuildUp(riserDur, bpm);
+      }
       this.startLoop();
       this.emitState(true);
     } catch {
@@ -654,10 +672,19 @@ export class DualDeckEngine {
         elapsed / Math.max(1, this.plannedTransition.durationSec)
       );
 
-      const curves = computeTransitionCurves(
-        progress,
-        this.plannedTransition.style as EffectiveTransitionStyle
-      );
+      const effectiveStyle = this.plannedTransition.style as EffectiveTransitionStyle;
+      const curves = computeTransitionCurves(progress, effectiveStyle);
+
+      if (effectiveStyle === 'club_drop') {
+        if (progress >= 0.72 && !this.fxBrakeTriggered) {
+          this.fxBrakeTriggered = true;
+          playVinylBrake(0.26);
+        }
+        if (progress >= 0.8 && !this.fxDropTriggered) {
+          this.fxDropTriggered = true;
+          playSubDropImpact();
+        }
+      }
 
       const fromDeck = this.getDeck(this.plannedTransition.fromDeck);
       const toDeck = this.getDeck(this.plannedTransition.toDeck);
@@ -744,6 +771,12 @@ export class DualDeckEngine {
     if (this.transitionActive && this.plannedTransition) {
       const pct = Math.round(this.plannedTransition.progress * 100);
       const styleMap: Record<EffectiveTransitionStyle, string> = {
+        club_drop:
+          this.plannedTransition.progress >= 0.8
+            ? '💥 Club Drop 100% !'
+            : this.plannedTransition.progress >= 0.72
+              ? '⚡ Club Drop · Micro-Cut'
+              : '🔥 Club Drop · Build-Up',
         club_eq:
           this.plannedTransition.progress >= 0.43 &&
           this.plannedTransition.progress <= 0.58

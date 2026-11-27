@@ -230,8 +230,8 @@ export function DeckPlayer({
           <span>{formatTime(activeDeck.currentTimeSec)}</span>
           <span>
             {engineState.transition
-              ? `Mix Out à ${formatTime(engineState.transition.triggerAtSec)}`
-              : 'Mix Out —'}
+              ? `Cut DJ à ${formatTime(engineState.transition.triggerAtSec)}`
+              : 'Cut DJ —'}
           </span>
           <span>{formatTime(activeDeck.durationSec)}</span>
         </div>

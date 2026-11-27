@@ -542,14 +542,10 @@ export function App() {
             engineState={playerViewState}
             modeLabel={
               playbackMode === 'spotify'
-                ? 'Spotify Stream · Auto-Fade'
-                : 'Console Dual-Deck · Club DJ'
+                ? 'Spotify Stream · Afro-Club Drop'
+                : 'Console Dual-Deck · Afro-Club DJ'
             }
-            transitionButtonLabel={
-              playbackMode === 'spotify'
-                ? '⚡ Tester l’Auto-Fade'
-                : '⚡ Tester la transition Club'
-            }
+            transitionButtonLabel="🔥 Tester le Cut / Drop"
             onTogglePlay={() =>
               void (playbackMode === 'spotify'
                 ? spotifyEngine.togglePlayPause()

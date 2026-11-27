@@ -16,10 +16,12 @@ const AUTOMIX_SETTINGS_KEY = 'automix-config';
 
 export const DEFAULT_AUTOMIX_CONFIG: AutoMixConfig = {
   enabled: true,
-  style: 'club_eq',
-  transitionDurationSec: 12,
+  style: 'club_drop',
+  transitionDurationSec: 8,
   beatmatchEnabled: true,
   maxTempoShiftRatio: 0.08,
+  skipDeadIntro: true,
+  cutBeforeOutro: true,
 };
 
 interface FallbackBlobRecord {

@@ -99,13 +99,91 @@ function computeCuePoints(
     Math.max(introStartSec + 2, Math.min(durationSec, outroWindow * 0.1)).toFixed(2)
   );
 
-  const idealLeadOut = Math.min(14, Math.max(8, durationSec * 0.35));
-  const mixOutSec = Number(
-    Math.max(introStartSec + 4, outroEndSec - idealLeadOut).toFixed(2)
+  // Détecter le premier saut d'énergie / Drop dans les 35 premières secondes
+  const blockSizeHalfSec = Math.max(256, Math.floor(sampleRate * 0.5));
+  const maxDropScanBlocks = Math.min(
+    Math.floor(samples.length / blockSizeHalfSec),
+    70
   );
+  const blockRms: number[] = [];
+  let maxBlockRms = 0.0001;
+
+  for (let b = 0; b < maxDropScanBlocks; b++) {
+    const start = b * blockSizeHalfSec;
+    let sumSq = 0;
+    for (let i = 0; i < blockSizeHalfSec; i++) {
+      const s = samples[start + i] ?? 0;
+      sumSq += s * s;
+    }
+    const rms = Math.sqrt(sumSq / blockSizeHalfSec);
+    blockRms.push(rms);
+    if (rms > maxBlockRms) maxBlockRms = rms;
+  }
+
+  const introRefBlocks = Math.min(8, blockRms.length);
+  let introAvg = 0;
+  for (let b = 0; b < introRefBlocks; b++) {
+    introAvg += blockRms[b] ?? 0;
+  }
+  introAvg = introRefBlocks > 0 ? introAvg / introRefBlocks : 0;
+
+  let dropEntrySec = introStartSec;
+  if (durationSec >= 45 && blockRms.length > 10) {
+    for (let b = 8; b < blockRms.length; b++) {
+      const val = blockRms[b] ?? 0;
+      if (val > introAvg * 1.45 && val > maxBlockRms * 0.65) {
+        dropEntrySec = Number(
+          Math.max(introStartSec, Math.min(durationSec * 0.35, b * 0.5)).toFixed(2)
+        );
+        break;
+      }
+    }
+  }
+
+  // Chercher la chute d'énergie dans le dernier quart pour couper dans le groove
+  const totalHalfSec = Math.floor(samples.length / blockSizeHalfSec);
+  const tailScanStart = Math.max(introWindow, Math.floor(totalHalfSec * 0.72));
+  let energyDropOffSec = outroEndSec;
+
+  if (durationSec >= 45 && totalHalfSec - tailScanStart >= 8) {
+    let midEnergySum = 0;
+    let midCount = 0;
+    const midStart = Math.floor(totalHalfSec * 0.45);
+    const midEnd = tailScanStart;
+    for (let b = midStart; b < midEnd; b++) {
+      const start = b * blockSizeHalfSec;
+      let sumSq = 0;
+      for (let i = 0; i < blockSizeHalfSec; i++) {
+        const s = samples[start + i] ?? 0;
+        sumSq += s * s;
+      }
+      midEnergySum += Math.sqrt(sumSq / blockSizeHalfSec);
+      midCount++;
+    }
+    const midAvg = midCount > 0 ? midEnergySum / midCount : 0;
+
+    for (let b = tailScanStart; b < totalHalfSec; b++) {
+      const start = b * blockSizeHalfSec;
+      let sumSq = 0;
+      for (let i = 0; i < blockSizeHalfSec; i++) {
+        const s = samples[start + i] ?? 0;
+        sumSq += s * s;
+      }
+      const rms = Math.sqrt(sumSq / blockSizeHalfSec);
+      if (midAvg > 0 && rms < midAvg * 0.42) {
+        energyDropOffSec = Number(Math.max(introStartSec + 6, b * 0.5).toFixed(2));
+        break;
+      }
+    }
+  }
+
+  const idealLeadOut = Math.min(12, Math.max(6, durationSec * 0.25));
+  const rawMixOut = Math.min(outroEndSec - idealLeadOut, energyDropOffSec - 2);
+  const mixOutSec = Number(Math.max(introStartSec + 4, rawMixOut).toFixed(2));
 
   return {
     introStartSec,
+    dropEntrySec,
     mixOutSec: Math.min(mixOutSec, Math.max(0, outroEndSec - 2)),
     outroEndSec,
   };

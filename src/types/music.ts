@@ -15,11 +15,18 @@ export type AsyncState<T, E = string> =
 
 export type DeckId = 'A' | 'B';
 
-export type TransitionStyle = 'automix' | 'club_eq' | 'filter_sweep' | 'smooth_fade';
+export type TransitionStyle =
+  | 'club_drop'
+  | 'club_eq'
+  | 'automix'
+  | 'filter_sweep'
+  | 'smooth_fade';
 
 export interface AudioCuePoints {
   /** Début réel du signal utile (silence d'intro ignoré), en secondes */
   readonly introStartSec: number;
+  /** Point d'entrée énergie / Drop recommandé pour skipper l'intro molle, en secondes */
+  readonly dropEntrySec?: number;
   /** Point recommandé pour démarrer l'entrée de la piste suivante, en secondes */
   readonly mixOutSec: number;
   /** Fin réelle du signal utile (silence d'outro ignoré), en secondes */
@@ -106,4 +113,6 @@ export interface AutoMixConfig {
   readonly transitionDurationSec: number;
   readonly beatmatchEnabled: boolean;
   readonly maxTempoShiftRatio: number;
+  readonly skipDeadIntro: boolean;
+  readonly cutBeforeOutro: boolean;
 }

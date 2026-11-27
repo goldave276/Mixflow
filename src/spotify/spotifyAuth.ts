@@ -247,12 +247,14 @@ export function isPlayableSpotifyTrackId(spotifyId: string): boolean {
 export async function startSpotifyPlaybackOnDevice(
   accessToken: string,
   deviceId: string,
-  uris: readonly string[]
+  uris: readonly string[],
+  positionMs = 0
 ): Promise<void> {
   if (uris.length === 0) {
     throw new Error('Aucune piste Spotify jouable trouvée dans la file.');
   }
 
+  const safePositionMs = Math.max(0, Math.round(positionMs));
   const response = await fetch(
     `${SPOTIFY_API_BASE}/me/player/play?device_id=${encodeURIComponent(deviceId)}`,
     {
@@ -261,7 +263,7 @@ export async function startSpotifyPlaybackOnDevice(
         Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ uris }),
+      body: JSON.stringify({ uris, position_ms: safePositionMs }),
     }
   );
 

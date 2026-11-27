@@ -51,10 +51,10 @@ export function resolveEffectiveStyle(
     toBpm > 0
   ) {
     const diffRatio = Math.abs(fromBpm - toBpm) / fromBpm;
-    return diffRatio <= 0.08 ? 'club_eq' : 'filter_sweep';
+    return diffRatio <= 0.06 ? 'club_eq' : 'club_drop';
   }
 
-  return 'smooth_fade';
+  return 'club_drop';
 }
 
 export function computeTargetPlaybackRate(
@@ -138,6 +138,44 @@ export function computeTransitionCurves(
   style: EffectiveTransitionStyle
 ): TransitionCurvePoint {
   const p = clamp(rawProgress, 0, 1);
+
+  if (style === 'club_drop') {
+    if (p < 0.72) {
+      // Build-Up : Deck A garde sa présence avec filtre passe-haut de tension
+      const rise = smoothStep(p / 0.72);
+      return {
+        outGain: Number((1 - rise * 0.14).toFixed(4)),
+        inGain: Number((rise * 0.24).toFixed(4)),
+        outLowDb: Number((-10 * rise).toFixed(2)),
+        inLowDb: -24,
+        outFilterHz: Number((30 + rise * 1070).toFixed(1)),
+        inFilterHz: 260,
+      };
+    }
+
+    if (p < 0.8) {
+      // Micro-Cut sec (silence dramatique avant le temps 1)
+      return {
+        outGain: 0.05,
+        inGain: 0.08,
+        outLowDb: -24,
+        inLowDb: -24,
+        outFilterHz: 1800,
+        inFilterHz: 180,
+      };
+    }
+
+    // EXPLOSION DROP : Deck B à 100%, Deck A coupé net
+    return {
+      outGain: 0,
+      inGain: 1,
+      outLowDb: -24,
+      inLowDb: 0,
+      outFilterHz: 2400,
+      inFilterHz: 25,
+    };
+  }
+
   const s = smoothStep(p);
 
   // Courbe equal-power pour éviter le creux de volume au milieu du crossfade
