@@ -22,6 +22,7 @@ interface PlaylistViewProps {
   readonly onLoadDemoPack: () => void;
   readonly onSortHarmonic: (playlistId: string) => void;
   readonly onPlayItem: (item: PlaylistTrackItem) => void;
+  readonly onMoveTrack: (playlistId: string, itemId: string, offset: -1 | 1) => void;
 }
 
 function formatTrackDuration(totalSec: number | undefined): string {
@@ -48,6 +49,7 @@ export function PlaylistView({
   onLoadDemoPack,
   onSortHarmonic,
   onPlayItem,
+  onMoveTrack,
 }: PlaylistViewProps) {
   const filesInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -79,6 +81,9 @@ export function PlaylistView({
       );
     });
   }, [activePlaylist, searchQuery]);
+
+  // Réordonnancement uniquement sur la vue complète : index visibles = index réels.
+  const canReorder = searchQuery.trim() === '';
 
   const handleCreateSubmit = () => {
     const trimmed = newPlaylistName.trim();
@@ -289,7 +294,7 @@ export function PlaylistView({
             </div>
           ) : (
             <div className="track-list">
-              {filteredTracks.map((item) => {
+              {filteredTracks.map((item, rowIndex) => {
                 const asset = assetById.get(item.assetId);
                 const isCurrent = item.itemId === currentPlayingItemId;
 
@@ -310,6 +315,30 @@ export function PlaylistView({
                     </div>
 
                     <div className="upload-bar" style={{ justifyContent: 'flex-end' }}>
+                      {canReorder && filteredTracks.length > 1 && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            aria-label={`Monter ${item.meta.title}`}
+                            title="Monter"
+                            disabled={rowIndex === 0}
+                            onClick={() => onMoveTrack(activePlaylist.id, item.itemId, -1)}
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            aria-label={`Descendre ${item.meta.title}`}
+                            title="Descendre"
+                            disabled={rowIndex === filteredTracks.length - 1}
+                            onClick={() => onMoveTrack(activePlaylist.id, item.itemId, 1)}
+                          >
+                            ↓
+                          </button>
+                        </>
+                      )}
                       {customPlaylists.length > 0 &&
                         activePlaylist.source !== 'custom' && (
                           <select

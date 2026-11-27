@@ -185,6 +185,29 @@ export function computePhaseLockRate(
   return Number(clamp(baseRate * (1 + nudge), 0.9, 1.1).toFixed(4));
 }
 
+/**
+ * Calcule le glissement progressif des vitesses après le bass-swap (51.5 % → 100 %)
+ * avec une courbe ease-in-out quadratique (dérivée nulle aux bornes).
+ */
+export function computeTempoRampRates(
+  progress: number,
+  targetRate: number
+): { readonly fromRate: number; readonly toRate: number } {
+  const safeTarget = clamp(targetRate, 0.9, 1.1);
+  if (safeTarget === 1 || progress <= 0.515) {
+    return { fromRate: 1, toRate: Number(safeTarget.toFixed(4)) };
+  }
+  const t = clamp((progress - 0.515) / 0.485, 0, 1);
+  const eased = t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t);
+  const toRate = safeTarget + (1 - safeTarget) * eased;
+  const fromEndRate = 1 / safeTarget;
+  const fromRate = 1 + (fromEndRate - 1) * eased;
+  return {
+    fromRate: Number(fromRate.toFixed(4)),
+    toRate: Number(toRate.toFixed(4)),
+  };
+}
+
 export function computeBeatAlignedEntrySec(params: BeatAlignedEntryParams): number {
   const {
     deckACurrentTime,

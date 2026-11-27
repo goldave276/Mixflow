@@ -1,4 +1,5 @@
 import { analyzeTrackPcm } from './engine/mir/trackAnalyzer';
+import { ANALYSIS_VERSION } from './analysisVersion';
 import type { TrackAnalysis } from '../types/music';
 
 export interface AnalyzerWorkerRequest {
@@ -24,7 +25,7 @@ self.onmessage = (event: MessageEvent<AnalyzerWorkerRequest>) => {
   const response: AnalyzerWorkerResponse = {
     id,
     analysis: {
-      analysisVersion: 5,
+      analysisVersion: ANALYSIS_VERSION,
       bpm: mir.bpm,
       confidence: mir.bpmConfidence,
       firstBeatSec: mir.firstBeatSec,

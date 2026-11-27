@@ -11,9 +11,27 @@ import {
   computeBeatAlignedEntrySec,
   computeEchoDelaySec,
   computePhaseLockRate,
+  computeTempoRampRates,
   computeTransitionCurves,
 } from './autoMixBot';
 import { createStudioReverbBuffer } from './engine/dsp/reverbIr';
+import {
+  buildPlaybackOrder,
+  resolveNextIndex,
+  resolvePreviousIndex,
+  type RepeatMode,
+} from './queueOrder';
+import {
+  clampVolume,
+  DEFAULT_PLAYBACK_PREFS,
+  type PlaybackPrefs,
+} from '../storage/playbackPrefs';
+import {
+  clampDjFx,
+  DEFAULT_DJ_FX,
+  resolveFilterFrequencies,
+  type DjFxState,
+} from './djFx';
 
 export interface QueueEntry {
   readonly itemId: string;
@@ -34,6 +52,11 @@ export interface EngineState {
   readonly botStatusLabel: string;
   readonly isPreloadingNext: boolean;
   readonly error: string | null;
+  /** Volume utilisateur linéaire 0..1 (appliqué en loi quadratique). */
+  readonly masterVolume: number;
+  readonly shuffle: boolean;
+  readonly repeat: RepeatMode;
+  readonly userFx: DjFxState;
 }
 
 interface InternalDeck {
@@ -117,7 +140,18 @@ export class DualDeckEngine {
   private masterCompressor: DynamicsCompressorNode | null = null;
   private masterLimiter: DynamicsCompressorNode | null = null;
   private masterAnalyser: AnalyserNode | null = null;
+  private masterGain: GainNode | null = null;
   private sharedReverbConvolver: ConvolverNode | null = null;
+
+  private masterVolume: number;
+  private shuffle: boolean;
+  private repeat: RepeatMode;
+  private shuffleSeed: number;
+  private playbackOrder: readonly number[] = [];
+  private transitionToIndex = -1;
+  /** Incrémenté à chaque stop/lecture forcée pour invalider les transitions en vol. */
+  private playbackEpoch = 0;
+  private userFx: DjFxState = DEFAULT_DJ_FX;
 
   private readonly deckA: InternalDeck = createInternalDeck('A');
   private readonly deckB: InternalDeck = createInternalDeck('B');
@@ -140,8 +174,15 @@ export class DualDeckEngine {
   private lastEmitMs = 0;
   private readonly listeners = new Set<EngineListener>();
 
-  constructor(initialConfig: AutoMixConfig) {
+  constructor(
+    initialConfig: AutoMixConfig,
+    initialPlayback: PlaybackPrefs = DEFAULT_PLAYBACK_PREFS
+  ) {
     this.config = initialConfig;
+    this.masterVolume = clampVolume(initialPlayback.volume);
+    this.shuffle = initialPlayback.shuffle;
+    this.repeat = initialPlayback.repeat;
+    this.shuffleSeed = initialPlayback.shuffleSeed;
     this.bindDeckEvents(this.deckA);
     this.bindDeckEvents(this.deckB);
     this.setupMediaSessionHandlers();
@@ -221,6 +262,7 @@ export class DualDeckEngine {
       this.masterCompressor = null;
       this.masterLimiter = null;
       this.masterAnalyser = null;
+      this.masterGain = null;
       this.sharedReverbConvolver = null;
       this.resetDeckAudioNodes(this.deckA);
       this.resetDeckAudioNodes(this.deckB);
@@ -252,13 +294,19 @@ export class DualDeckEngine {
       convolver.buffer = createStudioReverbBuffer(this.ctx, 2.4);
       convolver.connect(compressor);
 
+      // Volume utilisateur après l'analyser : le spectre reste lisible même à bas volume.
+      const masterGain = this.ctx.createGain();
+      masterGain.gain.value = this.masterVolume * this.masterVolume;
+
       compressor.connect(limiter);
       limiter.connect(analyser);
-      analyser.connect(this.ctx.destination);
+      analyser.connect(masterGain);
+      masterGain.connect(this.ctx.destination);
 
       this.masterCompressor = compressor;
       this.masterLimiter = limiter;
       this.masterAnalyser = analyser;
+      this.masterGain = masterGain;
       this.sharedReverbConvolver = convolver;
 
       this.wireDeckNodes(this.deckA, this.ctx, compressor);
@@ -406,6 +454,31 @@ export class DualDeckEngine {
       deck.reverbSendGain.gain.setTargetAtTime(0, now, 0.02);
     }
     deck.audio.playbackRate = 1;
+    if (deck.deckId === this.activeDeckId && targetGain > 0) {
+      this.applyUserFxToDeck(deck);
+    }
+  }
+
+  private applyUserFxToDeck(deck: InternalDeck): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const { hpfHz, lpfHz } = resolveFilterFrequencies(this.userFx.filterPosition);
+
+    deck.lowShelf?.gain.setTargetAtTime(this.userFx.lowDb, now, 0.02);
+    deck.midPeak?.gain.setTargetAtTime(this.userFx.midDb, now, 0.02);
+    deck.highShelf?.gain.setTargetAtTime(this.userFx.highDb, now, 0.02);
+    deck.sweepFilter?.frequency.setTargetAtTime(hpfHz, now, 0.02);
+    deck.lpfFilter?.frequency.setTargetAtTime(lpfHz, now, 0.02);
+    deck.echoSendGain?.gain.setTargetAtTime(this.userFx.echoSend, now, 0.02);
+    deck.reverbSendGain?.gain.setTargetAtTime(this.userFx.reverbSend, now, 0.02);
+
+    if (this.userFx.echoSend > 0.01) {
+      const echoDelay = computeEchoDelaySec(deck.entry?.asset.analysis?.bpm, 0.5);
+      deck.delayNode?.delayTime.setTargetAtTime(echoDelay, now, 0.02);
+      deck.echoFeedbackGain?.gain.setTargetAtTime(0.38, now, 0.02);
+    } else {
+      deck.echoFeedbackGain?.gain.setTargetAtTime(0, now, 0.02);
+    }
   }
 
   private resetDeckAudioNodes(deck: InternalDeck): void {
@@ -513,8 +586,8 @@ export class DualDeckEngine {
 
   private refreshTransitionPlan(): void {
     const activeDeck = this.getDeck(this.activeDeckId);
-    const nextIndex = this.currentIndex + 1;
-    const nextEntry = nextIndex < this.queue.length ? this.queue[nextIndex] : undefined;
+    const nextIndex = this.getNextIndex(false);
+    const nextEntry = nextIndex >= 0 ? this.queue[nextIndex] : undefined;
 
     if (!this.config.enabled || !activeDeck.entry || !nextEntry) {
       this.plannedTransition = null;
@@ -548,32 +621,132 @@ export class DualDeckEngine {
   public loadQueue(items: readonly QueueEntry[], startIndex = -1): void {
     this.queue = items;
     if (startIndex >= 0 && startIndex < items.length) {
+      this.rebuildPlaybackOrder(startIndex);
       void this.playTrackAt(startIndex);
       return;
     }
     if (items.length === 0) {
       this.currentIndex = -1;
+      this.playbackOrder = [];
       this.plannedTransition = null;
       this.transitionActive = false;
       this.isStartingTransition = false;
       this.preloadPromise = null;
+      this.preloadedNextIndex = -1;
       this.unloadDeck(this.deckA);
       this.unloadDeck(this.deckB);
     } else {
-      if (this.currentIndex >= 0) {
-        const activeDeck = this.getDeck(this.activeDeckId);
-        const updatedEntry = items[this.currentIndex];
-        if (
-          activeDeck.entry &&
-          updatedEntry &&
-          activeDeck.entry.itemId === updatedEntry.itemId
-        ) {
-          activeDeck.entry = updatedEntry;
-        }
+      // Recalage par identité : la queue peut être réordonnée, filtrée ou remplacée
+      // (changement de playlist) sans interrompre la piste en cours.
+      const activeDeck = this.getDeck(this.activeDeckId);
+      if (activeDeck.entry) {
+        const activeItemId = activeDeck.entry.itemId;
+        const newIndex = items.findIndex((it) => it.itemId === activeItemId);
+        const updatedEntry = newIndex >= 0 ? items[newIndex] : undefined;
+        if (updatedEntry) activeDeck.entry = updatedEntry;
+        this.currentIndex = newIndex;
+      } else if (this.currentIndex >= items.length) {
+        this.currentIndex = -1;
       }
+      this.rebuildPlaybackOrder(this.currentIndex);
       if (!this.transitionActive) {
+        this.preloadedNextIndex = -1;
         this.refreshTransitionPlan();
       }
+    }
+    this.emitState(true);
+  }
+
+  private rebuildPlaybackOrder(anchorIndex: number): void {
+    this.playbackOrder = buildPlaybackOrder(
+      this.queue.length,
+      this.shuffle,
+      this.shuffleSeed,
+      anchorIndex
+    );
+  }
+
+  private getNextIndex(manual: boolean): number {
+    if (this.playbackOrder.length !== this.queue.length) {
+      this.rebuildPlaybackOrder(this.currentIndex);
+    }
+    return resolveNextIndex({
+      currentIndex: this.currentIndex,
+      order: this.playbackOrder,
+      repeat: this.repeat,
+      manual,
+    });
+  }
+
+  public setMasterVolume(volume: number): void {
+    this.masterVolume = clampVolume(volume);
+    if (this.masterGain && this.ctx) {
+      // Loi quadratique ≈ perception logarithmique ; lissage anti-zipper.
+      this.masterGain.gain.setTargetAtTime(
+        this.masterVolume * this.masterVolume,
+        this.ctx.currentTime,
+        0.015
+      );
+    }
+    this.emitState(true);
+  }
+
+  public setPlaybackMode(mode: {
+    readonly shuffle: boolean;
+    readonly repeat: RepeatMode;
+    readonly shuffleSeed: number;
+  }): void {
+    const orderChanged =
+      mode.shuffle !== this.shuffle || mode.shuffleSeed !== this.shuffleSeed;
+    this.shuffle = mode.shuffle;
+    this.repeat = mode.repeat;
+    this.shuffleSeed = mode.shuffleSeed;
+    if (orderChanged) this.rebuildPlaybackOrder(this.currentIndex);
+    if (!this.transitionActive && !this.isStartingTransition) {
+      this.preloadedNextIndex = -1;
+      this.refreshTransitionPlan();
+    }
+    this.emitState(true);
+  }
+
+  public setUserFx(patch: Partial<DjFxState>): void {
+    this.userFx = clampDjFx(patch, this.userFx);
+    if (!this.transitionActive) {
+      this.applyUserFxToDeck(this.getDeck(this.activeDeckId));
+    }
+    this.emitState(true);
+  }
+
+  public resetUserFx(): void {
+    this.userFx = DEFAULT_DJ_FX;
+    if (!this.transitionActive) {
+      this.applyUserFxToDeck(this.getDeck(this.activeDeckId));
+    }
+    this.emitState(true);
+  }
+
+  /** Arrêt complet : annule toute transition, décharge le deck entrant, remet à 0. */
+  public stop(): void {
+    this.playbackEpoch++;
+    this.stopLoop();
+    this.transitionActive = false;
+    this.isStartingTransition = false;
+    this.preloadPromise = null;
+    this.preloadedNextIndex = -1;
+    this.plannedTransition = null;
+    this.transitionToIndex = -1;
+    this.errorMsg = null;
+
+    const activeDeck = this.getDeck(this.activeDeckId);
+    const otherDeck = this.getDeck(this.getOtherDeckId(this.activeDeckId));
+    this.unloadDeck(otherDeck);
+    this.resetDeckProcessing(otherDeck, 0);
+
+    if (activeDeck.entry) {
+      activeDeck.audio.pause();
+      activeDeck.audio.currentTime = 0;
+      this.resetDeckProcessing(activeDeck, 1);
+      activeDeck.state = 'stopped';
     }
     this.emitState(true);
   }
@@ -582,12 +755,14 @@ export class DualDeckEngine {
     const entry = this.queue[index];
     if (!entry) return;
 
+    this.playbackEpoch++;
     this.errorMsg = null;
     this.transitionActive = false;
     this.isStartingTransition = false;
     this.preloadPromise = null;
     this.plannedTransition = null;
     this.preloadedNextIndex = -1;
+    this.transitionToIndex = -1;
 
     await this.ensureAudioGraph();
 
@@ -631,8 +806,12 @@ export class DualDeckEngine {
   }
 
   public async togglePlayPause(): Promise<void> {
-    if (this.currentIndex === -1 && this.queue.length > 0) {
-      await this.playTrackAt(0);
+    const currentDeck = this.getDeck(this.activeDeckId);
+    if (!currentDeck.entry || currentDeck.state === 'empty') {
+      if (this.queue.length === 0) return;
+      const startIndex =
+        this.currentIndex >= 0 ? this.currentIndex : (this.playbackOrder[0] ?? 0);
+      await this.playTrackAt(startIndex);
       return;
     }
 
@@ -643,6 +822,9 @@ export class DualDeckEngine {
     if (activeDeck.audio.paused) {
       await activeDeck.audio.play();
       activeDeck.state = 'playing';
+      if (!this.transitionActive && !this.plannedTransition) {
+        this.refreshTransitionPlan();
+      }
       if (this.transitionActive && this.plannedTransition) {
         const incoming = this.getDeck(this.plannedTransition.toDeck);
         if (incoming.state !== 'empty' && incoming.audio.paused) {
@@ -677,8 +859,8 @@ export class DualDeckEngine {
 
   public async skipNext(): Promise<void> {
     if (this.queue.length === 0) return;
-    const nextIndex = this.currentIndex + 1;
-    if (nextIndex < this.queue.length) {
+    const nextIndex = this.getNextIndex(true);
+    if (nextIndex >= 0) {
       await this.playTrackAt(nextIndex);
     }
   }
@@ -690,13 +872,20 @@ export class DualDeckEngine {
       this.seekActive(0);
       return;
     }
-    const prevIndex = Math.max(0, this.currentIndex - 1);
-    await this.playTrackAt(prevIndex);
+    if (this.playbackOrder.length !== this.queue.length) {
+      this.rebuildPlaybackOrder(this.currentIndex);
+    }
+    const prevIndex = resolvePreviousIndex({
+      currentIndex: this.currentIndex,
+      order: this.playbackOrder,
+      repeat: this.repeat,
+    });
+    await this.playTrackAt(prevIndex >= 0 ? prevIndex : 0);
   }
 
   private preloadNextTrackIfNeeded(force = false): Promise<void> {
-    const nextIndex = this.currentIndex + 1;
-    if (nextIndex >= this.queue.length) return Promise.resolve();
+    const nextIndex = this.getNextIndex(false);
+    if (nextIndex < 0) return Promise.resolve();
     if (this.preloadedNextIndex === nextIndex) return Promise.resolve();
     if (this.preloadPromise) return this.preloadPromise;
 
@@ -770,16 +959,18 @@ export class DualDeckEngine {
       return;
     }
     this.isStartingTransition = true;
+    const epoch = this.playbackEpoch;
 
     try {
       const plan = this.plannedTransition;
-      const nextIndex = this.currentIndex + 1;
-      const nextEntry = this.queue[nextIndex];
+      const nextIndex = this.getNextIndex(false);
+      const nextEntry = nextIndex >= 0 ? this.queue[nextIndex] : undefined;
       if (!nextEntry) return;
 
       if (this.preloadPromise) {
         await this.preloadPromise;
       }
+      if (epoch !== this.playbackEpoch) return;
 
       const fromDeck = this.getDeck(plan.fromDeck);
       const toDeck = this.getDeck(plan.toDeck);
@@ -871,10 +1062,14 @@ export class DualDeckEngine {
       toDeck.reverbSendGain?.gain.setValueAtTime(initialCurves.inReverbSend, now);
       toDeck.audio.playbackRate = plan.targetPlaybackRate;
 
+      // Stop/lecture forcée pendant les await (chargement/seek) : abandon propre.
+      if (epoch !== this.playbackEpoch) return;
+
       try {
         await toDeck.audio.play();
         toDeck.state = 'playing';
         this.transitionActive = true;
+        this.transitionToIndex = nextIndex;
         this.transitionStartCtxTime = this.ctx.currentTime;
         this.plannedTransition = {
           ...plan,
@@ -904,7 +1099,9 @@ export class DualDeckEngine {
     this.resetDeckProcessing(incomingDeck, 1);
 
     this.activeDeckId = incomingDeck.deckId;
-    this.currentIndex = this.currentIndex + 1;
+    this.currentIndex =
+      this.transitionToIndex >= 0 ? this.transitionToIndex : this.currentIndex + 1;
+    this.transitionToIndex = -1;
     this.preloadedNextIndex = -1;
     this.preloadPromise = null;
     this.transitionActive = false;
@@ -917,15 +1114,13 @@ export class DualDeckEngine {
   }
 
   private async handleTrackEnded(): Promise<void> {
-    const nextIndex = this.currentIndex + 1;
-    if (nextIndex < this.queue.length) {
+    const nextIndex = this.getNextIndex(false);
+    if (nextIndex >= 0) {
       await this.playTrackAt(nextIndex);
       return;
     }
-    const activeDeck = this.getDeck(this.activeDeckId);
-    activeDeck.state = 'paused';
-    this.stopLoop();
-    this.emitState(true);
+    // Fin de queue sans repeat : état stop cohérent (position remise à 0).
+    this.stop();
   }
 
   private tick = (): void => {
@@ -1020,13 +1215,9 @@ export class DualDeckEngine {
             toDeck.audio.playbackRate = lockedRate;
           }
         } else if (progress >= 0.515 && targetRate !== 1) {
-          const ramp = (progress - 0.515) / 0.485;
-          const toRate = targetRate + (1 - targetRate) * ramp;
-          toDeck.audio.playbackRate = Number(toRate.toFixed(4));
-
-          const fromEndRate = 1 / targetRate;
-          const fromRate = 1 + (fromEndRate - 1) * ramp;
-          fromDeck.audio.playbackRate = Number(fromRate.toFixed(4));
+          const { fromRate, toRate } = computeTempoRampRates(progress, targetRate);
+          toDeck.audio.playbackRate = toRate;
+          fromDeck.audio.playbackRate = fromRate;
         }
       }
 
@@ -1121,6 +1312,10 @@ export class DualDeckEngine {
       botStatusLabel: this.buildStatusLabel(),
       isPreloadingNext: this.isPreloadingNext,
       error: this.errorMsg,
+      masterVolume: this.masterVolume,
+      shuffle: this.shuffle,
+      repeat: this.repeat,
+      userFx: this.userFx,
     };
   }
 
@@ -1157,10 +1352,12 @@ export class DualDeckEngine {
     this.masterCompressor?.disconnect();
     this.masterLimiter?.disconnect();
     this.masterAnalyser?.disconnect();
+    this.masterGain?.disconnect();
     this.sharedReverbConvolver?.disconnect();
     this.masterCompressor = null;
     this.masterLimiter = null;
     this.masterAnalyser = null;
+    this.masterGain = null;
     this.sharedReverbConvolver = null;
     if (this.ctx) {
       void this.ctx.close();

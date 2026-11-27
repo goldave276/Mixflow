@@ -90,7 +90,7 @@ export interface MixPlaylist {
 
 export interface DeckSnapshot {
   readonly deckId: DeckId;
-  readonly state: 'empty' | 'loading' | 'ready' | 'playing' | 'paused' | 'error';
+  readonly state: 'empty' | 'loading' | 'ready' | 'playing' | 'paused' | 'stopped' | 'error';
   readonly assetId?: string;
   readonly title?: string;
   readonly artist?: string;

@@ -29,6 +29,15 @@ import type {
   PlaylistTrackItem,
 } from './types/music';
 import { parseFileDisplayMeta } from './utils/fileMeta';
+import { mergeOrderedByKey, moveItem, nextRepeatMode } from './audio/queueOrder';
+import { needsReanalysis } from './audio/analysisVersion';
+import { browserCanPlayType, fileSupport } from './audio/formatSupport';
+import {
+  clampVolume,
+  loadPlaybackPrefs,
+  savePlaybackPrefs,
+  type PlaybackPrefs,
+} from './storage/playbackPrefs';
 
 const LOCAL_LIBRARY_PLAYLIST_ID = 'pl_local_library';
 
@@ -59,20 +68,38 @@ function assetToTrackItem(asset: LocalAudioAsset, itemIdPrefix = 'local'): Playl
   };
 }
 
-function buildLocalLibraryPlaylist(localAssets: readonly LocalAudioAsset[]): MixPlaylist {
+function buildLocalLibraryPlaylist(
+  localAssets: readonly LocalAudioAsset[],
+  existing?: MixPlaylist
+): MixPlaylist {
+  const freshTracks = localAssets.map((asset) => assetToTrackItem(asset));
   return {
     id: LOCAL_LIBRARY_PLAYLIST_ID,
     name: 'Mes fichiers locaux',
     source: 'local_library',
-    createdAt: Date.now(),
-    tracks: localAssets.map((asset) => assetToTrackItem(asset)),
+    createdAt: existing?.createdAt ?? Date.now(),
+    // Préserve l'ordre manuel persisté ; nouveaux fichiers ajoutés en fin.
+    tracks: existing
+      ? mergeOrderedByKey(existing.tracks, freshTracks, (t) => t.itemId)
+      : freshTracks,
   };
 }
 
+function findLocalLibrary(playlists: readonly MixPlaylist[]): MixPlaylist | undefined {
+  return playlists.find((p) => p.id === LOCAL_LIBRARY_PLAYLIST_ID);
+}
+
 export function App() {
+  const playbackPrefsRef = useRef<PlaybackPrefs | null>(null);
+  if (!playbackPrefsRef.current) {
+    playbackPrefsRef.current = loadPlaybackPrefs();
+  }
   const engineRef = useRef<DualDeckEngine | null>(null);
   if (!engineRef.current) {
-    engineRef.current = new DualDeckEngine(DEFAULT_AUTOMIX_CONFIG);
+    engineRef.current = new DualDeckEngine(
+      DEFAULT_AUTOMIX_CONFIG,
+      playbackPrefsRef.current
+    );
   }
   const engine = engineRef.current;
 
@@ -129,7 +156,10 @@ export function App() {
         if (cancelled) return;
         let loadedPlaylists = initialPlaylists;
         if (loadedAssets.length > 0) {
-          const localPl = buildLocalLibraryPlaylist(loadedAssets);
+          const localPl = buildLocalLibraryPlaylist(
+            loadedAssets,
+            findLocalLibrary(initialPlaylists)
+          );
           await savePlaylist(localPl);
           loadedPlaylists = await getAllPlaylists();
         }
@@ -149,8 +179,8 @@ export function App() {
         await refreshQuota();
 
         // Re-analyser silencieusement les fichiers déjà en cache s'ils n'ont pas encore le profil MIR complet v5
-        const assetsNeedingUpgrade = loadedAssets.filter(
-          (a) => (a.analysis?.analysisVersion ?? 0) < 5
+        const assetsNeedingUpgrade = loadedAssets.filter((a) =>
+          needsReanalysis(a.analysis)
         );
         if (assetsNeedingUpgrade.length > 0 && !cancelled) {
           const upgraded = [...loadedAssets];
@@ -226,17 +256,32 @@ export function App() {
 
   const ingestLocalFiles = useCallback(
     async (files: readonly File[]) => {
-      const audioFiles = files.filter(
+      const candidates = files.filter(
         (f) =>
           f.type.startsWith('audio/') ||
-          /\.(mp3|m4a|aac|flac|wav|ogg|opus|webm)$/i.test(f.name)
+          /\.(mp3|m4a|mp4|aac|flac|wav|ogg|oga|opus|webm)$/i.test(f.name)
       );
+      const canPlay = browserCanPlayType();
+      const rejected: string[] = [];
+      const audioFiles = candidates.filter((f) => {
+        const ok = fileSupport(f.name, f.type, canPlay) !== 'no';
+        if (!ok) rejected.push(f.name);
+        return ok;
+      });
       if (audioFiles.length === 0) {
-        setGlobalError('Aucun fichier audio compatible détecté.');
+        setGlobalError(
+          rejected.length > 0
+            ? `Format non pris en charge par ce navigateur : ${rejected.join(', ')}`
+            : 'Aucun fichier audio compatible détecté.'
+        );
         return;
       }
 
-      setGlobalError(null);
+      setGlobalError(
+        rejected.length > 0
+          ? `Ignorés (format non pris en charge par ce navigateur) : ${rejected.join(', ')}`
+          : null
+      );
       const nextAssets = [...assets];
 
       for (let i = 0; i < audioFiles.length; i++) {
@@ -275,7 +320,9 @@ export function App() {
       }
 
       setAssets(nextAssets);
-      await savePlaylist(buildLocalLibraryPlaylist(nextAssets));
+      await savePlaylist(
+        buildLocalLibraryPlaylist(nextAssets, findLocalLibrary(await getAllPlaylists()))
+      );
       const all = await getAllPlaylists();
       setPlaylistsState({ status: 'success', data: all });
       setActivePlaylistId(LOCAL_LIBRARY_PLAYLIST_ID);
@@ -333,7 +380,9 @@ export function App() {
         tracks: demoItems,
       };
       await savePlaylist(demoPlaylist);
-      await savePlaylist(buildLocalLibraryPlaylist(nextAssets));
+      await savePlaylist(
+        buildLocalLibraryPlaylist(nextAssets, findLocalLibrary(await getAllPlaylists()))
+      );
 
       setAssets(nextAssets);
       const all = await getAllPlaylists();
@@ -417,6 +466,59 @@ export function App() {
     }
   };
 
+  const handleMoveTrack = async (
+    playlistId: string,
+    itemId: string,
+    offset: -1 | 1
+  ) => {
+    if (playlistsState.status !== 'success') return;
+    const target = playlistsState.data.find((p) => p.id === playlistId);
+    if (!target) return;
+    const from = target.tracks.findIndex((t) => t.itemId === itemId);
+    if (from === -1) return;
+    const tracks = moveItem(target.tracks, from, from + offset);
+    // Mise à jour optimiste : l'UI répond immédiatement, IndexedDB suit.
+    setPlaylistsState({
+      status: 'success',
+      data: playlistsState.data.map((p) => (p.id === playlistId ? { ...p, tracks } : p)),
+    });
+    try {
+      await savePlaylist({ ...target, tracks });
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : 'Ordre non enregistré.');
+      const all = await getAllPlaylists();
+      setPlaylistsState({ status: 'success', data: all });
+    }
+  };
+
+  const updatePlaybackPrefs = (patch: Partial<PlaybackPrefs>) => {
+    const current = playbackPrefsRef.current ?? loadPlaybackPrefs();
+    const next: PlaybackPrefs = { ...current, ...patch };
+    playbackPrefsRef.current = next;
+    savePlaybackPrefs(next);
+    return next;
+  };
+
+  const handleVolumeChange = (volume: number) => {
+    const next = updatePlaybackPrefs({ volume: clampVolume(volume) });
+    engine.setMasterVolume(next.volume);
+  };
+
+  const handleToggleShuffle = () => {
+    const enabling = !engineState.shuffle;
+    const next = updatePlaybackPrefs({
+      shuffle: enabling,
+      // Nouvelle graine à chaque activation, persistée → ordre reproductible au rechargement.
+      ...(enabling ? { shuffleSeed: (Date.now() ^ (Math.random() * 0xffffffff)) >>> 0 } : {}),
+    });
+    engine.setPlaybackMode(next);
+  };
+
+  const handleCycleRepeat = () => {
+    const next = updatePlaybackPrefs({ repeat: nextRepeatMode(engineState.repeat) });
+    engine.setPlaybackMode(next);
+  };
+
   const handleSortHarmonic = async (playlistId: string) => {
     if (playlistsState.status !== 'success') return;
     const target = playlistsState.data.find((p) => p.id === playlistId);
@@ -476,9 +578,15 @@ export function App() {
             handleConfigChange({ enabled: !config.enabled })
           }
           onTogglePlay={() => void engine.togglePlayPause()}
+          onStop={() => engine.stop()}
           onPrev={() => void engine.skipPrevious()}
           onNext={() => void engine.skipNext()}
           onSeek={(t) => engine.seekActive(t)}
+          onVolumeChange={handleVolumeChange}
+          onToggleShuffle={handleToggleShuffle}
+          onCycleRepeat={handleCycleRepeat}
+          onFxChange={(patch) => engine.setUserFx(patch)}
+          onResetFx={() => engine.resetUserFx()}
           getFrequencyData={getFrequencyData}
         />
 
@@ -504,6 +612,9 @@ export function App() {
           onLoadDemoPack={() => void handleLoadDemoPack()}
           onSortHarmonic={(plId) => void handleSortHarmonic(plId)}
           onPlayItem={handlePlayItem}
+          onMoveTrack={(plId, itemId, offset) =>
+            void handleMoveTrack(plId, itemId, offset)
+          }
         />
       </main>
     </div>

@@ -1,4 +1,5 @@
 import type { TrackAnalysis } from '../types/music';
+import { ANALYSIS_VERSION } from './analysisVersion';
 import {
   AnalysisMemoryCache,
   sharedAnalysisCache,
@@ -27,7 +28,9 @@ function buildFallbackAnalysis(durationSec: number): TrackAnalysis {
   const safeDuration = Math.max(1, durationSec);
   const leadOut = Math.min(12, Math.max(6, safeDuration * 0.3));
   return {
-    analysisVersion: 5,
+    // Version courante volontaire : évite une boucle de re-décodage à chaque boot
+    // pour un fichier que le navigateur ne sait pas décoder (profil sans `mir`).
+    analysisVersion: ANALYSIS_VERSION,
     bpm: 120,
     confidence: 0.25,
     firstBeatSec: 0,

@@ -1,0 +1,92 @@
+# MixFlow — feuille de route de travail
+
+Ce fichier est le contrat de travail du projet. Toute nouvelle modification doit rester dans la phase courante, préserver le fonctionnement existant et mettre à jour `progression.md`.
+
+## Règles pour l’IA
+
+- Lire `progression.md` avant toute modification.
+- Ne pas commencer l’IA entraînée avant d’avoir fermé les écarts des phases 1 à 7.
+- Ne pas déclarer une phase terminée uniquement parce qu’un fichier existe : ajouter un test ou une vérification manuelle reproductible.
+- Ne pas casser le mode offline, OPFS/IndexedDB, les Web Workers ni le typecheck strict.
+- Après chaque changement : `npm run typecheck`, `npm test`, puis mise à jour de `progression.md`.
+- Ne pas ajouter Rust/Python/ONNX tant qu’un besoin mesuré ne le justifie pas.
+
+## État de référence audité le 27/11/2026
+
+- TypeScript : OK (`npm run typecheck`).
+- Tests : OK, 4 fichiers / 29 tests (`npm test -- --run`).
+- Architecture actuelle : React + TypeScript + Vite, Web Audio API, Workers, OPFS avec fallback IndexedDB.
+- Le code applicatif existant n’a pas été modifié pendant cet audit.
+
+## Priorité immédiate — fermer les fondations produit
+
+### Phase 1 — Lecteur audio
+
+- [x] Ajouter un contrôle de volume utilisateur exposé dans l’interface et persisté si pertinent.
+- [x] Ajouter un vrai contrôle `stop` avec état et remise à zéro cohérents.
+- [x] Vérifier les formats réellement supportés par le navigateur cible : MP3, FLAC, WAV, AAC, M4A, OGG, Opus. *(relevé Chrome 158 dans `progression.md` : MP3/AAC/M4A/FLAC/OGG/Opus/WebM = `probably`, WAV = `maybe`, + sonde `canPlayType` & filtrage à l’import testés)*
+- [ ] Tester lecture, pause, reprise, seek, erreur de décodage et fin de morceau sur fichiers réels. *(lecture, pause, reprise, seek, volume et stop validés dans Chrome sur le Pack Démo ; reste erreur de décodage et fin de morceau sur fichiers réels)*
+- [ ] Valider le gapless sur plusieurs enchaînements ; documenter les limites du décodage navigateur.
+
+### Phase 2 — Playlist
+
+- [x] Ajouter shuffle déterministe et repeat (`off`, `one`, `all`).
+- [x] Ajouter réorganisation manuelle des pistes et persistance de l’ordre.
+- [ ] Vérifier lecture automatique du suivant, suppression, playlist vide et changement de playlist pendant la lecture. *(suppression, playlist vide, réordonnancement et changement de playlist sans coupure validés dans Chrome ; reste le passage automatique au morceau suivant en écoute réelle)*
+- [x] Ajouter des tests de comportement pour queue/shuffle/repeat.
+
+### Phase 3 — Analyse audio
+
+- [x] Calcul BPM, grille de beats, phrases, intro/outro, sections, voix, énergie, loudness et tonalité.
+- [x] Analyse dans un Worker et cache mémoire.
+- [x] Persistance de l’analyse dans IndexedDB.
+- [x] Corriger l’incohérence de version : cause réelle = `analyzer.worker.ts` mort (v4) ; supprimé, version centralisée dans `ANALYSIS_VERSION`.
+- [x] Ajouter des tests de non-régression sur cache, réanalyse et fallback navigateur.
+
+### Phase 4 — Premier moteur de transition
+
+- [x] Double deck, préchargement, crossfade/transition automatisée et déclenchement calculé.
+- [x] Plusieurs stratégies de transition avec courbes DSP.
+- [ ] Faire une QA audio réelle sans superposition audible ni coupure sur des fichiers variés.
+
+### Phase 5 — Beat matching
+
+- [x] Alignement BPM, octave-folding et limitation de la correction à ±6 %.
+- [x] Préservation du pitch demandée au niveau `HTMLMediaElement`.
+- [x] Mesurer la dérive réelle sur 10+ paires de morceaux et documenter les cas limites. *(12 paires + 4 PCM E2E mesurées dans `beatmatchDrift.test.ts` et consignées dans `docs/QA_BEATMATCH_DRIFT.md` ; écoute finale sur catalogue commercial incluse dans la QA audio globale)*
+
+### Phase 6 — Effets DJ
+
+- [x] EQ, filtres, echo/delay, reverb et loops présents dans la chaîne Web Audio/DSP.
+- [x] Exposer des contrôles utilisateur si la phase produit les exige.
+- [ ] Ajouter une vérification audio manuelle de chaque effet et de l’absence de clipping.
+
+### Phase 7 — DJ Brain
+
+- [x] Décision par règles/features : moment, durée, stratégie, raccourcissement intro/outro, collision vocale.
+- [x] Explication structurée de la décision.
+- [ ] Tester les décisions en lecture réelle, pas seulement sur profils synthétiques.
+
+### Phase 8 — IA
+
+- [ ] Définir un dataset et une métrique avant tout entraînement.
+- [ ] Remplacer/compléter le prédicteur heuristique par un modèle entraîné seulement après collecte de données.
+- [ ] Évaluer ONNX dans l’application et conserver un fallback déterministe.
+- [ ] Garder Python limité à l’entraînement et à l’évaluation.
+
+### Phase 9 — Optimisation
+
+- [x] Profiler CPU, mémoire, latence d’analyse et coût des transitions. *(banc reproductible `performanceBudgets.test.ts` + mesures dans `docs/QA_PERFORMANCE_BUDGETS.md`)*
+- [x] Mesurer les budgets sur petits, moyens et gros fichiers. *(30 s = 126 ms / 5.8 Ko JSON ; 3 min = 127 ms / 18.9 Ko ; 8 min = 290 ms / 44.4 Ko ; tick 60 Hz = 3.19 µs)*
+- [ ] Optimiser uniquement à partir de mesures reproductibles. *(piste mesurée : garde-fou RAM `decodeAudioData` / compacité JSON pour fichiers très longs > 15 min)*
+
+### Phase 10 — Version 1.0
+
+- [ ] Interface finalisée et responsive.
+- [ ] Raccourcis clavier, préférences, statistiques et historique.
+- [ ] Export/import de playlists.
+- [ ] QA navigateur, PWA/offline, accessibilité et packaging.
+
+## Definition of Done globale
+
+Une phase est terminée quand ses cases sont cochées, ses tests passent, sa vérification manuelle est documentée et aucun écart bloquant n’est connu dans `progression.md`.
