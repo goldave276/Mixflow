@@ -1,0 +1,220 @@
+import type {
+  AutoMixConfig,
+  ImportedPlaylist,
+  LocalAudioAsset,
+  TrackAnalysis,
+} from '../types/music';
+
+const DB_NAME = 'mixflow-db';
+const DB_VERSION = 1;
+
+const STORE_PLAYLISTS = 'playlists';
+const STORE_ASSETS = 'assets';
+const STORE_AUDIO_BLOBS = 'audioBlobs';
+const STORE_SETTINGS = 'settings';
+const AUTOMIX_SETTINGS_KEY = 'automix-config';
+
+export const DEFAULT_AUTOMIX_CONFIG: AutoMixConfig = {
+  enabled: true,
+  style: 'club_eq',
+  transitionDurationSec: 12,
+  beatmatchEnabled: true,
+  maxTempoShiftRatio: 0.08,
+};
+
+interface FallbackBlobRecord {
+  readonly assetId: string;
+  readonly blob: Blob;
+}
+
+interface SettingRecord<T> {
+  readonly key: string;
+  readonly value: T;
+}
+
+let dbPromise: Promise<IDBDatabase> | null = null;
+
+function openDb(): Promise<IDBDatabase> {
+  if (dbPromise !== null) {
+    return dbPromise;
+  }
+
+  dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(STORE_PLAYLISTS)) {
+        db.createObjectStore(STORE_PLAYLISTS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_ASSETS)) {
+        db.createObjectStore(STORE_ASSETS, { keyPath: 'assetId' });
+      }
+      if (!db.objectStoreNames.contains(STORE_AUDIO_BLOBS)) {
+        db.createObjectStore(STORE_AUDIO_BLOBS, { keyPath: 'assetId' });
+      }
+      if (!db.objectStoreNames.contains(STORE_SETTINGS)) {
+        db.createObjectStore(STORE_SETTINGS, { keyPath: 'key' });
+      }
+    };
+
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+
+    request.onerror = () => {
+      dbPromise = null;
+      reject(request.error ?? new Error('Impossible d’ouvrir IndexedDB mixflow-db'));
+    };
+  });
+
+  return dbPromise;
+}
+
+function wrapRequest<T>(request: IDBRequest<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error('Erreur requête IndexedDB'));
+  });
+}
+
+function runTx<T>(
+  storeName: string,
+  mode: IDBTransactionMode,
+  executor: (store: IDBObjectStore) => IDBRequest<T>
+): Promise<T> {
+  return openDb().then(
+    (db) =>
+      new Promise<T>((resolve, reject) => {
+        const tx = db.transaction(storeName, mode);
+        const store = tx.objectStore(storeName);
+        const req = executor(store);
+        let resultValue: T;
+
+        req.onsuccess = () => {
+          resultValue = req.result;
+        };
+        req.onerror = () => {
+          reject(req.error ?? new Error(`Échec opération IndexedDB sur ${storeName}`));
+        };
+        tx.oncomplete = () => {
+          resolve(resultValue);
+        };
+        tx.onerror = () => {
+          reject(tx.error ?? new Error(`Échec transaction IndexedDB sur ${storeName}`));
+        };
+      })
+  );
+}
+
+export async function getAllPlaylists(): Promise<readonly ImportedPlaylist[]> {
+  const list = (await runTx(STORE_PLAYLISTS, 'readonly', (store) =>
+    store.getAll()
+  )) as ImportedPlaylist[];
+  return [...list].sort((a, b) => b.importedAt - a.importedAt);
+}
+
+export async function savePlaylist(playlist: ImportedPlaylist): Promise<void> {
+  await runTx(STORE_PLAYLISTS, 'readwrite', (store) => store.put(playlist));
+}
+
+export async function deletePlaylist(id: string): Promise<void> {
+  await runTx(STORE_PLAYLISTS, 'readwrite', (store) => store.delete(id));
+}
+
+export async function getAllAssets(): Promise<readonly LocalAudioAsset[]> {
+  return (await runTx(STORE_ASSETS, 'readonly', (store) =>
+    store.getAll()
+  )) as LocalAudioAsset[];
+}
+
+export async function getAssetById(assetId: string): Promise<LocalAudioAsset | undefined> {
+  return (await runTx(STORE_ASSETS, 'readonly', (store) =>
+    store.get(assetId)
+  )) as LocalAudioAsset | undefined;
+}
+
+export async function saveAsset(asset: LocalAudioAsset): Promise<void> {
+  await runTx(STORE_ASSETS, 'readwrite', (store) => store.put(asset));
+}
+
+export async function updateAssetAnalysis(
+  assetId: string,
+  analysis: TrackAnalysis,
+  durationSec?: number
+): Promise<LocalAudioAsset | null> {
+  const db = await openDb();
+  return new Promise<LocalAudioAsset | null>((resolve, reject) => {
+    const tx = db.transaction(STORE_ASSETS, 'readwrite');
+    const store = tx.objectStore(STORE_ASSETS);
+    const getReq = store.get(assetId);
+    let updated: LocalAudioAsset | null = null;
+
+    getReq.onsuccess = () => {
+      const existing = getReq.result as LocalAudioAsset | undefined;
+      if (!existing) {
+        return;
+      }
+      updated = {
+        ...existing,
+        durationSec: durationSec ?? existing.durationSec,
+        analysis,
+      };
+      void wrapRequest(store.put(updated));
+    };
+
+    getReq.onerror = () => {
+      reject(getReq.error ?? new Error('Lecture asset impossible'));
+    };
+    tx.oncomplete = () => resolve(updated);
+    tx.onerror = () => reject(tx.error ?? new Error('Mise à jour analyse impossible'));
+  });
+}
+
+export async function deleteAsset(assetId: string): Promise<void> {
+  await runTx(STORE_ASSETS, 'readwrite', (store) => store.delete(assetId));
+}
+
+export async function saveFallbackBlob(assetId: string, blob: Blob): Promise<void> {
+  const record: FallbackBlobRecord = { assetId, blob };
+  await runTx(STORE_AUDIO_BLOBS, 'readwrite', (store) => store.put(record));
+}
+
+export async function getFallbackBlob(assetId: string): Promise<Blob | null> {
+  const record = (await runTx(STORE_AUDIO_BLOBS, 'readonly', (store) =>
+    store.get(assetId)
+  )) as FallbackBlobRecord | undefined;
+  return record ? record.blob : null;
+}
+
+export async function deleteFallbackBlob(assetId: string): Promise<void> {
+  await runTx(STORE_AUDIO_BLOBS, 'readwrite', (store) => store.delete(assetId));
+}
+
+export async function getAutoMixConfig(): Promise<AutoMixConfig> {
+  const record = (await runTx(STORE_SETTINGS, 'readonly', (store) =>
+    store.get(AUTOMIX_SETTINGS_KEY)
+  )) as SettingRecord<AutoMixConfig> | undefined;
+
+  if (!record) {
+    return DEFAULT_AUTOMIX_CONFIG;
+  }
+
+  return {
+    ...DEFAULT_AUTOMIX_CONFIG,
+    ...record.value,
+  };
+}
+
+export async function saveAutoMixConfig(config: AutoMixConfig): Promise<void> {
+  const record: SettingRecord<AutoMixConfig> = {
+    key: AUTOMIX_SETTINGS_KEY,
+    value: config,
+  };
+  await runTx(STORE_SETTINGS, 'readwrite', (store) => store.put(record));
+}
