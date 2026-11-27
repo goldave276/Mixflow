@@ -13,6 +13,10 @@ import {
   extractRhythmFeatures,
   generateStereoReverbIrSamples,
 } from '../index';
+import {
+  analyzeTrackStructure,
+  computeSecondHalfRepetition,
+} from '../mir/structure';
 import type { BarAcousticFeature } from '../mir/vocalDetector';
 
 function synthesizeSine(
@@ -211,5 +215,75 @@ describe('Engine DSP & MIR Units', () => {
 
     expect(hit).not.toBeNull();
     expect(elapsedMs).toBeLessThan(50);
+  });
+
+  it('détecte une 2e partie répétitive et anticipe mixOutSec vers les 3/5 (~60 %)', () => {
+    const durationSec = 192; // 96 mesures à 2s/mesure (120 BPM)
+    const barSec = 2;
+    const sampleRate = 11025;
+    const samples = new Float32Array(sampleRate * durationSec).fill(0.25);
+
+    const makeBars = (repetitive: boolean): BarAcousticFeature[] => {
+      const bars: BarAcousticFeature[] = [];
+      for (let b = 0; b < 96; b++) {
+        const isSecondHalf = b >= 48;
+        const phrasePhase = b % 8;
+        const totalRms =
+          isSecondHalf && !repetitive
+            ? 0.2 + (b - 48) * 0.015
+            : phrasePhase < 4
+              ? 0.55
+              : 0.42;
+        const bassRms =
+          isSecondHalf && !repetitive
+            ? 0.05
+            : phrasePhase < 4
+              ? 0.3
+              : 0.22;
+        const vocalPresenceRms =
+          isSecondHalf && !repetitive
+            ? 0.45
+            : phrasePhase < 4
+              ? 0.14
+              : 0.1;
+        const centroidHz =
+          isSecondHalf && !repetitive ? 3200 : phrasePhase < 4 ? 1100 : 950;
+
+        bars.push({
+          barIndex: b,
+          startSec: b * barSec,
+          endSec: (b + 1) * barSec,
+          totalRms,
+          bassRms,
+          chestRms: 0.12,
+          formantLowRms: 0.12,
+          vocalPresenceRms,
+          sibilanceRms: 0.04,
+          syllabicFlux: 0.2,
+          centroidHz,
+          flatness: 0.25,
+        });
+      }
+      return bars;
+    };
+
+    const repBars = makeBars(true);
+    const evolvingBars = makeBars(false);
+    expect(computeSecondHalfRepetition(repBars)).toBeGreaterThan(0.95);
+    expect(computeSecondHalfRepetition(evolvingBars)).toBeLessThan(0.85);
+
+    const energyCurve = new Array<number>(96).fill(0.65);
+    const repStruct = analyzeTrackStructure(
+      samples,
+      sampleRate,
+      durationSec,
+      0,
+      barSec,
+      repBars,
+      energyCurve
+    );
+    // Sur 192 s, 3/5 = 115.2 s (~56 %..66 %)
+    expect(repStruct.cues.mixOutSec).toBeGreaterThanOrEqual(durationSec * 0.54);
+    expect(repStruct.cues.mixOutSec).toBeLessThanOrEqual(durationSec * 0.68);
   });
 });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { findBestInstrumentalLoopWindow } from '../ai/decisionEngine';
 import {
   computeDspAutomation,
   decideAutoMixTransition,
@@ -415,6 +416,31 @@ describe('AutoMix AI Decision & DSP Integration across 11 Genres/Scenarios', () 
           pt.inMidDb > -4;
         expect(muddyOverlap).toBe(false);
       }
+    }
+  });
+
+  it('ne boucle jamais sur une mesure chantée (findBestInstrumentalLoopWindow)', () => {
+    const vocalOnly = makeMirProfile({
+      bpm: 120,
+      camelotKey: '8A',
+      vocalRatio: 0.9,
+      vocalAtStart: true,
+      vocalAtEnd: true,
+    });
+    // Toutes les mesures proches de 160s sont chantées -> pas de boucle forcée sur la voix
+    expect(findBestInstrumentalLoopWindow(vocalOnly, 160, 2, 180)).toBeUndefined();
+
+    const cleanOutro = makeMirProfile({
+      bpm: 120,
+      camelotKey: '8A',
+      vocalRatio: 0.5,
+      vocalAtStart: true,
+      vocalAtEnd: false,
+    });
+    const loopWin = findBestInstrumentalLoopWindow(cleanOutro, 162, 2, 180);
+    expect(loopWin).toBeDefined();
+    if (loopWin) {
+      expect(loopWin.endSec - loopWin.startSec).toBeCloseTo(2, 1);
     }
   });
 });

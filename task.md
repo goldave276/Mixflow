@@ -69,8 +69,8 @@ Ce fichier est le contrat de travail du projet. Toute nouvelle modification doit
 
 ### Phase 8 — IA
 
-- [ ] Définir un dataset et une métrique avant tout entraînement.
-- [ ] Remplacer/compléter le prédicteur heuristique par un modèle entraîné seulement après collecte de données.
+- [x] Définir un dataset et une métrique avant tout entraînement. *(spécification `docs/AI_DATASET_AND_METRICS.md`, module `feedbackDataset.ts` + collecte locale 👍/👎 et export JSONL dans `🩺 Diagnostic`, 3 tests unitaires)*
+- [ ] Remplacer/compléter le prédicteur heuristique par un modèle entraîné seulement après collecte de données. *(seuil : ≥ 150 transitions notées dont ≥ 30 négatives)*
 - [ ] Évaluer ONNX dans l’application et conserver un fallback déterministe.
 - [ ] Garder Python limité à l’entraînement et à l’évaluation.
 

@@ -8,6 +8,95 @@ import type { BarAcousticFeature } from './vocalDetector';
 
 const SILENCE_RMS_THRESHOLD = 0.008;
 
+/**
+ * Mesure la répétitivité de la seconde partie du morceau ([55 %..92 %])
+ * par rapport à la première partie ([10 %..55 %]) par distance normalisée
+ * sur des phrases de 4 mesures (énergie, basses, présence vocale, brillance).
+ * Retourne un score dans [0, 1] (> 0.82 = 2e partie fortement répétitive).
+ */
+export function computeSecondHalfRepetition(
+  barFeatures: readonly BarAcousticFeature[]
+): number {
+  const numBars = barFeatures.length;
+  if (numBars < 24) return 0;
+
+  // Normalisation globale par moyenne du morceau pour comparer les variations réelles
+  let meanRms = 0;
+  let meanBass = 0;
+  let meanVoc = 0;
+  let meanCent = 0;
+  for (const f of barFeatures) {
+    meanRms += f.totalRms;
+    meanBass += f.bassRms;
+    meanVoc += f.vocalPresenceRms;
+    meanCent += f.centroidHz;
+  }
+  meanRms = Math.max(1e-4, meanRms / numBars);
+  meanBass = Math.max(1e-4, meanBass / numBars);
+  meanVoc = Math.max(1e-4, meanVoc / numBars);
+  meanCent = Math.max(100, meanCent / numBars);
+
+  interface PhraseVec {
+    readonly startBar: number;
+    readonly v0: number;
+    readonly v1: number;
+    readonly v2: number;
+    readonly v3: number;
+  }
+
+  const phrases: PhraseVec[] = [];
+  for (let b = 0; b + 4 <= numBars; b += 4) {
+    let rms = 0;
+    let bass = 0;
+    let voc = 0;
+    let cent = 0;
+    for (let k = 0; k < 4; k++) {
+      const f = barFeatures[b + k];
+      if (!f) continue;
+      rms += f.totalRms;
+      bass += f.bassRms;
+      voc += f.vocalPresenceRms;
+      cent += f.centroidHz;
+    }
+    phrases.push({
+      startBar: b,
+      v0: rms / (4 * meanRms),
+      v1: bass / (4 * meanBass),
+      v2: voc / (4 * meanVoc),
+      v3: cent / (4 * meanCent),
+    });
+  }
+
+  const firstMin = Math.floor(numBars * 0.1);
+  const splitBar = Math.floor(numBars * 0.55);
+  const secondMax = Math.floor(numBars * 0.92);
+
+  const firstHalf = phrases.filter(
+    (p) => p.startBar >= firstMin && p.startBar < splitBar
+  );
+  const secondHalf = phrases.filter(
+    (p) => p.startBar >= splitBar && p.startBar <= secondMax
+  );
+  if (firstHalf.length === 0 || secondHalf.length === 0) return 0;
+
+  let simSum = 0;
+  for (const s of secondHalf) {
+    let bestSim = 0;
+    for (const f of firstHalf) {
+      const d0 = s.v0 - f.v0;
+      const d1 = s.v1 - f.v1;
+      const d2 = s.v2 - f.v2;
+      const d3 = s.v3 - f.v3;
+      const dist = Math.sqrt((d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3) / 4);
+      const sim = Math.exp(-dist * 1.4);
+      if (sim > bestSim) bestSim = sim;
+    }
+    simSum += bestSim;
+  }
+
+  return Number((simSum / secondHalf.length).toFixed(3));
+}
+
 export function analyzeTrackStructure(
   samples: Float32Array,
   sampleRate: number,
@@ -317,15 +406,25 @@ export function analyzeTrackStructure(
       Math.max(introStartSec + 4, Math.min(outroEndSec - 4, candidate)).toFixed(2)
     );
   } else {
+    const secondHalfRepetition = computeSecondHalfRepetition(barFeatures);
+    const isRepetitiveSecondHalf =
+      safeDuration >= 90 && secondHalfRepetition >= 0.82;
+
     const maxLead = Math.max(16, Math.min(16 * safeBarSec, safeDuration * 0.34));
-    const maxOutTime = Math.max(introStartSec + 6 * safeBarSec, outroEndSec - maxLead);
-    let minOutTime = outroEndSec * 0.54;
+    const hardMaxOut = Math.max(introStartSec + 6 * safeBarSec, outroEndSec - maxLead);
+    const maxOutTime = isRepetitiveSecondHalf
+      ? Math.min(hardMaxOut, Math.max(introStartSec + 6 * safeBarSec, outroEndSec * 0.76))
+      : hardMaxOut;
+    let minOutTime = outroEndSec * (isRepetitiveSecondHalf ? 0.56 : 0.62);
     if (maxOutTime <= minOutTime) {
       minOutTime = Math.max(
         introStartSec + 4 * safeBarSec,
         maxOutTime - 8 * safeBarSec
       );
     }
+
+    const posCenter = isRepetitiveSecondHalf ? 0.6 : 0.74;
+    const posSpread = isRepetitiveSecondHalf ? 0.08 : 0.13;
 
     let bestScore = -Infinity;
     let bestBar = Math.max(
@@ -363,7 +462,8 @@ export function analyzeTrackStructure(
         b % 8 === 0 ? 1.5 : b % 4 === 0 ? 0.85 : b % 2 === 0 ? 0.1 : -0.6;
       const posFrac = t / Math.max(1, outroEndSec);
       const positionPrior =
-        Math.exp(-Math.pow((posFrac - 0.72) / 0.14, 2)) * 1.1;
+        Math.exp(-Math.pow((posFrac - posCenter) / posSpread, 2)) *
+        (isRepetitiveSecondHalf ? 1.8 : 1.1);
 
       const score =
         grooveAlive + sectionBoundary * 1.1 + phraseAlign + positionPrior;

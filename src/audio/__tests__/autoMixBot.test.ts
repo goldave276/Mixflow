@@ -8,6 +8,7 @@ import {
   computePhaseLockRate,
   computeTargetPlaybackRate,
   computeTransitionCurves,
+  getDeferredIncomingStartProgress,
   sortTracksHarmonically,
 } from '../autoMixBot';
 import type { AutoMixConfig, TrackAnalysis } from '../../types/music';
@@ -167,8 +168,41 @@ describe('autoMixBot Facade & ±6% Beatmatch Engine', () => {
     const rev = computeTransitionCurves(0.5, 'reverb_tail');
     expect(rev.outReverbSend).toBeGreaterThan(0.5);
 
-    const echoSweep = computeTransitionCurves(0.45, 'echo_out');
-    expect(echoSweep.inGain).toBe(0);
-    expect(echoSweep.outEchoSend).toBeGreaterThan(0.6);
+    const echoBuild = computeTransitionCurves(0.32, 'echo_out');
+    expect(echoBuild.inGain).toBe(0);
+    expect(echoBuild.outEchoSend).toBeGreaterThan(0.45);
+    const echoMid = computeTransitionCurves(0.5, 'echo_out');
+    expect(echoMid.outGain).toBeGreaterThan(0.5);
+    expect(echoMid.inGain).toBeGreaterThan(0.5);
+
+    // Démarrage différé sur echo_out (0.38) et instant_cut (0.5)
+    expect(getDeferredIncomingStartProgress('echo_out')).toBe(0.38);
+    expect(getDeferredIncomingStartProgress('instant_cut')).toBe(0.5);
+    expect(getDeferredIncomingStartProgress('beatmatch_blend')).toBe(0);
+    expect(getDeferredIncomingStartProgress('filter_sweep')).toBe(0);
+
+    // Séparation basses sur filter_sweep
+    const fsBefore = computeTransitionCurves(0.25, 'filter_sweep');
+    const fsAfter = computeTransitionCurves(0.75, 'filter_sweep');
+    expect(fsBefore.inLowDb).toBe(-10);
+    expect(fsBefore.outLowDb).toBe(0);
+    expect(fsAfter.outLowDb).toBe(-10);
+    expect(fsAfter.inLowDb).toBe(0);
+
+    // Bascule lissée et équilibrée sur energy_lift
+    const liftBuild = computeTransitionCurves(0.5, 'energy_lift');
+    const liftDrop = computeTransitionCurves(0.7, 'energy_lift');
+    expect(liftBuild.inGain).toBeLessThanOrEqual(0.72);
+    expect(liftBuild.inHpfHz).toBe(260);
+    expect(liftDrop.inGain).toBe(1);
+    expect(liftDrop.inHpfHz).toBe(20);
+
+    // Voice Ducking EQ dynamique : creuse la bande vocale du morceau en second plan si risque vocal > 25 %
+    const cfClean = computeTransitionCurves(0.25, 'crossfade', 0.1);
+    const cfVocal = computeTransitionCurves(0.25, 'crossfade', 0.75);
+    expect(cfVocal.inMidDb).toBeLessThan(cfClean.inMidDb - 3);
+    expect(cfVocal.outMidDb).toBeCloseTo(cfClean.outMidDb, 1);
+    const cfVocalAfter = computeTransitionCurves(0.75, 'crossfade', 0.75);
+    expect(cfVocalAfter.outMidDb).toBeLessThan(cfClean.outMidDb - 3);
   });
 });

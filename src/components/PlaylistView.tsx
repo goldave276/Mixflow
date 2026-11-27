@@ -17,7 +17,11 @@ interface PlaylistViewProps {
   readonly onCreatePlaylist: (name: string) => void;
   readonly onDeletePlaylist: (id: string) => void;
   readonly onAddTrackToPlaylist: (playlistId: string, assetId: string) => void;
-  readonly onRemoveTrackFromPlaylist: (playlistId: string, itemId: string) => void;
+  readonly onRemoveTracksFromPlaylist: (
+    playlistId: string,
+    itemIds: readonly string[]
+  ) => void;
+  readonly onDeleteAssets: (assetIds: readonly string[]) => void;
   readonly onFilesSelected: (files: FileList) => void;
   readonly onLoadDemoPack: () => void;
   readonly onSortHarmonic: (playlistId: string) => void;
@@ -46,7 +50,8 @@ export function PlaylistView({
   onCreatePlaylist,
   onDeletePlaylist,
   onAddTrackToPlaylist,
-  onRemoveTrackFromPlaylist,
+  onRemoveTracksFromPlaylist,
+  onDeleteAssets,
   onFilesSelected,
   onLoadDemoPack,
   onSortHarmonic,
@@ -62,6 +67,10 @@ export function PlaylistView({
   const [showNewPlaylist, setShowNewPlaylist] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [isDragging, setIsDragging] = useState(false);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedItemIds, setSelectedItemIds] = useState<ReadonlySet<string>>(
+    () => new Set()
+  );
 
   const assetById = useMemo(
     () => new Map<string, LocalAudioAsset>(assets.map((a) => [a.assetId, a])),
@@ -88,7 +97,40 @@ export function PlaylistView({
   }, [activePlaylist, searchQuery]);
 
   // Réordonnancement uniquement sur la vue complète : index visibles = index réels.
-  const canReorder = searchQuery.trim() === '';
+  const canReorder = searchQuery.trim() === '' && !selectionMode;
+
+  const visibleSelectedItems = useMemo(
+    () => filteredTracks.filter((t) => selectedItemIds.has(t.itemId)),
+    [filteredTracks, selectedItemIds]
+  );
+
+  const toggleItemSelected = (itemId: string) => {
+    setSelectedItemIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(itemId)) {
+        next.delete(itemId);
+      } else {
+        next.add(itemId);
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectAllVisible = () => {
+    if (
+      filteredTracks.length > 0 &&
+      visibleSelectedItems.length === filteredTracks.length
+    ) {
+      setSelectedItemIds(new Set());
+    } else {
+      setSelectedItemIds(new Set(filteredTracks.map((t) => t.itemId)));
+    }
+  };
+
+  const exitSelectionMode = () => {
+    setSelectionMode(false);
+    setSelectedItemIds(new Set());
+  };
 
   const handleCreateSubmit = () => {
     const trimmed = newPlaylistName.trim();
@@ -285,7 +327,10 @@ export function PlaylistView({
                 className={`playlist-tab ${
                   pl.id === activePlaylist.id ? 'active' : ''
                 }`}
-                onClick={() => onSelectPlaylist(pl.id)}
+                onClick={() => {
+                  onSelectPlaylist(pl.id);
+                  setSelectedItemIds(new Set());
+                }}
               >
                 {pl.name} ({pl.tracks.length})
               </button>
@@ -316,6 +361,22 @@ export function PlaylistView({
               {activePlaylist.tracks.length > 0 && (
                 <button
                   type="button"
+                  className={`btn btn-secondary btn-sm mode-toggle ${selectionMode ? 'active' : ''}`}
+                  aria-pressed={selectionMode}
+                  onClick={() => {
+                    if (selectionMode) {
+                      exitSelectionMode();
+                    } else {
+                      setSelectionMode(true);
+                    }
+                  }}
+                >
+                  {selectionMode ? '✕ Annuler sélection' : '☑ Sélectionner'}
+                </button>
+              )}
+              {activePlaylist.tracks.length > 0 && (
+                <button
+                  type="button"
                   className="btn btn-secondary btn-sm"
                   onClick={() => onExportPlaylist(activePlaylist.id)}
                 >
@@ -334,6 +395,49 @@ export function PlaylistView({
             </div>
           </div>
 
+          {selectionMode && filteredTracks.length > 0 && (
+            <div className="selection-bar" role="region" aria-label="Actions de sélection multiple">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={toggleSelectAllVisible}
+              >
+                {visibleSelectedItems.length === filteredTracks.length
+                  ? 'Tout désélectionner'
+                  : `Tout sélectionner (${filteredTracks.length})`}
+              </button>
+
+              {activePlaylist.source === 'custom' && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={visibleSelectedItems.length === 0}
+                  onClick={() => {
+                    onRemoveTracksFromPlaylist(
+                      activePlaylist.id,
+                      visibleSelectedItems.map((t) => t.itemId)
+                    );
+                    exitSelectionMode();
+                  }}
+                >
+                  Retirer de la playlist ({visibleSelectedItems.length})
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                disabled={visibleSelectedItems.length === 0}
+                onClick={() => {
+                  onDeleteAssets(visibleSelectedItems.map((t) => t.assetId));
+                  exitSelectionMode();
+                }}
+              >
+                🗑 Supprimer ({visibleSelectedItems.length})
+              </button>
+            </div>
+          )}
+
           {filteredTracks.length === 0 ? (
             <div className="state-box">
               <span>Aucune piste dans cette vue.</span>
@@ -344,11 +448,26 @@ export function PlaylistView({
                 const asset = assetById.get(item.assetId);
                 const isCurrent = item.itemId === currentPlayingItemId;
 
+                const isSelected = selectedItemIds.has(item.itemId);
+
                 return (
                   <div
                     key={item.itemId}
-                    className={`track-row ${isCurrent ? 'playing' : ''}`}
+                    className={`track-row ${isCurrent ? 'playing' : ''} ${
+                      isSelected ? 'selected' : ''
+                    }`}
                   >
+                    {selectionMode && (
+                      <input
+                        id={`mixflow-select-${item.itemId}`}
+                        name={`selectTrack_${item.itemId}`}
+                        type="checkbox"
+                        className="track-select-checkbox"
+                        checked={isSelected}
+                        aria-label={`Sélectionner ${item.meta.title}`}
+                        onChange={() => toggleItemSelected(item.itemId)}
+                      />
+                    )}
                     <div className="track-info">
                       <div className="track-title">{item.meta.title}</div>
                       <div className="track-meta">
@@ -413,14 +532,24 @@ export function PlaylistView({
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm"
+                          aria-label={`Retirer ${item.meta.title} de la playlist`}
                           title="Retirer de la playlist"
                           onClick={() =>
-                            onRemoveTrackFromPlaylist(activePlaylist.id, item.itemId)
+                            onRemoveTracksFromPlaylist(activePlaylist.id, [item.itemId])
                           }
                         >
                           ✕
                         </button>
                       )}
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm btn-danger-ghost"
+                        aria-label={`Supprimer ${item.meta.title} de la bibliothèque`}
+                        title="Supprimer le fichier audio"
+                        onClick={() => onDeleteAssets([item.assetId])}
+                      >
+                        🗑
+                      </button>
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"

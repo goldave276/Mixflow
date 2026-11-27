@@ -11,13 +11,33 @@ function smoothStep(x: number): number {
 
 /**
  * Génère les automations DSP sans clic et sans clipping (gains bornés [0, 1])
- * pour les 14 types de transitions AutoMix.
+ * pour les 14 types de transitions AutoMix, avec Voice Ducking EQ dynamique
+ * sur la bande vocale (1.6 kHz) lorsqu'un risque de mélange de voix existe.
  */
 export function computeDspAutomation(
   rawProgress: number,
-  transitionType: TransitionType
+  transitionType: TransitionType,
+  vocalCollisionProb = 0
 ): DspAutomationPoint {
   const p = clamp(rawProgress, 0, 1);
+  const vocalRisk = clamp(vocalCollisionProb, 0, 1);
+  // Creux additionnel sur la bande vocale (1.6 kHz) pour la piste en second plan
+  // dès que le risque de collision vocale dépasse 25 % (0 -> -6 dB max).
+  const vocalDuckDb =
+    vocalRisk > 0.25 ? Number((-6 * clamp((vocalRisk - 0.25) / 0.55, 0, 1)).toFixed(2)) : 0;
+
+  const applyVoiceDucking = (pt: DspAutomationPoint): DspAutomationPoint => {
+    if (vocalDuckDb === 0) return pt;
+    const swap = p < 0.38 ? 0 : p > 0.62 ? 1 : smoothStep((p - 0.38) / 0.24);
+    // Avant le swap : on creuse les médiums de B ; après le swap : on creuse les médiums de A.
+    const extraInMid = vocalDuckDb * (1 - swap);
+    const extraOutMid = vocalDuckDb * swap;
+    return {
+      ...pt,
+      inMidDb: Number(clamp(pt.inMidDb + extraInMid, -12, 0).toFixed(2)),
+      outMidDb: Number(clamp(pt.outMidDb + extraOutMid, -12, 0).toFixed(2)),
+    };
+  };
 
   const flatBase: DspAutomationPoint = {
     outGain: 1,
@@ -42,190 +62,210 @@ export function computeDspAutomation(
   switch (transitionType) {
     case 'beatmatch_blend':
     case 'intro_skip': {
-      // Anti-superposition strict : un seul morceau au premier plan à la fois
-      // 0..48% : A devant (1.0), B filtré (HPF 320 Hz, Mid -8 dB, gain <= 0.72)
-      // 48..52% : bascule nette basses + médiums + niveau
-      // 52..100% : B devant (1.0), A recule vite (0.62 -> 0, HPF 340 -> 950 Hz, Mid -9 -> -14 dB)
-      if (p < 0.48) {
-        return {
+      // Mix progressif sans superposition boueuse :
+      // 0..38% : A devant (1.0), B s'installe filtré (HPF 320 Hz, Mid -8 dB, gain <= 0.68)
+      // 38..62% : bascule veloutée (24% de la fenêtre, smoothStep) basses + médiums + niveau
+      // 62..100% : B devant (1.0), A recule doucement (0.58 -> 0, HPF 340 -> 950 Hz, Mid -9 -> -14 dB)
+      if (p < 0.38) {
+        return applyVoiceDucking({
           ...flatBase,
           outGain: 1,
-          inGain: Number((0.72 * smoothStep(p / 0.48)).toFixed(4)),
+          inGain: Number((0.68 * smoothStep(p / 0.38)).toFixed(4)),
           inHpfHz: 320,
           inMidDb: -8,
-          inHighDb: p < 0.32 ? Number((-3 * (1 - p / 0.32)).toFixed(2)) : 0,
-        };
+          inHighDb: p < 0.28 ? Number((-3 * (1 - p / 0.28)).toFixed(2)) : 0,
+        });
       }
-      if (p <= 0.52) {
-        const swap = (p - 0.48) / 0.04;
-        return {
+      if (p <= 0.62) {
+        const swap = smoothStep((p - 0.38) / 0.24);
+        return applyVoiceDucking({
           ...flatBase,
-          outGain: Number((1 - 0.38 * swap).toFixed(4)),
-          inGain: Number((0.72 + 0.28 * swap).toFixed(4)),
+          outGain: Number((1 - 0.42 * swap).toFixed(4)),
+          inGain: Number((0.68 + 0.32 * swap).toFixed(4)),
           outHpfHz: Number((20 + swap * 320).toFixed(1)),
           inHpfHz: Number((320 - swap * 300).toFixed(1)),
           outMidDb: Number((-9 * swap).toFixed(2)),
           inMidDb: Number((-8 * (1 - swap)).toFixed(2)),
-        };
+        });
       }
-      const r = (p - 0.52) / 0.48;
-      return {
+      const r = (p - 0.62) / 0.38;
+      return applyVoiceDucking({
         ...flatBase,
-        outGain: Number((0.62 * (1 - smoothStep(r))).toFixed(4)),
+        outGain: Number((0.58 * (1 - smoothStep(r))).toFixed(4)),
         inGain: 1,
         outHpfHz: Number((340 + r * 610).toFixed(1)),
         outMidDb: Number((-9 - r * 5).toFixed(2)),
         outHighDb: Number((-7 * r).toFixed(2)),
         outEchoSend: p >= 0.72 && p <= 0.94 ? 0.25 : 0,
-      };
+        outReverbSend: p >= 0.75 ? Number((0.18 * (1 - r)).toFixed(3)) : 0,
+      });
     }
 
     case 'eq_transition':
     case 'outro_shorten': {
-      // Échange court sans bouillie : B plafonné à 0.70 / -9 dB avant 45%, A à 0.58 -> 0 après 55%
-      if (p < 0.45) {
-        return {
+      // Échange progressif 3 bandes : B plafonné à 0.68 avant 35%, bascule lissée sur 35..65%, A à 0.56 -> 0
+      if (p < 0.35) {
+        return applyVoiceDucking({
           ...flatBase,
           outGain: 1,
-          inGain: Number((0.7 * smoothStep(p / 0.45)).toFixed(4)),
+          inGain: Number((0.68 * smoothStep(p / 0.35)).toFixed(4)),
           inHpfHz: 320,
           inMidDb: -9,
           inLowDb: -10,
-        };
+        });
       }
-      if (p <= 0.55) {
-        const s = (p - 0.45) / 0.1;
-        return {
+      if (p <= 0.65) {
+        const s = smoothStep((p - 0.35) / 0.3);
+        return applyVoiceDucking({
           ...flatBase,
-          outGain: Number((1 - 0.42 * s).toFixed(4)),
-          inGain: Number((0.7 + 0.3 * s).toFixed(4)),
+          outGain: Number((1 - 0.44 * s).toFixed(4)),
+          inGain: Number((0.68 + 0.32 * s).toFixed(4)),
           outHpfHz: Number((20 + s * 320).toFixed(1)),
           inHpfHz: Number((320 - s * 300).toFixed(1)),
           outMidDb: Number((-10 * s).toFixed(2)),
           inMidDb: Number((-9 * (1 - s)).toFixed(2)),
           outLowDb: Number((-10 * s).toFixed(2)),
           inLowDb: Number((-10 * (1 - s)).toFixed(2)),
-        };
+        });
       }
-      const r = (p - 0.55) / 0.45;
-      return {
+      const r = (p - 0.65) / 0.35;
+      return applyVoiceDucking({
         ...flatBase,
-        outGain: Number((0.58 * (1 - smoothStep(r))).toFixed(4)),
+        outGain: Number((0.56 * (1 - smoothStep(r))).toFixed(4)),
         inGain: 1,
         outHpfHz: Number((340 + r * 560).toFixed(1)),
         outMidDb: -10,
         outLowDb: -10,
-      };
+        outReverbSend: p >= 0.75 ? Number((0.16 * (1 - r)).toFixed(3)) : 0,
+      });
     }
 
     case 'filter_sweep': {
       const s = smoothStep(p);
-      return {
+      // Bass-swap progressif centré à 50% pour éviter le cumul de sous-basses A + B
+      const bassSwap = p < 0.45 ? 0 : p > 0.55 ? 1 : smoothStep((p - 0.45) / 0.1);
+      return applyVoiceDucking({
         ...flatBase,
         outGain: Number(Math.cos(s * Math.PI * 0.5).toFixed(4)),
         inGain: Number(Math.sin(s * Math.PI * 0.5).toFixed(4)),
         outHpfHz: Number((20 + Math.pow(p, 1.5) * 1800).toFixed(1)),
         inLpfHz: Number((900 + s * 19100).toFixed(1)),
+        outLowDb: Number((-10 * bassSwap).toFixed(2)),
+        inLowDb: Number((-10 * (1 - bassSwap)).toFixed(2)),
         outMidDb: Number((-5 * s).toFixed(2)),
-      };
+        outReverbSend: Number((0.2 * Math.sin(p * Math.PI)).toFixed(3)),
+      });
     }
 
     case 'echo_out': {
-      if (p < 0.48) {
-        const r = smoothStep(p / 0.48);
+      // Écho-Out progressif : 0..38% montée d'écho sur A, 38..62% croisement égal-puissance doux (~2 s),
+      // 62..100% queue d'écho naturelle au-dessus du vrai début de B.
+      if (p < 0.38) {
+        const r = smoothStep(p / 0.38);
         return {
           ...flatBase,
           outGain: Number((1 - r * 0.1).toFixed(4)),
           inGain: 0,
-          outHpfHz: Number((20 + r * 1380).toFixed(1)),
-          inHpfHz: 250,
+          outHpfHz: Number((20 + r * 880).toFixed(1)),
+          inHpfHz: 180,
           outMidDb: Number((-3 * r).toFixed(2)),
-          outEchoSend: Number((r * 0.8).toFixed(3)),
+          outEchoSend: Number((r * 0.58).toFixed(3)),
         };
       }
-      if (p < 0.52) {
-        const r = (p - 0.48) / 0.04;
+      if (p <= 0.62) {
+        const r = smoothStep((p - 0.38) / 0.24);
         return {
           ...flatBase,
-          outGain: Number((0.9 * (1 - r)).toFixed(4)),
-          inGain: Number(smoothStep(r).toFixed(4)),
-          outHpfHz: 1600,
-          inHpfHz: Number((250 - r * 230).toFixed(1)),
-          outMidDb: -8,
-          outHighDb: -6,
-          outEchoSend: Number((0.8 * (1 - r)).toFixed(3)),
+          outGain: Number((0.9 * Math.cos(r * Math.PI * 0.5)).toFixed(4)),
+          inGain: Number(Math.sin(r * Math.PI * 0.5).toFixed(4)),
+          outHpfHz: Number((900 + r * 800).toFixed(1)),
+          inHpfHz: Number((180 - r * 160).toFixed(1)),
+          outMidDb: Number((-3 - r * 6).toFixed(2)),
+          outHighDb: Number((-5 * r).toFixed(2)),
+          outEchoSend: Number((0.58 * (1 - r)).toFixed(3)),
         };
       }
       return {
         ...flatBase,
         outGain: 0,
         inGain: 1,
-        outHpfHz: 2000,
+        outHpfHz: 1800,
         outMidDb: -10,
-        outHighDb: -10,
+        outHighDb: -8,
       };
     }
 
     case 'reverb_tail': {
+      // Fondu égal-puissance velouté avec queue de réverbération maîtrisée en cloche
+      const s = smoothStep(p);
+      return applyVoiceDucking({
+        ...flatBase,
+        outGain: Number(Math.cos(s * Math.PI * 0.5).toFixed(4)),
+        inGain: Number(Math.sin(s * Math.PI * 0.5).toFixed(4)),
+        outReverbSend: Number((0.58 * Math.sin(p * Math.PI)).toFixed(3)),
+        inReverbSend: Number((0.16 * (1 - s)).toFixed(3)),
+        outHpfHz: Number((20 + s * 260).toFixed(1)),
+        outLowDb: Number((-8 * s).toFixed(2)),
+        inLowDb: Number((-8 * (1 - s)).toFixed(2)),
+      });
+    }
+
+    case 'loop_transition': {
+      // Boucle instrumentale filtrée sur A + bascule douce des basses/médiums + écho fin de boucle
+      const swap = p < 0.36 ? 0 : p > 0.64 ? 1 : smoothStep((p - 0.36) / 0.28);
+      const tail = p > 0.55 ? smoothStep((p - 0.55) / 0.45) : 0;
+      return applyVoiceDucking({
+        ...flatBase,
+        outGain: Number((1 - tail).toFixed(4)),
+        inGain: Number((p < 0.52 ? 0.72 * smoothStep(p / 0.52) : 0.72 + 0.28 * smoothStep((p - 0.52) / 0.22)).toFixed(4)),
+        outHpfHz: Number((20 + swap * 420 + tail * 650).toFixed(1)),
+        inHpfHz: Number((260 * (1 - swap) + 20 * swap).toFixed(1)),
+        outLowDb: Number((-10 * swap).toFixed(2)),
+        inLowDb: Number((-10 * (1 - swap)).toFixed(2)),
+        outMidDb: Number((-8 * swap).toFixed(2)),
+        inMidDb: Number((-6 * (1 - swap)).toFixed(2)),
+        outEchoSend: p >= 0.65 ? Number((0.32 * (1 - tail * 0.5)).toFixed(3)) : 0,
+        outReverbSend: p >= 0.55 ? Number((0.22 * (1 - tail)).toFixed(3)) : 0,
+        loopActive: p < 0.85,
+      });
+    }
+
+    case 'energy_lift': {
+      // Construction montante équilibrée, puis bascule lissée sur 55..63% vers le drop de B
       if (p < 0.55) {
         const r = smoothStep(p / 0.55);
         return {
           ...flatBase,
-          outGain: Number((1 - r * 0.55).toFixed(4)),
-          inGain: Number((r * 0.45).toFixed(4)),
-          outReverbSend: Number((0.15 + r * 0.65).toFixed(3)),
-          inReverbSend: Number((0.25 * (1 - r * 0.5)).toFixed(3)),
-          outHpfHz: Number((20 + r * 180).toFixed(1)),
-        };
-      }
-      const tail = smoothStep((p - 0.55) / 0.45);
-      return {
-        ...flatBase,
-        outGain: Number((0.45 * (1 - tail)).toFixed(4)),
-        inGain: Number((0.45 + 0.55 * tail).toFixed(4)),
-        outReverbSend: Number((0.8 * (1 - tail)).toFixed(3)),
-        inReverbSend: Number((0.12 * (1 - tail)).toFixed(3)),
-        outHpfHz: 220,
-      };
-    }
-
-    case 'loop_transition': {
-      const s = smoothStep(p);
-      return {
-        ...flatBase,
-        outGain: Number((p < 0.65 ? 1 : 1 - smoothStep((p - 0.65) / 0.35)).toFixed(4)),
-        inGain: Number((p < 0.45 ? smoothStep(p / 0.45) : 1).toFixed(4)),
-        outHpfHz: p >= 0.5 ? Number((260 + (p - 0.5) * 600).toFixed(1)) : 20,
-        inHpfHz: p < 0.5 ? 250 : 20,
-        outMidDb: p >= 0.45 ? -6 : 0,
-        inMidDb: p < 0.45 ? -5 : 0,
-        outEchoSend: p >= 0.72 ? 0.35 : 0,
-        loopActive: p < 0.85,
-        outLowDb: p > 0.5 ? Number((-10 * s).toFixed(2)) : 0,
-      };
-    }
-
-    case 'energy_lift': {
-      // Construction montante avec HPF sur A puis explosion basse complète sur B à 60%
-      if (p < 0.6) {
-        const r = smoothStep(p / 0.6);
-        return {
-          ...flatBase,
-          outGain: Number((1 - r * 0.15).toFixed(4)),
-          inGain: Number((r * 0.85).toFixed(4)),
-          outHpfHz: Number((20 + r * 420).toFixed(1)),
-          inHpfHz: 240,
+          outGain: Number((1 - r * 0.14).toFixed(4)),
+          inGain: Number((r * 0.72).toFixed(4)),
+          outHpfHz: Number((20 + r * 380).toFixed(1)),
+          inHpfHz: 260,
+          inMidDb: -4,
           inHighDb: Number((-3 * (1 - r)).toFixed(2)),
         };
       }
-      const r = smoothStep((p - 0.6) / 0.4);
+      if (p <= 0.63) {
+        const swap = smoothStep((p - 0.55) / 0.08);
+        return {
+          ...flatBase,
+          outGain: Number((0.86 - 0.26 * swap).toFixed(4)),
+          inGain: Number((0.72 + 0.28 * swap).toFixed(4)),
+          outHpfHz: Number((400 + swap * 140).toFixed(1)),
+          inHpfHz: Number((260 - swap * 240).toFixed(1)),
+          outMidDb: Number((-6 * swap).toFixed(2)),
+          inMidDb: Number((-4 * (1 - swap)).toFixed(2)),
+          outEchoSend: Number((0.2 * swap).toFixed(3)),
+        };
+      }
+      const r = smoothStep((p - 0.63) / 0.37);
       return {
         ...flatBase,
-        outGain: Number((0.85 * (1 - r)).toFixed(4)),
-        inGain: Number((0.85 + 0.15 * r).toFixed(4)),
-        outHpfHz: Number((440 + r * 800).toFixed(1)),
+        outGain: Number((0.6 * (1 - r)).toFixed(4)),
+        inGain: 1,
+        outHpfHz: Number((540 + r * 700).toFixed(1)),
         inHpfHz: 20,
-        outEchoSend: 0.2,
+        outMidDb: Number((-6 - r * 4).toFixed(2)),
+        outEchoSend: Number((0.2 * (1 - r)).toFixed(3)),
       };
     }
 
@@ -263,13 +303,19 @@ export function computeDspAutomation(
 
     case 'crossfade':
     default: {
-      // Courbe S égale-puissance sans clic
+      // Courbe S égale-puissance + léger bass-swap croisé + voice ducking si voix présentes
       const s = smoothStep(p);
-      return {
+      const bassSwap = p < 0.4 ? 0 : p > 0.6 ? 1 : smoothStep((p - 0.4) / 0.2);
+      const midDip = Number((-2.5 * Math.sin(p * Math.PI)).toFixed(2));
+      return applyVoiceDucking({
         ...flatBase,
         outGain: Number(Math.cos(s * Math.PI * 0.5).toFixed(4)),
         inGain: Number(Math.sin(s * Math.PI * 0.5).toFixed(4)),
-      };
+        outLowDb: Number((-7 * bassSwap).toFixed(2)),
+        inLowDb: Number((-7 * (1 - bassSwap)).toFixed(2)),
+        outMidDb: midDip,
+        inMidDb: midDip,
+      });
     }
   }
 }

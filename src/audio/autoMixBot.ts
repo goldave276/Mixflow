@@ -143,6 +143,17 @@ export function computeTargetPlaybackRate(
   return Number(clamp(ratio, 1 - boundedShift, 1 + boundedShift).toFixed(4));
 }
 
+/**
+ * Progression à partir de laquelle Deck B doit réellement lancer sa lecture.
+ * Pour `echo_out` et `instant_cut`, Deck B reste calé à son point d'entrée
+ * jusqu'à la bascule pour ne jamais avaler ses premières secondes en silence.
+ */
+export function getDeferredIncomingStartProgress(strategy: AutoStrategy): number {
+  if (strategy === 'echo_out') return 0.38;
+  if (strategy === 'instant_cut') return 0.5;
+  return 0;
+}
+
 export function computeEchoDelaySec(
   bpm: number | undefined,
   division: 0.5 | 0.75 = 0.5
@@ -311,7 +322,8 @@ export function buildTransitionPlan(
 
 export function computeTransitionCurves(
   rawProgress: number,
-  strategy: AutoStrategy
+  strategy: AutoStrategy,
+  vocalCollisionProb = 0
 ): TransitionCurvePoint {
-  return computeDspAutomation(rawProgress, strategy);
+  return computeDspAutomation(rawProgress, strategy, vocalCollisionProb);
 }

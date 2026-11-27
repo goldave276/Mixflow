@@ -7,10 +7,22 @@ import {
   type EngineState,
   type QueueEntry,
 } from './audio/dualDeckEngine';
+import {
+  appendFeedbackRecord,
+  createFeedbackRecord,
+  loadFeedbackRecords,
+  saveFeedbackRecords,
+  serializeDatasetToJsonl,
+  type CompletedTransitionContext,
+  type FeedbackRating,
+  type FeedbackTag,
+  type TransitionFeedbackRecord,
+} from './audio/engine/ai/feedbackDataset';
 import { DeckPlayer } from './components/DeckPlayer';
 import { PlaylistView } from './components/PlaylistView';
 import {
   DEFAULT_AUTOMIX_CONFIG,
+  deleteAsset,
   deletePlaylist,
   getAllAssets,
   getAllPlaylists,
@@ -20,7 +32,12 @@ import {
   savePlaylist,
   updateAssetAnalysis,
 } from './storage/libraryDb';
-import { getStorageQuota, readAudioBlob, saveAudioBlob } from './storage/opfsStore';
+import {
+  deleteAudioBlob,
+  getStorageQuota,
+  readAudioBlob,
+  saveAudioBlob,
+} from './storage/opfsStore';
 import type {
   AsyncState,
   AutoMixConfig,
@@ -39,6 +56,7 @@ import {
   resolveImportedTracks,
   serializePlaylistToJson,
 } from './utils/playlistPortability';
+import { pruneDeletedAssets } from './utils/libraryDeletion';
 import { mergeOrderedByKey, moveItem, nextRepeatMode } from './audio/queueOrder';
 import { needsReanalysis } from './audio/analysisVersion';
 import { browserCanPlayType, fileSupport } from './audio/formatSupport';
@@ -130,6 +148,9 @@ export function App() {
   const [ingestionProgress, setIngestionProgress] = useState<string | null>(null);
   const [isGeneratingDemo, setIsGeneratingDemo] = useState<boolean>(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
+  const [feedbackRecords, setFeedbackRecords] = useState<
+    readonly TransitionFeedbackRecord[]
+  >(() => loadFeedbackRecords());
 
   const refreshQuota = useCallback(async () => {
     const quota = await getStorageQuota();
@@ -455,21 +476,70 @@ export function App() {
     setPlaylistsState({ status: 'success', data: all });
   };
 
-  const handleRemoveTrackFromPlaylist = async (
+  const handleRemoveTracksFromPlaylist = async (
     playlistId: string,
-    itemId: string
+    itemIds: readonly string[]
   ) => {
-    if (playlistsState.status !== 'success') return;
+    if (playlistsState.status !== 'success' || itemIds.length === 0) return;
     const targetPlaylist = playlistsState.data.find((p) => p.id === playlistId);
     if (!targetPlaylist) return;
 
+    const removeSet = new Set(itemIds);
     const updated: MixPlaylist = {
       ...targetPlaylist,
-      tracks: targetPlaylist.tracks.filter((t) => t.itemId !== itemId),
+      tracks: targetPlaylist.tracks.filter((t) => !removeSet.has(t.itemId)),
     };
     await savePlaylist(updated);
     const all = await getAllPlaylists();
     setPlaylistsState({ status: 'success', data: all });
+  };
+
+  const handleDeleteAssets = async (assetIds: readonly string[]) => {
+    const uniqueIds = Array.from(new Set(assetIds));
+    if (uniqueIds.length === 0) return;
+
+    const deletedSet = new Set(uniqueIds);
+    const snapshot = engine.getState();
+    const deckAAsset = snapshot.decks.A.assetId;
+    const deckBAsset = snapshot.decks.B.assetId;
+    if (
+      (deckAAsset && deletedSet.has(deckAAsset)) ||
+      (deckBAsset && deletedSet.has(deckBAsset))
+    ) {
+      engine.stop();
+    }
+
+    const targets = assets.filter((a) => deletedSet.has(a.assetId));
+    for (const asset of targets) {
+      await deleteAudioBlob(asset.opfsPath);
+      await deleteAsset(asset.assetId);
+    }
+
+    const currentPlaylists =
+      playlistsState.status === 'success'
+        ? playlistsState.data
+        : await getAllPlaylists();
+    const pruned = pruneDeletedAssets(assets, currentPlaylists, uniqueIds);
+
+    for (const pl of pruned.playlistsToSave) {
+      await savePlaylist(pl);
+    }
+    for (const plId of pruned.playlistIdsToDelete) {
+      await deletePlaylist(plId);
+    }
+
+    setAssets(pruned.remainingAssets);
+    const all = await getAllPlaylists();
+    setPlaylistsState(
+      all.length > 0 ? { status: 'success', data: all } : { status: 'empty' }
+    );
+    if (
+      activePlaylistId &&
+      pruned.playlistIdsToDelete.includes(activePlaylistId)
+    ) {
+      setActivePlaylistId(all[0]?.id ?? null);
+    }
+    await refreshQuota();
   };
 
   const handlePlayItem = (item: PlaylistTrackItem) => {
@@ -632,6 +702,41 @@ export function App() {
     URL.revokeObjectURL(url);
   };
 
+  const handleRateTransition = useCallback(
+    (
+      context: CompletedTransitionContext,
+      rating: FeedbackRating,
+      tags: readonly FeedbackTag[]
+    ) => {
+      const record = createFeedbackRecord(context, rating, tags);
+      setFeedbackRecords((prev) => {
+        const next = appendFeedbackRecord(prev, record);
+        saveFeedbackRecords(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleExportDataset = useCallback(() => {
+    if (feedbackRecords.length === 0) return;
+    const jsonl = serializeDatasetToJsonl(feedbackRecords);
+    const blob = new Blob([jsonl], { type: 'application/x-ndjson;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `mixflow-ai-dataset-${new Date().toISOString().slice(0, 10)}.jsonl`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }, [feedbackRecords]);
+
+  const handleClearDataset = useCallback(() => {
+    setFeedbackRecords([]);
+    saveFeedbackRecords([]);
+  }, []);
+
   const handleImportPlaylistFile = async (file: File) => {
     setGlobalError(null);
     try {
@@ -728,6 +833,10 @@ export function App() {
           onCycleRepeat={handleCycleRepeat}
           onFxChange={(patch) => engine.setUserFx(patch)}
           onResetFx={() => engine.resetUserFx()}
+          feedbackRecords={feedbackRecords}
+          onRateTransition={handleRateTransition}
+          onExportDataset={handleExportDataset}
+          onClearDataset={handleClearDataset}
           getFrequencyData={getFrequencyData}
         />
 
@@ -744,9 +853,10 @@ export function App() {
           onAddTrackToPlaylist={(plId, assetId) =>
             void handleAddTrackToPlaylist(plId, assetId)
           }
-          onRemoveTrackFromPlaylist={(plId, itemId) =>
-            void handleRemoveTrackFromPlaylist(plId, itemId)
+          onRemoveTracksFromPlaylist={(plId, itemIds) =>
+            void handleRemoveTracksFromPlaylist(plId, itemIds)
           }
+          onDeleteAssets={(assetIds) => void handleDeleteAssets(assetIds)}
           onFilesSelected={(fileList) =>
             void ingestLocalFiles(Array.from(fileList))
           }

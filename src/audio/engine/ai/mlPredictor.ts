@@ -33,10 +33,20 @@ export function predictBestTransition(
   const outroEnd = fromMir.cues.outroEndSec || fromDurationSec;
   const safeDuration = Math.max(8, outroEnd);
 
-  // Collecter les points candidats sur frontières de phrases + mixOutSec
+  // Collecter les points candidats sur frontières de phrases + mixOutSec.
+  // Si structure.ts a détecté une sortie anticipée (~3/5 pour 2e partie répétitive),
+  // rester dans le voisinage de mixOutSec pour ne pas repousser la sortie en fin de piste.
   const candidateMixOuts = new Set<number>([fromMir.cues.mixOutSec]);
-  const minOut = Math.max(4, safeDuration * 0.48);
-  const maxOut = Math.max(minOut, outroEnd - Math.min(10, safeDuration * 0.2));
+  const earlyExitDetected =
+    safeDuration >= 90 &&
+    fromMir.cues.mixOutSec >= safeDuration * 0.54 &&
+    fromMir.cues.mixOutSec <= safeDuration * 0.67;
+  const minOut = earlyExitDetected
+    ? Math.max(safeDuration * 0.54, fromMir.cues.mixOutSec - 12)
+    : Math.max(4, safeDuration * 0.55);
+  const maxOut = earlyExitDetected
+    ? Math.min(outroEnd - 8, fromMir.cues.mixOutSec + 14)
+    : Math.max(minOut, outroEnd - Math.min(10, safeDuration * 0.2));
 
   for (const phraseSec of fromMir.phrasesSec) {
     if (phraseSec >= minOut && phraseSec <= maxOut) {

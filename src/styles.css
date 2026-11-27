@@ -1044,3 +1044,42 @@ button:disabled {
   flex-direction: column;
   gap: 2px;
 }
+
+.selection-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+}
+
+.track-select-checkbox {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  accent-color: var(--accent-violet);
+  cursor: pointer;
+}
+
+.track-row.selected {
+  border-color: var(--accent-violet);
+  background: rgba(124, 92, 255, 0.12);
+}
+
+.btn-danger {
+  background: var(--accent-danger);
+  color: #ffffff;
+}
+
+.btn-danger-ghost:hover:not(:disabled) {
+  color: var(--accent-danger);
+}
+
+.diag-feedback-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

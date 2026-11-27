@@ -43,6 +43,113 @@ function findBestInstrumentalEntryWindow(
   return null;
 }
 
+/**
+ * Cherche la meilleure boucle instrumentale (1 mesure alignée sur la grille)
+ * autour de `anchorSec` sur Deck A, en évitant strictement les segments chantés.
+ */
+export function findBestInstrumentalLoopWindow(
+  fromMir: FullMirProfile,
+  anchorSec: number,
+  fromBarSec: number,
+  outroEndSec: number
+): LoopWindow | undefined {
+  const safeBar = Math.max(1.2, Math.min(3.5, fromBarSec));
+  const minStart = Math.max(fromMir.firstBeatSec, anchorSec - 2 * safeBar);
+  const maxEnd = Math.min(outroEndSec - 0.5, anchorSec + 3 * safeBar);
+
+  for (const seg of fromMir.vocals.segments) {
+    if (seg.vocalProb >= 0.38) continue;
+    const overlapStart = Math.max(seg.startSec, minStart);
+    const overlapEnd = Math.min(seg.endSec, maxEnd);
+    if (overlapEnd - overlapStart < safeBar * 0.92) continue;
+
+    // Aligner la boucle sur la grille de mesures de Deck A
+    const k = Math.ceil((overlapStart - fromMir.firstBeatSec) / safeBar);
+    const startSec = fromMir.firstBeatSec + k * safeBar;
+    const endSec = startSec + safeBar;
+    if (endSec <= overlapEnd + 0.15 && endSec <= outroEndSec - 0.3) {
+      return {
+        startSec: Number(Math.max(0, startSec).toFixed(2)),
+        endSec: Number(endSec.toFixed(2)),
+      };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Évalue plusieurs points d'entrée musicaux sur Deck B (début réel, entrée groove,
+ * pré-drop, fenêtre instrumentale) pour choisir celui qui minimise la collision vocale
+ * tout en maximisant le score global d'enchaînement.
+ */
+function pickOptimalEntryPoint(
+  fromMir: FullMirProfile,
+  toMir: FullMirProfile,
+  mixOutSec: number,
+  toDurationSec: number,
+  bars: number,
+  toBarSec: number,
+  overlapSec: number,
+  preferDropLead: boolean
+): { readonly entrySec: number; readonly vocalCollisionProb: number } {
+  const maxSafe = Math.max(0, toDurationSec - 4);
+  const toIntro = clamp(toMir.cues.introStartSec, 0, maxSafe);
+  const toDrop = toMir.cues.dropSec;
+
+  const candidates = new Set<number>([toIntro]);
+  if (toMir.cues.mixInSec >= toIntro && toMir.cues.mixInSec <= maxSafe) {
+    candidates.add(Number(toMir.cues.mixInSec.toFixed(2)));
+  }
+  if (preferDropLead && toDrop > toIntro + 1.5) {
+    const dropLead = clamp(
+      Math.max(toIntro, toDrop - (bars / 2) * toBarSec),
+      0,
+      maxSafe
+    );
+    candidates.add(Number(dropLead.toFixed(2)));
+  }
+  const instEntry = findBestInstrumentalEntryWindow(toMir, toDurationSec);
+  if (instEntry !== null && instEntry <= maxSafe) {
+    candidates.add(instEntry);
+  }
+
+  let bestEntry = toIntro;
+  let bestRisk = estimateVocalCollisionProbability(
+    fromMir,
+    toMir,
+    mixOutSec,
+    toIntro,
+    overlapSec
+  );
+  let bestRank = -Infinity;
+
+  for (const cand of candidates) {
+    const risk = estimateVocalCollisionProbability(
+      fromMir,
+      toMir,
+      mixOutSec,
+      cand,
+      overlapSec
+    );
+    const score = scoreTransition(fromMir, toMir, mixOutSec, cand, overlapSec).totalScore;
+    // Priorité forte à l'absence de mélange de voix + bonus si entrée proche du pré-drop demandé
+    const dropBonus =
+      preferDropLead &&
+      toDrop > toIntro + 1.5 &&
+      Math.abs(cand - Math.max(toIntro, toDrop - (bars / 2) * toBarSec)) < 1.5
+        ? 6
+        : 0;
+    const rank = score - risk * 45 + dropBonus;
+    if (rank > bestRank) {
+      bestRank = rank;
+      bestEntry = cand;
+      bestRisk = risk;
+    }
+  }
+
+  return { entrySec: bestEntry, vocalCollisionProb: bestRisk };
+}
+
 export function decideAutoMixTransition(
   fromMir: FullMirProfile,
   toMir: FullMirProfile,
@@ -64,8 +171,8 @@ export function decideAutoMixTransition(
   );
   const bpmBeatmatchCompatible =
     diffRatio <= MAX_BEATMATCH_RATIO &&
-    fromMir.bpmConfidence >= 0.62 &&
-    toMir.bpmConfidence >= 0.62;
+    fromMir.bpmConfidence >= 0.48 &&
+    toMir.bpmConfidence >= 0.48;
 
   const camelotCompat = computeCamelotCompatibility(
     fromMir.camelotKey,
@@ -125,11 +232,11 @@ export function decideAutoMixTransition(
       entrySec = toIntro;
       reason = 'Enchaînement naturel sans superposition (dynamique classique)';
     }
-  } else if (toIntro >= 2.2 && !bpmBeatmatchCompatible && diffRatio > 0.1) {
+  } else if (toIntro >= 4.0 && !bpmBeatmatchCompatible && diffRatio > 0.1) {
     transitionType = 'silence_removal';
     bars = 2;
     entrySec = toIntro;
-    reason = 'Coupe des silences d’intro/outro';
+    reason = 'Coupe d’un long silence d’intro (> 4 s)';
   } else if (bpmBeatmatchCompatible) {
     // 2. Cas rythmique beatmatchable (écart <= ±6 %)
     const can16Bars =
@@ -138,64 +245,43 @@ export function decideAutoMixTransition(
       toDropLeadBars >= 6.5;
     bars = can16Bars ? 16 : 8 * fromBarSec <= safeFromDuration * 0.45 ? 8 : 4;
 
-    const candidateEntry =
-      toDrop > toIntro + 1.5
-        ? Math.max(toIntro, toDrop - (bars / 2) * toBarSec)
-        : toMir.cues.mixInSec;
-    entrySec = clamp(candidateEntry, 0, Math.max(0, safeToDuration - 4));
-
-    vocalCollisionProb = estimateVocalCollisionProbability(
+    const optimal = pickOptimalEntryPoint(
       fromMir,
       toMir,
       ml.bestMixOutSec,
-      entrySec,
-      bars * fromBarSec
+      safeToDuration,
+      bars,
+      toBarSec,
+      bars * fromBarSec,
+      true
     );
+    entrySec = optimal.entrySec;
+    vocalCollisionProb = optimal.vocalCollisionProb;
 
     if (vocalCollisionProb > 0.45) {
-      // Éviter deux chanteurs/rappeurs simultanés : chercher une fenêtre instrumentale sur B
-      const instEntry = findBestInstrumentalEntryWindow(toMir, safeToDuration);
-      if (instEntry !== null) {
-        const instRisk = estimateVocalCollisionProbability(
-          fromMir,
-          toMir,
-          ml.bestMixOutSec,
-          instEntry,
-          Math.min(8, 4 * fromBarSec)
-        );
-        if (instRisk <= 0.42) {
-          entrySec = instEntry;
-          vocalCollisionProb = instRisk;
-        }
-      }
-
-      if (vocalCollisionProb > 0.45) {
-        if (
-          fromMir.vocals.dominantVocalClass === 'rap' ||
-          toMir.vocals.dominantVocalClass === 'rap'
-        ) {
-          transitionType = 'loop_transition';
-          bars = 4;
-          const loopEnd = clamp(ml.bestMixOutSec + fromBarSec, 2, outroEnd - 0.5);
-          loopWindow = {
-            startSec: Number(Math.max(0, loopEnd - fromBarSec).toFixed(2)),
-            endSec: Number(loopEnd.toFixed(2)),
-          };
-          reason = 'Boucle rythmique anti-collision vocale';
-        } else {
-          transitionType = 'echo_out';
-          bars = 2;
-          entrySec = toIntro;
-          reason = 'Écho-Out sans superposition de voix';
-        }
-      } else if (toMir.cues.mixInSec > toIntro + 3) {
-        transitionType = 'intro_skip';
-        bars = Math.min(bars, 8);
-        reason = 'Saut d’intro + entrée instrumentale calée au tempo';
+      // Collision vocale persistante : tenter une boucle instrumentale propre sur Deck A
+      // (jamais de boucle sur une voix), sinon Écho-Out progressif.
+      const cleanLoop = findBestInstrumentalLoopWindow(
+        fromMir,
+        ml.bestMixOutSec,
+        fromBarSec,
+        outroEnd
+      );
+      if (
+        cleanLoop &&
+        (fromMir.vocals.dominantVocalClass === 'rap' ||
+          toMir.vocals.dominantVocalClass === 'rap' ||
+          fromMir.danceability >= 0.72)
+      ) {
+        transitionType = 'loop_transition';
+        bars = 4;
+        loopWindow = cleanLoop;
+        reason = 'Boucle instrumentale filtrée anti-collision vocale';
       } else {
-        transitionType = 'eq_transition';
-        bars = Math.min(bars, 8);
-        reason = 'Bascule EQ 3 bandes sans collision vocale';
+        transitionType = 'echo_out';
+        bars = 4;
+        entrySec = optimal.entrySec;
+        reason = 'Écho-Out progressif sans superposition de voix';
       }
     } else if (rawEnergyDelta >= 0.25) {
       transitionType = 'energy_lift';
@@ -218,6 +304,10 @@ export function decideAutoMixTransition(
       transitionType = 'outro_shorten';
       bars = 4;
       reason = 'Raccourcissement d’outro mou + bascule rythmique';
+    } else if (entrySec > toIntro + 3 && camelotCompat >= 0.5) {
+      transitionType = 'intro_skip';
+      bars = Math.min(bars, 8);
+      reason = 'Saut d’intro + entrée instrumentale calée au tempo';
     } else {
       bars = Math.min(bars, 8);
       transitionType =
@@ -228,39 +318,59 @@ export function decideAutoMixTransition(
           : 'Échange basses & médiums sans collision';
     }
   } else {
-    // 3. Tempos éloignés (> ±6 %) ou confiance rythmique insuffisante : zéro superposition boueuse
-    bars = 2;
-    entrySec = toIntro;
-    if (acousticAvg >= 0.55 || dynamicAvg >= 10) {
+    // 3. Tempos éloignés (> ±6 %) ou confiance rythmique insuffisante :
+    // choisir aussi le meilleur point d'entrée sur B (évite les intros chantées/vides)
+    // et privilégier des transitions douces (4 mesures ~7–10 s).
+    const danceAvg = (fromMir.danceability + toMir.danceability) / 2;
+    bars = 4;
+    const optimal = pickOptimalEntryPoint(
+      fromMir,
+      toMir,
+      ml.bestMixOutSec,
+      safeToDuration,
+      bars,
+      toBarSec,
+      Math.max(6, bars * fromBarSec),
+      false
+    );
+    entrySec = optimal.entrySec;
+    vocalCollisionProb = optimal.vocalCollisionProb;
+
+    if (acousticAvg >= 0.5 || dynamicAvg >= 10) {
       transitionType = 'reverb_tail';
-      bars = 4;
-      reason = 'Queue de réverbération chaleureuse (tempos indépendants)';
-    } else if (diffRatio > 0.16 && fromMir.bpmConfidence < 0.4) {
-      transitionType = 'instant_cut';
-      bars = 1;
-      reason = 'Coupe franche sur contraste rythmique';
-    } else if (rawEnergyDelta <= -0.26) {
+      reason = 'Fondu égal-puissance avec réverbération chaleureuse (tempos indépendants)';
+    } else if (rawEnergyDelta <= -0.24) {
       transitionType = 'energy_drop';
-      bars = 4;
-      reason = 'Descente filtrée vers tempo plus lent';
-    } else {
+      reason = 'Descente filtrée progressive vers ambiance plus calme';
+    } else if (vocalCollisionProb > 0.52) {
       transitionType = 'echo_out';
-      bars = 2;
-      reason = 'Écho-Out net (zéro superposition)';
+      reason = 'Écho-Out progressif pour éviter la collision vocale';
+    } else if (danceAvg >= 0.72) {
+      transitionType = 'filter_sweep';
+      reason = 'Balayage filtre doux + échange de basses (tempos indépendants)';
+    } else {
+      transitionType = 'crossfade';
+      reason = 'Fondu égal-puissance progressif avec échange de basses';
     }
   }
 
-  // Durée en secondes bornée pour tenir strictement avant outroEnd
+  // Durée en secondes bornée pour rester musicale (plancher 6 s sur titres >= 60 s) et tenir avant outroEnd
   const maxAllowedSec = Math.max(1.2, safeFromDuration * 0.45);
   const rawDuration =
     transitionType === 'no_transition'
       ? 0.4
-      : transitionType === 'instant_cut'
-        ? 0.8
-        : transitionType === 'silence_removal'
-          ? 1.5
-          : bars * fromBarSec;
-  const durationSec = Number(clamp(rawDuration, 0.4, maxAllowedSec).toFixed(2));
+      : transitionType === 'silence_removal'
+        ? 2.2
+        : bars * fromBarSec;
+  const minMusicalSec =
+    transitionType === 'no_transition' || transitionType === 'silence_removal'
+      ? 0.4
+      : safeFromDuration >= 60
+        ? 6
+        : 3.5;
+  const durationSec = Number(
+    clamp(rawDuration, minMusicalSec, maxAllowedSec).toFixed(2)
+  );
 
   const latestSafeTrigger = Math.max(1, outroEnd - durationSec - 0.35);
   const minTrigger = Math.min(latestSafeTrigger, Math.max(1, safeFromDuration * 0.2));
@@ -314,7 +424,12 @@ export function decideAutoMixTransition(
     bpmBeatmatchCompatible
       ? `Beatmatch calé à ×${targetPlaybackRate} (échelle ${octaveScale}×, variation max ±6 %).`
       : `Tempos indépendants (écart ${(diffRatio * 100).toFixed(1)} % > 6 %), préservation complète du pitch natif.`,
-    `Stratégie retenue : ${transitionType} à ${triggerAtSec}s sur ${durationSec}s (${reason}).`
+    `Stratégie retenue : ${transitionType} à ${triggerAtSec}s sur ${durationSec}s (${reason}).`,
+    ...(safeFromDuration >= 90 && triggerAtSec <= safeFromDuration * 0.66
+      ? [
+          `Sortie anticipée au ~${Math.round((triggerAtSec / safeFromDuration) * 100)} % (~3/5) : 2ᵉ partie répétitive détectée.`,
+        ]
+      : [])
   );
 
   return {

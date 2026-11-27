@@ -11,9 +11,9 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
 ## Vérifications effectuées
 
 | Vérification | Résultat |
-|---|---|
+| --- | --- |
 | `npm run typecheck` | OK |
-| `npm test` | OK — 12 fichiers, 80 tests (27/11, après Phase 10.2 export/import playlists) |
+| `npm test` | OK — 14 fichiers, 87 tests (27/11, après Phase 8.1 dataset & collecte JSONL) |
 | `vite build` | OK |
 | Git au début de l’audit | arbre propre |
 | Modification du code pendant l’audit | aucune |
@@ -21,7 +21,7 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
 ## État par phase
 
 | Phase | État | Preuves / écarts |
-|---|---|---|
+| --- | --- | --- |
 | 1. Lecteur audio | Partielle (code & QA UI fermés, QA fichiers réels restante) | Volume maître (GainNode post-analyser, loi quadratique, persisté `localStorage`) et `stop()` (état `stopped`, annulation transition via `playbackEpoch`, position 0) exposés dans l’UI et validés dans Chrome 158. Relevé `canPlayType` Chrome 158 validé sur les 8 formats cibles. Reste : erreur de décodage, fin de morceau et gapless sur fichiers audio réels. |
 | 2. Playlist | Partielle (code fermé, QA manuelle restante) | Shuffle déterministe (mulberry32, graine persistée, piste courante ancrée), repeat `off/all/one`, boutons ↑/↓ avec persistance (y compris bibliothèque locale via fusion d’ordre). Queue recalée par `itemId` (réordonnancement/changement de playlist sans coupure). Reste : vérification navigateur. |
 | 3. Analyse | Terminée (code & tests) | Incohérence de version corrigée (`ANALYSIS_VERSION` unique = 5), cache mémoire LRU, persistance IndexedDB et tests de non-régression complets (cache chaud, `needsReanalysis`, fallback navigateur sans `AudioContext`, erreur de décodage, erreur Worker, erreur totale). |
@@ -29,7 +29,7 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
 | 5. Beat matching | Implémentée, benchmark mesuré (QA écoute restante) | PLL/playback rate, octave-folding, pitch preservation et limite ±6 % présents ; dérive mesurée sur 12 paires + 4 E2E PCM (`0.00–8.97 ms` dans ±6 %, convergence depuis `+35 ms` de latence seek) et cas limites documentés dans `docs/QA_BEATMATCH_DRIFT.md`. |
 | 6. Effets DJ | Partielle (contrôles exposés, QA audio restante) | Module pur `src/audio/djFx.ts` + contrôles utilisateur (EQ 3 bandes `[-12, +6] dB`, filtre bipolaire LPF/HPF, Echo BPM-sync, Reverb `0..75 %`, bouton Réinitialiser) exposés dans `DeckPlayer` et câblés sur `DualDeckEngine` (verrouillés pendant les transitions AutoMix, réappliqués après reset). Reste : QA audio manuelle sans clipping. |
 | 7. DJ Brain | Implémentée par règles | Scoring, prédicteur léger, choix de transition et explications présents. Ce n’est pas encore une IA entraînée. |
-| 8. IA | Non démarrée | Aucun pipeline dataset/entraînement/ONNX identifié ; `mlPredictor` est un prédicteur léger déterministe. |
+| 8. IA | En cours (Étape 8.1 terminée — collecte dataset active) | Spécification `docs/AI_DATASET_AND_METRICS.md`, module `src/audio/engine/ai/feedbackDataset.ts` (16 features MIR anonymisées, export JSONL) et notation 👍/👎 + tags dans `🩺 Diagnostic`. Entraînement Python & évaluation ONNX en attente de collecte (seuil ≥ 150 transitions notées). |
 | 9. Optimisation | Terminée | Profiling reproductible (`performanceBudgets.test.ts` + `docs/QA_PERFORMANCE_BUDGETS.md`) et 4 optimisations mesurées : garde-fou RAM `MAX_DECODE_BLOB_BYTES = 80 Mo`, compaction grilles intro/outro, fusion RLE segments vocaux et réutilisation tampon `subVocRms`. Résultat sur 8 min : JSON IndexedDB `44.37 → 13.16 Ko` (`-70.3 %`), latence `256.92 ms` (`1 868×` temps réel), tick DSP 60 Hz `3.19 µs`. |
 | 10. Version 1.0 | Terminée | Raccourcis clavier (`keyboardShortcuts.ts` + timeline ARIA), préférences persistées, export/import playlists JSON/M3U (`playlistPortability.ts`), `sw.js` v2 offline-first (`Network-First` HTML + `Cache-First` assets + `waitUntil`), `manifest.webmanifest` complet, accessibilité formulaires (`0` issue DevTools) et QA responsive (`390×844` + `1280×800`) validés sur build production (`vite preview`). |
 
@@ -152,6 +152,41 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
 - `public/manifest.webmanifest` : ajout de `id`, `scope` et icône PNG `180×180`.
 - `DeckPlayer.tsx` & `PlaylistView.tsx` : ajout des attributs `id`/`name`/`htmlFor`/`aria-label` sur tous les contrôles de formulaire.
 - QA sur build de production (`npm run build` + `vite preview` sur `http://127.0.0.1:4173/` dans Chrome 158) : `/manifest.webmanifest`, `/sw.js`, `/icon.svg` et assets en `200`, raccourci `m` (`85 → 0 → 85`), responsive `390×844` et `1280×800` OK, **`0` erreur JS, `0` warning, `0` issue DevTools**. Phase 10 entièrement cochée dans `task.md`.
+
+### 27/11/2026 — Audit & durcissement du moteur de transitions (Phase 4 / 7)
+
+- **Démarrage différé de Deck B sur `echo_out` (`0.48`) et `instant_cut` (`0.50`)** (`getDeferredIncomingStartProgress` + `startDeferredIncomingDeck` dans `DualDeckEngine`) : supprime l'intro de Track B jouée en silence avant la bascule.
+- **Pause/reprise pendant une transition active** : gel du chronomètre `transitionStartCtxTime` (`transitionPausedAtCtxTime`) pour éviter tout saut de `progress`.
+- **Seek pendant une transition active** : annulation propre du deck entrant + réinitialisation DSP avant `seekActive`.
+- **DSP `filter_sweep` & `energy_lift`** : ajout d'un bass-swap propre sur `filter_sweep` (`-10 dB` sur les graves entrants avant 45 %, bascule à 50 %) et bascule lissée/équilibrée sur `energy_lift` (`55..63 %`).
+- **Correctifs état** : réapplication de `userFx` après `completeTransition()` (`activeDeckId` basculé avant `resetDeckProcessing`) et exposition de `nextIndex` dans `EngineState` pour que « À suivre » reflète exactement Shuffle/Repeat.
+
+### 27/11/2026 — Suppression simple & multiple de sons dans la bibliothèque
+
+- Ajout du helper pur `src/utils/libraryDeletion.ts` (`pruneDeletedAssets`) et 2 tests dans `src/utils/__tests__/libraryDeletion.test.ts`.
+- `App.tsx` : ajout de `handleDeleteAssets` (arrêt propre si le son est en cours sur Deck A/B, suppression blob OPFS/IDB + metadata asset + nettoyage de toutes les playlists + recalcul quota) et `handleRemoveTracksFromPlaylist` (retrait en lot).
+- `PlaylistView.tsx` : bouton `🗑` par piste + mode `☑ Sélectionner` avec cases à cocher, `Tout sélectionner`, `Retirer de la playlist (N)` (playlists custom) et `🗑 Supprimer (N)`.
+
+### 27/11/2026 — Affinement musical des transitions (retour écoute réelle)
+
+- **Sortie anticipée au ~3/5 (`~60 %`) sur 2ᵉ partie répétitive** : ajout de `computeSecondHalfRepetition` (distance normalisée sur phrases de 4 mesures) dans `src/audio/engine/mir/structure.ts`, préservée par `mlPredictor.ts`, avec passage de `ANALYSIS_VERSION` à `6` (réanalyse silencieuse des pistes en cache) et test dans `dspAndMir.test.ts`.
+- **Transitions plus progressives et plus longues** :
+  - `decisionEngine.ts` : seuil confiance beatmatch abaissé à `0.48`, plancher musical `>= 6 s` sur morceaux `>= 60 s`, suppression d'`instant_cut` automatique et du `silence_removal` sur intro douce (`>= 4 s` requis), choix musical sur tempos éloignés (`4 mesures` en `reverb_tail` / `energy_drop` / `echo_out` si forte collision vocale / `filter_sweep` / `crossfade`).
+  - `transitionCurves.ts` + `autoMixBot.ts` : fenêtres de swap élargies avec `smoothStep` (`beatmatch_blend` `38..62 %`, `eq_transition` `35..65 %`, `echo_out` croisement égal-puissance `38..62 %` avec démarrage différé Deck B à `0.38`), `reverb_tail` et `crossfade` en égal-puissance avec bass-swap doux.
+
+### 27/11/2026 — Anti-mélange de voix, boucle instrumentale & entrée optimale sur Deck B
+
+- **Voice Ducking EQ dynamique (`transitionCurves.ts` + `dualDeckEngine.ts`)** : passage de `vocalCollisionProb` aux courbes DSP pour creuser dynamiquement jusqu'à `-6 dB` supplémentaires la bande vocale (`midPeak` 1.6 kHz) du morceau en second plan (Deck B avant le swap, Deck A après) dès que le risque de mélange de voix dépasse 25 %, plus réverbe/écho finaux doux.
+- **Choix optimal du moment d'entrée du prochain son (`pickOptimalEntryPoint` dans `decisionEngine.ts`)** : compare début réel, `mixInSec`, pré-drop et fenêtre instrumentale sans voix (aussi bien en beatmatch que sur tempos éloignés) pour minimiser la collision vocale et enchaîner sur le bon moment musical.
+- **Looping instrumental strict (`findBestInstrumentalLoopWindow` dans `decisionEngine.ts`)** : cherche une boucle d'une mesure alignée sur la grille sans voix (`vocalProb < 0.38`) ; ne boucle jamais sur une phrase chantée (bascule vers `echo_out` progressif sinon). Courbe `loop_transition` filtrée + bass-swap + écho/réverbe doux.
+- **Transparence QA (`QaDiagnosticsPanel.tsx`)** : affichage en direct de `Entrée B` (`entrySec`) et `Boucle A` (`loopWindow`).
+
+### 27/11/2026 — Phase 8 (Étape 8.1 : dataset, métriques & collecte locale JSONL)
+
+- Rédaction de `docs/AI_DATASET_AND_METRICS.md` (schéma `mixflow.transition-feedback.v1`, 16 features MIR, critères ROC-AUC / F1 +0.05 vs baseline, Group 5-Fold CV, budgets ONNX < 200 Ko / < 5 ms).
+- Création de `src/audio/engine/ai/feedbackDataset.ts` et 3 tests dans `src/audio/engine/__tests__/feedbackDataset.test.ts`.
+- Capture de `lastCompletedTransition` dans `DualDeckEngine`, notation 👍/👎 + tags d'échec + export `.jsonl` exposés dans `🩺 Diagnostic` (`QaDiagnosticsPanel.tsx`).
+- 1ʳᵉ case de la Phase 8 cochée dans `task.md`.
 
 #### Checklist QA manuelle à exécuter (navigateur cible, fichiers réels)
 

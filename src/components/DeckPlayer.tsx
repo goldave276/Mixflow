@@ -5,6 +5,12 @@ import {
   resolveFilterFrequencies,
   type DjFxState,
 } from '../audio/djFx';
+import type {
+  CompletedTransitionContext,
+  FeedbackRating,
+  FeedbackTag,
+  TransitionFeedbackRecord,
+} from '../audio/engine/ai/feedbackDataset';
 import type { EngineState } from '../audio/dualDeckEngine';
 import type { RepeatMode } from '../audio/queueOrder';
 import { QaDiagnosticsPanel } from './QaDiagnosticsPanel';
@@ -23,6 +29,14 @@ export interface DeckPlayerProps {
   readonly onCycleRepeat: () => void;
   readonly onFxChange: (patch: Partial<DjFxState>) => void;
   readonly onResetFx: () => void;
+  readonly feedbackRecords: readonly TransitionFeedbackRecord[];
+  readonly onRateTransition: (
+    context: CompletedTransitionContext,
+    rating: FeedbackRating,
+    tags: readonly FeedbackTag[]
+  ) => void;
+  readonly onExportDataset: () => void;
+  readonly onClearDataset: () => void;
   readonly getFrequencyData: (target: Uint8Array<ArrayBuffer>) => boolean;
 }
 
@@ -54,6 +68,10 @@ export function DeckPlayer({
   onCycleRepeat,
   onFxChange,
   onResetFx,
+  feedbackRecords,
+  onRateTransition,
+  onExportDataset,
+  onClearDataset,
   getFrequencyData,
 }: DeckPlayerProps) {
   const [showFx, setShowFx] = useState(false);
@@ -61,9 +79,7 @@ export function DeckPlayer({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeDeck = engineState.decks[engineState.activeDeck];
   const nextEntry =
-    engineState.currentIndex >= 0
-      ? engineState.queue[engineState.currentIndex + 1]
-      : undefined;
+    engineState.nextIndex >= 0 ? engineState.queue[engineState.nextIndex] : undefined;
 
   const isPlaying = activeDeck.state === 'playing';
   const canStop =
@@ -489,6 +505,11 @@ export function DeckPlayer({
         <QaDiagnosticsPanel
           activeDeck={activeDeck}
           transition={engineState.transition}
+          lastCompletedTransition={engineState.lastCompletedTransition}
+          feedbackRecords={feedbackRecords}
+          onRateTransition={onRateTransition}
+          onExportDataset={onExportDataset}
+          onClearDataset={onClearDataset}
         />
       )}
     </section>
