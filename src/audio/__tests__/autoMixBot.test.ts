@@ -5,6 +5,7 @@ import {
   computeTransitionCurves,
   resolveEffectiveStyle,
 } from '../autoMixBot';
+import { computeSpotifyFadeVolume } from '../spotifyPlayerEngine';
 import type { AutoMixConfig } from '../../types/music';
 
 describe('autoMixBot', () => {
@@ -88,5 +89,15 @@ describe('autoMixBot', () => {
     expect(mid.inLowDb).toBe(0);
     expect(mid.outGain).toBeCloseTo(Math.SQRT1_2, 3);
     expect(mid.inGain).toBeCloseTo(Math.SQRT1_2, 3);
+  });
+
+  it('calcule des courbes cosinus propres pour le Bot Spotify Auto-Fade', () => {
+    expect(computeSpotifyFadeVolume(0, 'out')).toBe(1);
+    expect(computeSpotifyFadeVolume(0.5, 'out')).toBeCloseTo(0.53, 2);
+    expect(computeSpotifyFadeVolume(1, 'out')).toBe(0.06);
+
+    expect(computeSpotifyFadeVolume(0, 'in')).toBe(0.06);
+    expect(computeSpotifyFadeVolume(0.5, 'in')).toBeCloseTo(0.53, 2);
+    expect(computeSpotifyFadeVolume(1, 'in')).toBe(1);
   });
 });

@@ -1,4 +1,5 @@
 import { useRef } from 'react';
+import { isPlayableSpotifyTrackId } from '../spotify/spotifyAuth';
 import type {
   AsyncState,
   ImportedPlaylist,
@@ -12,10 +13,15 @@ interface PlaylistViewProps {
   readonly assets: readonly LocalAudioAsset[];
   readonly currentPlayingItemId: string | null;
   readonly ingestionProgress: string | null;
+  readonly spotifyReady: boolean;
+  readonly spotifyNeedsUpgrade: boolean;
+  readonly spotifyError: string | null;
   readonly onSelectPlaylist: (id: string) => void;
   readonly onDeletePlaylist: (id: string) => void;
   readonly onFilesSelected: (files: FileList) => void;
   readonly onPlayItem: (item: PlaylistTrackItem) => void;
+  readonly onPlaySpotifyItem: (item: PlaylistTrackItem) => void;
+  readonly onActivateSpotifyPlayback: () => void;
   readonly onManualLink: (itemId: string, assetId: string) => void;
   readonly onOpenImport: () => void;
 }
@@ -45,10 +51,15 @@ export function PlaylistView({
   assets,
   currentPlayingItemId,
   ingestionProgress,
+  spotifyReady,
+  spotifyNeedsUpgrade,
+  spotifyError,
   onSelectPlaylist,
   onDeletePlaylist,
   onFilesSelected,
   onPlayItem,
+  onPlaySpotifyItem,
+  onActivateSpotifyPlayback,
   onManualLink,
   onOpenImport,
 }: PlaylistViewProps) {
@@ -66,6 +77,11 @@ export function PlaylistView({
 
   const matchedCount = activePlaylist
     ? activePlaylist.tracks.filter((t) => t.localAssetId !== undefined).length
+    : 0;
+  const spotifyStreamableCount = activePlaylist
+    ? activePlaylist.tracks.filter((t) =>
+        isPlayableSpotifyTrackId(t.meta.spotifyId)
+      ).length
     : 0;
 
   return (
@@ -172,7 +188,10 @@ export function PlaylistView({
 
           <div className="card-header">
             <span className="brand-sub">
-              {matchedCount}/{activePlaylist.tracks.length} pistes prêtes hors-ligne
+              {matchedCount}/{activePlaylist.tracks.length} pistes hors-ligne
+              {spotifyReady && spotifyStreamableCount > 0
+                ? ` · ${spotifyStreamableCount} en stream Spotify`
+                : ''}
             </span>
             <button
               type="button"
@@ -183,12 +202,35 @@ export function PlaylistView({
             </button>
           </div>
 
+          {spotifyNeedsUpgrade && spotifyStreamableCount > 0 && (
+            <div className="bot-banner">
+              <span>
+                Active la lecture Spotify directe (Premium) pour jouer ces {spotifyStreamableCount} titres sans MP3 locaux :
+              </span>
+              <button
+                type="button"
+                className="btn btn-spotify btn-sm"
+                onClick={onActivateSpotifyPlayback}
+              >
+                Autoriser lecture Spotify
+              </button>
+            </div>
+          )}
+
+          {spotifyError && <div className="error-banner">{spotifyError}</div>}
+
           <div className="track-list">
             {activePlaylist.tracks.map((item) => {
               const linkedAsset = item.localAssetId
                 ? assetById.get(item.localAssetId)
                 : undefined;
-              const badge = matchBadgeLabel(item);
+              const canStreamSpotify =
+                !linkedAsset &&
+                spotifyReady &&
+                isPlayableSpotifyTrackId(item.meta.spotifyId);
+              const badge = canStreamSpotify
+                ? { className: 'badge badge-exact', text: 'Spotify Stream' }
+                : matchBadgeLabel(item);
               const isCurrent = item.itemId === currentPlayingItemId;
 
               return (
@@ -214,6 +256,14 @@ export function PlaylistView({
                       onClick={() => onPlayItem(item)}
                     >
                       {isCurrent ? '▶ En cours' : '▶ Mix'}
+                    </button>
+                  ) : canStreamSpotify ? (
+                    <button
+                      type="button"
+                      className="btn btn-spotify btn-sm"
+                      onClick={() => onPlaySpotifyItem(item)}
+                    >
+                      {isCurrent ? '▶ En cours' : '▶ Spotify'}
                     </button>
                   ) : assets.length > 0 ? (
                     <select

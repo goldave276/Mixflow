@@ -299,6 +299,26 @@ export function SpotifyImportModal({
               </>
             ) : (
               <>
+                {!session.hasPlaybackScopes && (
+                  <div className="bot-banner">
+                    <span>
+                      Autorise les droits de lecture pour jouer tes titres Spotify directement (Premium requis) :
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-spotify btn-sm"
+                      onClick={() => {
+                        void startSpotifyLogin(clientId, true).catch((err: unknown) => {
+                          setErrorMsg(
+                            err instanceof Error ? err.message : 'Erreur réautorisation.'
+                          );
+                        });
+                      }}
+                    >
+                      Activer lecture directe
+                    </button>
+                  </div>
+                )}
                 <div className="upload-bar">
                   <button
                     type="button"

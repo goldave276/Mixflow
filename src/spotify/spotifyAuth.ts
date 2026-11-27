@@ -11,6 +11,7 @@ const SPOTIFY_API_BASE = 'https://api.spotify.com/v1';
 export interface SpotifySession {
   readonly accessToken: string;
   readonly expiresAt: number;
+  readonly hasPlaybackScopes: boolean;
 }
 
 export interface SpotifyPlaylistSummary {
@@ -97,6 +98,7 @@ export function getStoredSpotifySession(): SpotifySession | null {
       return {
         accessToken: parsed.accessToken,
         expiresAt: parsed.expiresAt,
+        hasPlaybackScopes: parsed.hasPlaybackScopes === true,
       };
     }
   } catch {
@@ -139,7 +141,10 @@ async function computeCodeChallenge(verifier: string): Promise<string> {
   return toBase64Url(digest);
 }
 
-export async function startSpotifyLogin(clientId: string): Promise<void> {
+export async function startSpotifyLogin(
+  clientId: string,
+  forceDialog = false
+): Promise<void> {
   if (isLocalhostOrigin()) {
     throw new Error(
       `Spotify refuse "localhost". Ouvre d'abord ${getLoopbackUrl()} avant de te connecter.`
@@ -161,8 +166,20 @@ export async function startSpotifyLogin(clientId: string): Promise<void> {
     redirect_uri: getRedirectUri(),
     code_challenge_method: 'S256',
     code_challenge: challenge,
-    scope: 'playlist-read-private playlist-read-collaborative',
+    scope: [
+      'playlist-read-private',
+      'playlist-read-collaborative',
+      'streaming',
+      'user-modify-playback-state',
+      'user-read-playback-state',
+      'user-read-email',
+      'user-read-private',
+    ].join(' '),
   });
+
+  if (forceDialog) {
+    params.set('show_dialog', 'true');
+  }
 
   window.location.assign(`${SPOTIFY_AUTH_URL}?${params.toString()}`);
 }
@@ -216,10 +233,64 @@ export async function handleSpotifyCallback(): Promise<SpotifySession | null> {
   const session: SpotifySession = {
     accessToken: payload.access_token,
     expiresAt: Date.now() + expiresInSec * 1000,
+    hasPlaybackScopes: true,
   };
   localStorage.setItem(STORAGE_SESSION, JSON.stringify(session));
   sessionStorage.removeItem(STORAGE_CODE_VERIFIER);
   return session;
+}
+
+export function isPlayableSpotifyTrackId(spotifyId: string): boolean {
+  return /^[A-Za-z0-9]{22}$/.test(spotifyId.trim());
+}
+
+export async function startSpotifyPlaybackOnDevice(
+  accessToken: string,
+  deviceId: string,
+  uris: readonly string[]
+): Promise<void> {
+  if (uris.length === 0) {
+    throw new Error('Aucune piste Spotify jouable trouvée dans la file.');
+  }
+
+  const response = await fetch(
+    `${SPOTIFY_API_BASE}/me/player/play?device_id=${encodeURIComponent(deviceId)}`,
+    {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ uris }),
+    }
+  );
+
+  if (response.status === 401) {
+    clearSpotifySession();
+    throw new Error('Session Spotify expirée. Reconnecte-toi.');
+  }
+  if (response.status === 403) {
+    throw new Error(
+      'Lecture refusée (403) : compte Spotify Premium requis ou autorisation lecture manquante.'
+    );
+  }
+  if (response.status === 404) {
+    throw new Error('Lecteur web Spotify non prêt. Réessaie dans 1 seconde.');
+  }
+  if (!response.ok) {
+    let detail = '';
+    try {
+      const errBody = (await response.json()) as {
+        readonly error?: { readonly message?: string };
+      };
+      if (typeof errBody.error?.message === 'string' && errBody.error.message.trim()) {
+        detail = ` : ${errBody.error.message.trim()}`;
+      }
+    } catch {
+      // Ignorer
+    }
+    throw new Error(`Erreur lecture Spotify (${response.status})${detail}`);
+  }
 }
 
 async function fetchSpotifyJson<T>(url: string, accessToken: string): Promise<T> {

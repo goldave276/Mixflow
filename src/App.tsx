@@ -6,13 +6,22 @@ import {
   type EngineState,
   type QueueEntry,
 } from './audio/dualDeckEngine';
+import {
+  SpotifyPlayerEngine,
+  type SpotifyEngineState,
+} from './audio/spotifyPlayerEngine';
 import { BotSettingsPanel } from './components/BotSettingsPanel';
-import { DeckPlayer } from './components/DeckPlayer';
+import {
+  DeckPlayer,
+  type DeckPlayerViewState,
+} from './components/DeckPlayer';
 import { PlaylistView } from './components/PlaylistView';
 import { SpotifyImportModal } from './components/SpotifyImportModal';
 import {
+  getStoredSpotifyClientId,
   getStoredSpotifySession,
   handleSpotifyCallback,
+  startSpotifyLogin,
   type SpotifySession,
 } from './spotify/spotifyAuth';
 import {
@@ -53,6 +62,74 @@ function formatBytes(bytes: number): string {
   return `${mb.toFixed(1)} Mo`;
 }
 
+function toLocalPlayerViewState(state: EngineState): DeckPlayerViewState {
+  const next =
+    state.currentIndex >= 0
+      ? state.queue[state.currentIndex + 1]
+      : undefined;
+  return {
+    activeDeck: state.activeDeck,
+    queueCount: state.queue.length,
+    currentIndex: state.currentIndex,
+    nextPreview: next ? { title: next.title, artist: next.artist } : undefined,
+    decks: state.decks,
+    transition: state.transition,
+    botStatusLabel: state.botStatusLabel,
+    error: state.error,
+  };
+}
+
+function toSpotifyPlayerViewState(sp: SpotifyEngineState): DeckPlayerViewState {
+  const hasTrack = sp.title !== undefined;
+  const activeState = sp.isPlaying ? 'playing' : hasTrack ? 'paused' : 'empty';
+
+  return {
+    activeDeck: 'A',
+    queueCount: sp.queueCount,
+    currentIndex: sp.currentIndex,
+    nextPreview: sp.nextTitle
+      ? { title: sp.nextTitle, artist: sp.nextArtist ?? '' }
+      : undefined,
+    decks: {
+      A: {
+        deckId: 'A',
+        state: activeState,
+        title: sp.title,
+        artist: sp.artist,
+        currentTimeSec: sp.positionSec,
+        durationSec: sp.durationSec,
+        playbackRate: 1,
+        gain: sp.volume,
+      },
+      B: {
+        deckId: 'B',
+        state: sp.nextTitle ? 'ready' : 'empty',
+        title: sp.nextTitle,
+        artist: sp.nextArtist,
+        currentTimeSec: 0,
+        durationSec: 0,
+        playbackRate: 1,
+        gain: sp.fadePhase === 'fading_out' ? sp.fadeProgress : 0,
+      },
+    },
+    transition:
+      sp.durationSec > 12 && sp.nextTitle
+        ? {
+            fromDeck: 'A',
+            toDeck: 'B',
+            style: 'smooth_fade',
+            durationSec: sp.fadeDurationSec,
+            triggerAtSec: sp.triggerAtSec,
+            targetPlaybackRate: 1,
+            isActive: sp.fadePhase !== 'none',
+            progress: sp.fadeProgress,
+          }
+        : null,
+    botStatusLabel: sp.botStatusLabel,
+    error: sp.error,
+  };
+}
+
 export function App() {
   const engineRef = useRef<DualDeckEngine | null>(null);
   if (!engineRef.current) {
@@ -60,7 +137,17 @@ export function App() {
   }
   const engine = engineRef.current;
 
+  const spotifyEngineRef = useRef<SpotifyPlayerEngine | null>(null);
+  if (!spotifyEngineRef.current) {
+    spotifyEngineRef.current = new SpotifyPlayerEngine(DEFAULT_AUTOMIX_CONFIG);
+  }
+  const spotifyEngine = spotifyEngineRef.current;
+
   const [engineState, setEngineState] = useState<EngineState>(() => engine.getState());
+  const [spotifyState, setSpotifyState] = useState<SpotifyEngineState>(() =>
+    spotifyEngine.getState()
+  );
+  const [playbackMode, setPlaybackMode] = useState<'local' | 'spotify'>('local');
   const [config, setConfig] = useState<AutoMixConfig>(DEFAULT_AUTOMIX_CONFIG);
   const [playlistsState, setPlaylistsState] = useState<
     AsyncState<readonly ImportedPlaylist[]>
@@ -85,11 +172,22 @@ export function App() {
 
   useEffect(() => {
     const unsubscribe = engine.subscribe(setEngineState);
+    const unsubSpotify = spotifyEngine.subscribe(setSpotifyState);
     return () => {
       unsubscribe();
+      unsubSpotify();
       engine.dispose();
+      spotifyEngine.disconnect();
     };
-  }, [engine]);
+  }, [engine, spotifyEngine]);
+
+  useEffect(() => {
+    if (isOnline && spotifySession?.hasPlaybackScopes) {
+      void spotifyEngine.connect(
+        () => getStoredSpotifySession()?.accessToken ?? null
+      );
+    }
+  }, [isOnline, spotifySession, spotifyEngine]);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -116,6 +214,7 @@ export function App() {
         if (cancelled) return;
         setConfig(loadedConfig);
         engine.setConfig(loadedConfig);
+        spotifyEngine.setConfig(loadedConfig);
         setAssets(loadedAssets);
         setPlaylistsState(
           loadedPlaylists.length > 0
@@ -145,7 +244,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [engine, refreshQuota]);
+  }, [engine, spotifyEngine, refreshQuota]);
 
   const activePlaylist = useMemo(() => {
     if (playlistsState.status !== 'success') return null;
@@ -182,6 +281,7 @@ export function App() {
   const handleConfigChange = (next: AutoMixConfig) => {
     setConfig(next);
     engine.setConfig(next);
+    spotifyEngine.setConfig(next);
     void saveAutoMixConfig(next);
   };
 
@@ -344,19 +444,68 @@ export function App() {
   const handlePlayItem = (item: PlaylistTrackItem) => {
     const queueIdx = queueEntries.findIndex((q) => q.itemId === item.itemId);
     if (queueIdx !== -1) {
+      void spotifyEngine.pause();
+      setPlaybackMode('local');
       void engine.playTrackAt(queueIdx);
     }
   };
 
+  const handlePlaySpotifyItem = (item: PlaylistTrackItem) => {
+    if (!activePlaylist) return;
+    const itemIdx = activePlaylist.tracks.findIndex(
+      (t) => t.itemId === item.itemId
+    );
+    if (itemIdx === -1) return;
+
+    const activeLocalDeck =
+      engineState.activeDeck === 'A' ? engineState.decks.A : engineState.decks.B;
+    if (activeLocalDeck.state === 'playing') {
+      void engine.togglePlayPause();
+    }
+    setPlaybackMode('spotify');
+    void spotifyEngine.playPlaylistFromIndex(activePlaylist.tracks, itemIdx);
+  };
+
+  const handleActivateSpotifyPlayback = () => {
+    const clientId = getStoredSpotifyClientId();
+    if (!clientId) {
+      setIsImportOpen(true);
+      return;
+    }
+    void startSpotifyLogin(clientId, true).catch((err: unknown) => {
+      setGlobalError(
+        err instanceof Error ? err.message : 'Erreur autorisation Spotify.'
+      );
+    });
+  };
+
   const currentPlayingItemId =
-    engineState.currentIndex >= 0
-      ? (queueEntries[engineState.currentIndex]?.itemId ?? null)
-      : null;
+    playbackMode === 'spotify'
+      ? spotifyState.currentItemId
+      : engineState.currentIndex >= 0
+        ? (queueEntries[engineState.currentIndex]?.itemId ?? null)
+        : null;
 
   const getFrequencyData = useCallback(
-    (target: Uint8Array<ArrayBuffer>) => engine.getFrequencyData(target),
-    [engine]
+    (target: Uint8Array<ArrayBuffer>) =>
+      playbackMode === 'local' ? engine.getFrequencyData(target) : false,
+    [engine, playbackMode]
   );
+
+  const playerViewState = useMemo(
+    () =>
+      playbackMode === 'spotify'
+        ? toSpotifyPlayerViewState(spotifyState)
+        : toLocalPlayerViewState(engineState),
+    [playbackMode, spotifyState, engineState]
+  );
+
+  const spotifyReady =
+    isOnline &&
+    spotifySession?.hasPlaybackScopes === true &&
+    spotifyState.sdkStatus === 'ready';
+  const spotifyNeedsUpgrade =
+    isOnline && spotifySession !== null && !spotifySession.hasPlaybackScopes;
 
   return (
     <div className="app-shell">
@@ -390,12 +539,42 @@ export function App() {
       <main className="workspace-grid">
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <DeckPlayer
-            engineState={engineState}
-            onTogglePlay={() => void engine.togglePlayPause()}
-            onPrev={() => void engine.skipPrevious()}
-            onNext={() => void engine.skipNext()}
-            onSeek={(t) => engine.seekActive(t)}
-            onTriggerTransition={() => void engine.triggerTransitionNow()}
+            engineState={playerViewState}
+            modeLabel={
+              playbackMode === 'spotify'
+                ? 'Spotify Stream · Auto-Fade'
+                : 'Console Dual-Deck · Club DJ'
+            }
+            transitionButtonLabel={
+              playbackMode === 'spotify'
+                ? '⚡ Tester l’Auto-Fade'
+                : '⚡ Tester la transition Club'
+            }
+            onTogglePlay={() =>
+              void (playbackMode === 'spotify'
+                ? spotifyEngine.togglePlayPause()
+                : engine.togglePlayPause())
+            }
+            onPrev={() =>
+              void (playbackMode === 'spotify'
+                ? spotifyEngine.skipPrevious()
+                : engine.skipPrevious())
+            }
+            onNext={() =>
+              void (playbackMode === 'spotify'
+                ? spotifyEngine.skipNext()
+                : engine.skipNext())
+            }
+            onSeek={(t) =>
+              playbackMode === 'spotify'
+                ? void spotifyEngine.seek(t)
+                : engine.seekActive(t)
+            }
+            onTriggerTransition={() =>
+              void (playbackMode === 'spotify'
+                ? spotifyEngine.triggerTransitionNow()
+                : engine.triggerTransitionNow())
+            }
             getFrequencyData={getFrequencyData}
           />
           <BotSettingsPanel config={config} onChange={handleConfigChange} />
@@ -407,12 +586,17 @@ export function App() {
           assets={assets}
           currentPlayingItemId={currentPlayingItemId}
           ingestionProgress={ingestionProgress}
+          spotifyReady={spotifyReady}
+          spotifyNeedsUpgrade={spotifyNeedsUpgrade}
+          spotifyError={spotifyState.error}
           onSelectPlaylist={setActivePlaylistId}
           onDeletePlaylist={(id) => void handleDeletePlaylist(id)}
           onFilesSelected={(fileList) =>
             void ingestLocalFiles(Array.from(fileList))
           }
           onPlayItem={handlePlayItem}
+          onPlaySpotifyItem={handlePlaySpotifyItem}
+          onActivateSpotifyPlayback={handleActivateSpotifyPlayback}
           onManualLink={(itemId, assetId) =>
             void handleManualLink(itemId, assetId)
           }
@@ -426,7 +610,13 @@ export function App() {
         onClose={() => setIsImportOpen(false)}
         onPlaylistImported={handlePlaylistImported}
         onLoadDemoPack={handleLoadDemoPack}
-        onSessionCleared={() => setSpotifySession(null)}
+        onSessionCleared={() => {
+          setSpotifySession(null);
+          spotifyEngine.disconnect();
+          if (playbackMode === 'spotify') {
+            setPlaybackMode('local');
+          }
+        }}
       />
     </div>
   );

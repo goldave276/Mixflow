@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseExportifyCsv, parseSpotifyJson } from '../playlistParsers';
+import { isPlayableSpotifyTrackId } from '../spotifyAuth';
 import {
   matchTrackToAssets,
   normalizeText,
@@ -72,6 +73,12 @@ describe('playlistParsers', () => {
 
   it('rejette un CSV vide avec erreur explicite', () => {
     expect(() => parseExportifyCsv('   ')).toThrow(/vide/i);
+  });
+
+  it('valide les IDs Spotify 22 caractères jouables par le SDK', () => {
+    expect(isPlayableSpotifyTrackId('4iV5W9uYEdYUVa79Axb7Rh')).toBe(true);
+    expect(isPlayableSpotifyTrackId('demo_midnight_pulse')).toBe(false);
+    expect(isPlayableSpotifyTrackId('csv_track_1')).toBe(false);
   });
 });
 

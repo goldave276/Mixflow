@@ -1,8 +1,24 @@
 import { useEffect, useRef } from 'react';
-import type { EngineState } from '../audio/dualDeckEngine';
+import type { BotTransitionPlan, DeckId, DeckSnapshot } from '../types/music';
+
+export interface DeckPlayerViewState {
+  readonly activeDeck: DeckId;
+  readonly queueCount: number;
+  readonly currentIndex: number;
+  readonly nextPreview?: { readonly title: string; readonly artist: string };
+  readonly decks: {
+    readonly A: DeckSnapshot;
+    readonly B: DeckSnapshot;
+  };
+  readonly transition: BotTransitionPlan | null;
+  readonly botStatusLabel: string;
+  readonly error: string | null;
+}
 
 interface DeckPlayerProps {
-  readonly engineState: EngineState;
+  readonly engineState: DeckPlayerViewState;
+  readonly modeLabel: string;
+  readonly transitionButtonLabel?: string;
   readonly onTogglePlay: () => void;
   readonly onPrev: () => void;
   readonly onNext: () => void;
@@ -21,6 +37,8 @@ function formatTime(sec: number): string {
 
 export function DeckPlayer({
   engineState,
+  modeLabel,
+  transitionButtonLabel = '⚡ Tester la transition Club',
   onTogglePlay,
   onPrev,
   onNext,
@@ -38,7 +56,7 @@ export function DeckPlayer({
   const isTransitionActive = engineState.transition?.isActive === true;
   const hasNextTrack =
     engineState.currentIndex >= 0 &&
-    engineState.currentIndex + 1 < engineState.queue.length;
+    engineState.currentIndex + 1 < engineState.queueCount;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -70,7 +88,11 @@ export function DeckPlayer({
           const barWidth = Math.max(2, (width - gap * (bars - 1)) / bars);
 
           for (let i = 0; i < bars; i++) {
-            const raw = hasData ? (buffer[i] ?? 0) / 255 : 0.08;
+            const raw = hasData
+              ? (buffer[i] ?? 0) / 255
+              : isPlaying
+                ? 0.22 + 0.36 * Math.abs(Math.sin(now * 0.004 + i * 0.45))
+                : 0.08;
             const barH = Math.max(4, raw * (height - 8));
             const x = i * (barWidth + gap);
             const y = height - barH;
@@ -107,9 +129,9 @@ export function DeckPlayer({
   return (
     <section className="card" aria-label="Lecteur Dual-Deck">
       <div className="card-header">
-        <h2 className="card-title">Console Dual-Deck</h2>
+        <h2 className="card-title">{modeLabel}</h2>
         <span className="bpm-chip">
-          File : {engineState.queue.length > 0 ? `${Math.max(0, engineState.currentIndex + 1)}/${engineState.queue.length}` : '0'}
+          File : {engineState.queueCount > 0 ? `${Math.max(0, engineState.currentIndex + 1)}/${engineState.queueCount}` : '0'}
         </span>
       </div>
 
@@ -159,13 +181,13 @@ export function DeckPlayer({
           <div className="deck-track-title">
             {standbyDeck.title ??
               (hasNextTrack
-                ? engineState.queue[engineState.currentIndex + 1]?.title
+                ? engineState.nextPreview?.title
                 : 'En attente de piste')}
           </div>
           <div className="deck-track-artist">
             {standbyDeck.artist ??
               (hasNextTrack
-                ? engineState.queue[engineState.currentIndex + 1]?.artist
+                ? engineState.nextPreview?.artist
                 : 'Fin de file')}
           </div>
           <div className="deck-meter-bar">
@@ -220,7 +242,7 @@ export function DeckPlayer({
           <button
             type="button"
             className="btn btn-secondary"
-            disabled={engineState.queue.length === 0}
+            disabled={engineState.queueCount === 0}
             onClick={onPrev}
             aria-label="Piste précédente"
           >
@@ -229,7 +251,7 @@ export function DeckPlayer({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={engineState.queue.length === 0}
+            disabled={engineState.queueCount === 0}
             onClick={onTogglePlay}
           >
             {isPlaying ? '⏸ Pause' : '▶ Lecture'}
@@ -251,7 +273,7 @@ export function DeckPlayer({
           disabled={!isPlaying || !hasNextTrack || isTransitionActive}
           onClick={onTriggerTransition}
         >
-          ⚡ Tester la transition Club
+          {transitionButtonLabel}
         </button>
       </div>
     </section>
