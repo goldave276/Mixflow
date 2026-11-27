@@ -1,6 +1,11 @@
 /**
  * Contrats TypeScript stricts (zéro `any`) pour MixFlow PWA (100% Local Offline-First).
  */
+import type {
+  FullMirProfile,
+  TransitionScoreBreakdown,
+  TransitionType,
+} from '../audio/engine/types';
 
 export type AsyncState<T, E = string> =
   | { status: 'idle' }
@@ -11,7 +16,7 @@ export type AsyncState<T, E = string> =
 
 export type DeckId = 'A' | 'B';
 
-export type AutoStrategy = 'club_blend_16' | 'club_blend_8' | 'echo_cut';
+export type AutoStrategy = TransitionType;
 
 export interface AudioCuePoints {
   /** Début réel du signal utile (silence d'intro ignoré), en secondes */
@@ -39,6 +44,7 @@ export interface TrackAnalysis {
   /** Nom musical de la tonalité (ex: Eb minor, Ab major) */
   readonly musicalKey: string;
   readonly cues: AudioCuePoints;
+  readonly mir?: FullMirProfile;
   /** Enveloppe RMS normalisée (0..1) sur 64 points */
   readonly waveformPeaks: readonly number[];
   /** Bande basses (< 250 Hz, Bleu) sur 64 points */
@@ -112,8 +118,14 @@ export interface BotTransitionPlan {
   readonly bars: number;
   readonly durationSec: number;
   readonly triggerAtSec: number;
+  readonly entrySec?: number;
   readonly targetPlaybackRate: number;
   readonly echoDelaySec: number;
+  readonly loopWindow?: { readonly startSec: number; readonly endSec: number };
+  readonly score?: TransitionScoreBreakdown;
+  readonly confidence?: number;
+  readonly vocalCollisionProb?: number;
+  readonly explanation?: readonly string[];
   readonly isActive: boolean;
   readonly progress: number;
   readonly reason: string;

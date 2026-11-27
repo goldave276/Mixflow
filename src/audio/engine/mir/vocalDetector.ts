@@ -1,0 +1,169 @@
+import type {
+  FullMirProfile,
+  TrackVocalsSummary,
+  VocalClass,
+  VocalSegment,
+} from '../types';
+
+export interface BarAcousticFeature {
+  readonly barIndex: number;
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly totalRms: number;
+  readonly bassRms: number;
+  readonly chestRms: number; // 100-300 Hz
+  readonly formantLowRms: number; // 300-1100 Hz
+  readonly vocalPresenceRms: number; // 1100-3400 Hz
+  readonly sibilanceRms: number; // 4000-8000 Hz
+  readonly syllabicFlux: number; // Modulation intra-mesure ~3-7 Hz
+  readonly centroidHz: number;
+  readonly flatness: number;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+export function detectTrackVocals(
+  barFeatures: readonly BarAcousticFeature[]
+): TrackVocalsSummary {
+  if (barFeatures.length === 0) {
+    return {
+      segments: [],
+      overallVocalRatio: 0,
+      dominantVocalClass: 'instrumental',
+    };
+  }
+
+  const classCounts: Record<VocalClass, number> = {
+    instrumental: 0,
+    male_vocal: 0,
+    female_vocal: 0,
+    rap: 0,
+    spoken: 0,
+    choir: 0,
+  };
+
+  let vocalSum = 0;
+  const segments: VocalSegment[] = [];
+
+  for (const bar of barFeatures) {
+    const safeTotal = Math.max(1e-5, bar.totalRms);
+    const vocalBandEnergy =
+      (bar.formantLowRms * 0.85 + bar.vocalPresenceRms * 1.15) / safeTotal;
+    const harmonicClarity = 1 - clamp(bar.flatness * 1.3, 0, 1);
+    const rawProb = vocalBandEnergy * 0.78 + harmonicClarity * 0.25 - 0.14;
+    const vocalProb = Number(clamp(rawProb, 0, 1).toFixed(3));
+
+    let dominantClass: VocalClass = 'instrumental';
+    if (vocalProb >= 0.36) {
+      const sibRatio = bar.sibilanceRms / safeTotal;
+      const bassRatio = bar.bassRms / safeTotal;
+      const chestVsPresence =
+        bar.chestRms / Math.max(1e-5, bar.vocalPresenceRms);
+
+      if (bar.syllabicFlux >= 0.42 && (sibRatio > 0.12 || bar.syllabicFlux >= 0.55)) {
+        dominantClass = bassRatio >= 0.28 ? 'rap' : 'spoken';
+      } else if (
+        vocalProb >= 0.74 &&
+        bar.syllabicFlux < 0.18 &&
+        bar.flatness < 0.35
+      ) {
+        dominantClass = 'choir';
+      } else if (chestVsPresence >= 0.9 || bar.centroidHz < 1350) {
+        dominantClass = 'male_vocal';
+      } else {
+        dominantClass = 'female_vocal';
+      }
+    }
+
+    classCounts[dominantClass]++;
+    vocalSum += vocalProb;
+
+    segments.push({
+      barIndex: bar.barIndex,
+      startSec: Number(bar.startSec.toFixed(2)),
+      endSec: Number(bar.endSec.toFixed(2)),
+      vocalProb,
+      dominantClass,
+    });
+  }
+
+  const overallVocalRatio = Number((vocalSum / barFeatures.length).toFixed(3));
+
+  let dominantVocalClass: VocalClass = 'instrumental';
+  let maxVocalBars = 0;
+  const nonInst: readonly VocalClass[] = [
+    'male_vocal',
+    'female_vocal',
+    'rap',
+    'spoken',
+    'choir',
+  ];
+  for (const cls of nonInst) {
+    if (classCounts[cls] > maxVocalBars) {
+      maxVocalBars = classCounts[cls];
+      dominantVocalClass = cls;
+    }
+  }
+  if (overallVocalRatio < 0.32) {
+    dominantVocalClass = 'instrumental';
+  }
+
+  return {
+    segments,
+    overallVocalRatio,
+    dominantVocalClass,
+  };
+}
+
+function getVocalActivityAtTime(
+  vocals: TrackVocalsSummary,
+  timeSec: number
+): { readonly prob: number; readonly cls: VocalClass } {
+  if (vocals.segments.length === 0) {
+    return { prob: vocals.overallVocalRatio, cls: vocals.dominantVocalClass };
+  }
+  for (const seg of vocals.segments) {
+    if (timeSec >= seg.startSec && timeSec <= seg.endSec) {
+      return { prob: seg.vocalProb, cls: seg.dominantClass };
+    }
+  }
+  const last = vocals.segments[vocals.segments.length - 1];
+  if (last && timeSec > last.endSec) {
+    return { prob: Math.max(0, last.vocalProb * 0.5), cls: last.dominantClass };
+  }
+  const first = vocals.segments[0];
+  return first
+    ? { prob: first.vocalProb, cls: first.dominantClass }
+    : { prob: vocals.overallVocalRatio, cls: vocals.dominantVocalClass };
+}
+
+/**
+ * Estime la probabilité de collision entre deux chanteurs / rappeurs sur la fenêtre de superposition.
+ */
+export function estimateVocalCollisionProbability(
+  fromMir: FullMirProfile,
+  toMir: FullMirProfile,
+  mixOutSec: number,
+  entrySec: number,
+  overlapSec: number
+): number {
+  const safeOverlap = Math.max(2, overlapSec);
+  const steps = Math.max(4, Math.min(16, Math.round(safeOverlap / 2)));
+  let riskSum = 0;
+
+  for (let i = 0; i < steps; i++) {
+    const offset = ((i + 0.5) / steps) * safeOverlap;
+    const outAct = getVocalActivityAtTime(fromMir.vocals, mixOutSec + offset);
+    const inAct = getVocalActivityAtTime(toMir.vocals, entrySec + offset);
+
+    // Deux voix actives simultanément => pénalité renforcée si chant ou rap actif
+    const pairRisk = outAct.prob * inAct.prob;
+    const classMultiplier =
+      outAct.cls !== 'instrumental' && inAct.cls !== 'instrumental' ? 1.25 : 0.75;
+    riskSum += Math.min(1, pairRisk * classMultiplier);
+  }
+
+  return Number(clamp(riskSum / steps, 0, 1).toFixed(3));
+}

@@ -13,6 +13,7 @@ import {
   computePhaseLockRate,
   computeTransitionCurves,
 } from './autoMixBot';
+import { createStudioReverbBuffer } from './engine/dsp/reverbIr';
 
 export interface QueueEntry {
   readonly itemId: string;
@@ -39,16 +40,19 @@ interface InternalDeck {
   readonly deckId: DeckId;
   audio: HTMLAudioElement;
   sourceNode: MediaElementAudioSourceNode | null;
+  trimGain: GainNode | null;
   lowShelf: BiquadFilterNode | null;
   midPeak: BiquadFilterNode | null;
   highShelf: BiquadFilterNode | null;
   sweepFilter: BiquadFilterNode | null;
+  lpfFilter: BiquadFilterNode | null;
   gainNode: GainNode | null;
   echoSendGain: GainNode | null;
   delayNode: DelayNode | null;
   echoFeedbackGain: GainNode | null;
   echoLpf: BiquadFilterNode | null;
   echoWetGain: GainNode | null;
+  reverbSendGain: GainNode | null;
   objectUrl: string | null;
   entry: QueueEntry | null;
   state: DeckSnapshot['state'];
@@ -89,16 +93,19 @@ function createInternalDeck(deckId: DeckId): InternalDeck {
     deckId,
     audio,
     sourceNode: null,
+    trimGain: null,
     lowShelf: null,
     midPeak: null,
     highShelf: null,
     sweepFilter: null,
+    lpfFilter: null,
     gainNode: null,
     echoSendGain: null,
     delayNode: null,
     echoFeedbackGain: null,
     echoLpf: null,
     echoWetGain: null,
+    reverbSendGain: null,
     objectUrl: null,
     entry: null,
     state: 'empty',
@@ -108,7 +115,9 @@ function createInternalDeck(deckId: DeckId): InternalDeck {
 export class DualDeckEngine {
   private ctx: AudioContext | null = null;
   private masterCompressor: DynamicsCompressorNode | null = null;
+  private masterLimiter: DynamicsCompressorNode | null = null;
   private masterAnalyser: AnalyserNode | null = null;
+  private sharedReverbConvolver: ConvolverNode | null = null;
 
   private readonly deckA: InternalDeck = createInternalDeck('A');
   private readonly deckB: InternalDeck = createInternalDeck('B');
@@ -210,7 +219,9 @@ export class DualDeckEngine {
     if (this.ctx && this.ctx.state === 'closed') {
       this.ctx = null;
       this.masterCompressor = null;
+      this.masterLimiter = null;
       this.masterAnalyser = null;
+      this.sharedReverbConvolver = null;
       this.resetDeckAudioNodes(this.deckA);
       this.resetDeckAudioNodes(this.deckB);
     }
@@ -226,15 +237,29 @@ export class DualDeckEngine {
       compressor.attack.value = 0.005;
       compressor.release.value = 0.2;
 
+      const limiter = this.ctx.createDynamicsCompressor();
+      limiter.threshold.value = -2;
+      limiter.knee.value = 3;
+      limiter.ratio.value = 12;
+      limiter.attack.value = 0.002;
+      limiter.release.value = 0.12;
+
       const analyser = this.ctx.createAnalyser();
       analyser.fftSize = 128;
       analyser.smoothingTimeConstant = 0.8;
 
-      compressor.connect(analyser);
+      const convolver = this.ctx.createConvolver();
+      convolver.buffer = createStudioReverbBuffer(this.ctx, 2.4);
+      convolver.connect(compressor);
+
+      compressor.connect(limiter);
+      limiter.connect(analyser);
       analyser.connect(this.ctx.destination);
 
       this.masterCompressor = compressor;
+      this.masterLimiter = limiter;
       this.masterAnalyser = analyser;
+      this.sharedReverbConvolver = convolver;
 
       this.wireDeckNodes(this.deckA, this.ctx, compressor);
       this.wireDeckNodes(this.deckB, this.ctx, compressor);
@@ -254,6 +279,9 @@ export class DualDeckEngine {
     if (deck.sourceNode) return;
 
     const source = ctx.createMediaElementSource(deck.audio);
+    const trimGain = ctx.createGain();
+    trimGain.gain.value = 1;
+
     const lowShelf = ctx.createBiquadFilter();
     lowShelf.type = 'lowshelf';
     lowShelf.frequency.value = 240;
@@ -272,10 +300,15 @@ export class DualDeckEngine {
     sweepFilter.frequency.value = 20;
     sweepFilter.Q.value = 0.707;
 
+    const lpfFilter = ctx.createBiquadFilter();
+    lpfFilter.type = 'lowpass';
+    lpfFilter.frequency.value = 20000;
+    lpfFilter.Q.value = 0.707;
+
     const gainNode = ctx.createGain();
     gainNode.gain.value = deck.deckId === this.activeDeckId ? 1 : 0;
 
-    // Bus Send Echo-Out synchronisé au BPM (Pioneer-style)
+    // Bus Send Echo-Out synchronisé au BPM
     const echoSendGain = ctx.createGain();
     echoSendGain.gain.value = 0;
 
@@ -293,17 +326,23 @@ export class DualDeckEngine {
     const echoWetGain = ctx.createGain();
     echoWetGain.gain.value = 0.85;
 
-    source.connect(lowShelf);
+    // Bus Send Reverb Tail
+    const reverbSendGain = ctx.createGain();
+    reverbSendGain.gain.value = 0;
+
+    source.connect(trimGain);
+    trimGain.connect(lowShelf);
     lowShelf.connect(midPeak);
     midPeak.connect(highShelf);
     highShelf.connect(sweepFilter);
+    sweepFilter.connect(lpfFilter);
 
     // Branche Dry
-    sweepFilter.connect(gainNode);
+    lpfFilter.connect(gainNode);
     gainNode.connect(destination);
 
     // Branche Send Echo-Out
-    sweepFilter.connect(echoSendGain);
+    lpfFilter.connect(echoSendGain);
     echoSendGain.connect(delayNode);
     delayNode.connect(echoLpf);
     echoLpf.connect(echoWetGain);
@@ -311,21 +350,34 @@ export class DualDeckEngine {
     echoLpf.connect(echoFeedbackGain);
     echoFeedbackGain.connect(delayNode);
 
+    // Branche Send Reverb Tail
+    if (this.sharedReverbConvolver) {
+      lpfFilter.connect(reverbSendGain);
+      reverbSendGain.connect(this.sharedReverbConvolver);
+    }
+
     deck.sourceNode = source;
+    deck.trimGain = trimGain;
     deck.lowShelf = lowShelf;
     deck.midPeak = midPeak;
     deck.highShelf = highShelf;
     deck.sweepFilter = sweepFilter;
+    deck.lpfFilter = lpfFilter;
     deck.gainNode = gainNode;
     deck.echoSendGain = echoSendGain;
     deck.delayNode = delayNode;
     deck.echoFeedbackGain = echoFeedbackGain;
     deck.echoLpf = echoLpf;
     deck.echoWetGain = echoWetGain;
+    deck.reverbSendGain = reverbSendGain;
   }
 
   private resetDeckProcessing(deck: InternalDeck, targetGain: number): void {
     const now = this.ctx?.currentTime ?? 0;
+    const targetTrim = deck.entry?.asset.analysis?.mir?.loudness.recommendedTrimGain ?? 1;
+    if (deck.trimGain && this.ctx) {
+      deck.trimGain.gain.setTargetAtTime(targetTrim, now, 0.03);
+    }
     if (deck.gainNode && this.ctx) {
       deck.gainNode.gain.setTargetAtTime(targetGain, now, 0.02);
     }
@@ -341,27 +393,36 @@ export class DualDeckEngine {
     if (deck.sweepFilter && this.ctx) {
       deck.sweepFilter.frequency.setTargetAtTime(20, now, 0.02);
     }
+    if (deck.lpfFilter && this.ctx) {
+      deck.lpfFilter.frequency.setTargetAtTime(20000, now, 0.02);
+    }
     if (deck.echoSendGain && this.ctx) {
       deck.echoSendGain.gain.setTargetAtTime(0, now, 0.02);
     }
     if (deck.echoFeedbackGain && this.ctx) {
       deck.echoFeedbackGain.gain.setTargetAtTime(0, now, 0.02);
     }
+    if (deck.reverbSendGain && this.ctx) {
+      deck.reverbSendGain.gain.setTargetAtTime(0, now, 0.02);
+    }
     deck.audio.playbackRate = 1;
   }
 
   private resetDeckAudioNodes(deck: InternalDeck): void {
     deck.sourceNode = null;
+    deck.trimGain = null;
     deck.lowShelf = null;
     deck.midPeak = null;
     deck.highShelf = null;
     deck.sweepFilter = null;
+    deck.lpfFilter = null;
     deck.gainNode = null;
     deck.echoSendGain = null;
     deck.delayNode = null;
     deck.echoFeedbackGain = null;
     deck.echoLpf = null;
     deck.echoWetGain = null;
+    deck.reverbSendGain = null;
   }
 
   private recreateAudioElement(deck: InternalDeck): void {
@@ -470,6 +531,7 @@ export class DualDeckEngine {
       toDeck: this.getOtherDeckId(this.activeDeckId),
       config: this.config,
       fromDurationSec: durationSec,
+      toDurationSec: nextEntry.asset.durationSec,
       fromAnalysis: activeDeck.entry.asset.analysis,
       toAnalysis: nextEntry.asset.analysis,
     });
@@ -668,7 +730,7 @@ export class DualDeckEngine {
               ? otherDeck.audio.duration
               : nextEntry.asset.durationSec;
           const plan = this.plannedTransition;
-          const strategy = plan?.strategy ?? 'club_blend_8';
+          const strategy = plan?.strategy ?? 'beatmatch_blend';
           const bars = plan?.bars ?? 8;
           const cues = nextEntry.asset.analysis?.cues;
           const toIntro = cues?.introStartSec ?? 0;
@@ -676,11 +738,13 @@ export class DualDeckEngine {
           const toBarSec = nextEntry.asset.analysis?.barSec ?? 2;
 
           const baseCue =
-            strategy === 'echo_cut'
-              ? toIntro
-              : toDrop > toIntro + 1.5
-                ? Math.max(toIntro, toDrop - (bars / 2) * toBarSec)
-                : (cues?.mixInSec ?? toIntro);
+            plan?.entrySec !== undefined
+              ? plan.entrySec
+              : strategy === 'echo_out' || strategy === 'silence_removal'
+                ? toIntro
+                : toDrop > toIntro + 1.5
+                  ? Math.max(toIntro, toDrop - (bars / 2) * toBarSec)
+                  : (cues?.mixInSec ?? toIntro);
           if (baseCue > 0.1 && baseCue < toDuration - 4) {
             otherDeck.audio.currentTime = baseCue;
           }
@@ -751,6 +815,7 @@ export class DualDeckEngine {
         toAnalysis: nextEntry.asset.analysis,
         strategy: plan.strategy,
         transitionBars: plan.bars,
+        preferredEntrySec: plan.entrySec,
       });
       if (
         entryCue > 0.05 &&
@@ -772,30 +837,38 @@ export class DualDeckEngine {
         });
       }
 
-      // Initialiser les courbes DSP autonomes (HPF Isolator + Creux vocal + Echo-Out BPM)
+      // Initialiser les courbes DSP autonomes (LUFS Trim + HPF/LPF + EQ + Echo + Reverb)
       const initialCurves = computeTransitionCurves(0, plan.strategy);
       const now = this.ctx.currentTime;
       const echoDelay = computeEchoDelaySec(fromDeck.entry?.asset.analysis?.bpm, 0.5);
+      const toTrim =
+        nextEntry.asset.analysis?.mir?.loudness.recommendedTrimGain ?? 1;
 
       fromDeck.delayNode?.delayTime.setValueAtTime(echoDelay, now);
       fromDeck.echoFeedbackGain?.gain.cancelScheduledValues(now);
       fromDeck.echoFeedbackGain?.gain.setValueAtTime(
-        plan.strategy === 'echo_cut' ? 0.48 : 0.42,
+        plan.strategy === 'echo_out' ? 0.48 : 0.42,
         now
       );
 
+      toDeck.trimGain?.gain.cancelScheduledValues(now);
+      toDeck.trimGain?.gain.setValueAtTime(toTrim, now);
       toDeck.gainNode?.gain.cancelScheduledValues(now);
       toDeck.gainNode?.gain.setValueAtTime(initialCurves.inGain, now);
       toDeck.lowShelf?.gain.cancelScheduledValues(now);
-      toDeck.lowShelf?.gain.setValueAtTime(0, now);
+      toDeck.lowShelf?.gain.setValueAtTime(initialCurves.inLowDb, now);
       toDeck.midPeak?.gain.cancelScheduledValues(now);
-      toDeck.midPeak?.gain.setValueAtTime(initialCurves.inVocalMidDb, now);
+      toDeck.midPeak?.gain.setValueAtTime(initialCurves.inMidDb, now);
       toDeck.highShelf?.gain.cancelScheduledValues(now);
       toDeck.highShelf?.gain.setValueAtTime(initialCurves.inHighDb, now);
       toDeck.sweepFilter?.frequency.cancelScheduledValues(now);
-      toDeck.sweepFilter?.frequency.setValueAtTime(initialCurves.inBassCutHz, now);
+      toDeck.sweepFilter?.frequency.setValueAtTime(initialCurves.inHpfHz, now);
+      toDeck.lpfFilter?.frequency.cancelScheduledValues(now);
+      toDeck.lpfFilter?.frequency.setValueAtTime(initialCurves.inLpfHz, now);
       toDeck.echoSendGain?.gain.cancelScheduledValues(now);
       toDeck.echoSendGain?.gain.setValueAtTime(initialCurves.inEchoSend, now);
+      toDeck.reverbSendGain?.gain.cancelScheduledValues(now);
+      toDeck.reverbSendGain?.gain.setValueAtTime(initialCurves.inReverbSend, now);
       toDeck.audio.playbackRate = plan.targetPlaybackRate;
 
       try {
@@ -891,11 +964,17 @@ export class DualDeckEngine {
       fromDeck.gainNode?.gain.setTargetAtTime(curves.outGain, now, 0.025);
       toDeck.gainNode?.gain.setTargetAtTime(curves.inGain, now, 0.025);
 
-      fromDeck.sweepFilter?.frequency.setTargetAtTime(curves.outBassCutHz, now, 0.025);
-      toDeck.sweepFilter?.frequency.setTargetAtTime(curves.inBassCutHz, now, 0.025);
+      fromDeck.lowShelf?.gain.setTargetAtTime(curves.outLowDb, now, 0.025);
+      toDeck.lowShelf?.gain.setTargetAtTime(curves.inLowDb, now, 0.025);
 
-      fromDeck.midPeak?.gain.setTargetAtTime(curves.outVocalMidDb, now, 0.025);
-      toDeck.midPeak?.gain.setTargetAtTime(curves.inVocalMidDb, now, 0.025);
+      fromDeck.sweepFilter?.frequency.setTargetAtTime(curves.outHpfHz, now, 0.025);
+      toDeck.sweepFilter?.frequency.setTargetAtTime(curves.inHpfHz, now, 0.025);
+
+      fromDeck.lpfFilter?.frequency.setTargetAtTime(curves.outLpfHz, now, 0.03);
+      toDeck.lpfFilter?.frequency.setTargetAtTime(curves.inLpfHz, now, 0.03);
+
+      fromDeck.midPeak?.gain.setTargetAtTime(curves.outMidDb, now, 0.025);
+      toDeck.midPeak?.gain.setTargetAtTime(curves.inMidDb, now, 0.025);
 
       fromDeck.highShelf?.gain.setTargetAtTime(curves.outHighDb, now, 0.025);
       toDeck.highShelf?.gain.setTargetAtTime(curves.inHighDb, now, 0.025);
@@ -903,8 +982,31 @@ export class DualDeckEngine {
       fromDeck.echoSendGain?.gain.setTargetAtTime(curves.outEchoSend, now, 0.025);
       toDeck.echoSendGain?.gain.setTargetAtTime(curves.inEchoSend, now, 0.025);
 
-      // Verrouillage de phase PLL jusqu'au Bass-Swap (0% -> 48.5%), puis glissement de tempo imperceptible (51.5% -> 100%)
-      if (this.plannedTransition.strategy !== 'echo_cut') {
+      fromDeck.reverbSendGain?.gain.setTargetAtTime(curves.outReverbSend, now, 0.03);
+      toDeck.reverbSendGain?.gain.setTargetAtTime(curves.inReverbSend, now, 0.03);
+
+      // Boucle rythmique temps réel pour loop_transition
+      const loopWin = this.plannedTransition.loopWindow;
+      if (
+        curves.loopActive &&
+        loopWin &&
+        loopWin.endSec > loopWin.startSec + 0.4 &&
+        fromDeck.audio.currentTime >= loopWin.endSec
+      ) {
+        fromDeck.audio.currentTime = loopWin.startSec;
+      }
+
+      // Verrouillage de phase PLL jusqu'au Bass-Swap (0% -> 48.5%), puis glissement imperceptible (51.5% -> 100%)
+      const isBeatmatchedStrategy =
+        this.plannedTransition.strategy === 'beatmatch_blend' ||
+        this.plannedTransition.strategy === 'eq_transition' ||
+        this.plannedTransition.strategy === 'filter_sweep' ||
+        this.plannedTransition.strategy === 'intro_skip' ||
+        this.plannedTransition.strategy === 'outro_shorten' ||
+        this.plannedTransition.strategy === 'energy_lift' ||
+        this.plannedTransition.strategy === 'loop_transition';
+
+      if (isBeatmatchedStrategy) {
         const targetRate = this.plannedTransition.targetPlaybackRate;
         if (progress < 0.485) {
           const lockedRate = computePhaseLockRate(
@@ -1053,9 +1155,13 @@ export class DualDeckEngine {
     this.recreateAudioElement(this.deckA);
     this.recreateAudioElement(this.deckB);
     this.masterCompressor?.disconnect();
+    this.masterLimiter?.disconnect();
     this.masterAnalyser?.disconnect();
+    this.sharedReverbConvolver?.disconnect();
     this.masterCompressor = null;
+    this.masterLimiter = null;
     this.masterAnalyser = null;
+    this.sharedReverbConvolver = null;
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

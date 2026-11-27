@@ -3,6 +3,10 @@ import type {
   AnalyzerWorkerRequest,
   AnalyzerWorkerResponse,
 } from './analyzer.worker';
+import {
+  AnalysisMemoryCache,
+  sharedAnalysisCache,
+} from './engine/cache/analysisCache';
 
 const TARGET_ANALYSIS_SAMPLE_RATE = 11025;
 
@@ -22,7 +26,7 @@ function buildFallbackAnalysis(durationSec: number): TrackAnalysis {
   const safeDuration = Math.max(1, durationSec);
   const leadOut = Math.min(12, Math.max(6, safeDuration * 0.3));
   return {
-    analysisVersion: 3,
+    analysisVersion: 4,
     bpm: 120,
     confidence: 0.25,
     firstBeatSec: 0,
@@ -137,6 +141,12 @@ export async function analyzeAudioBlob(blob: Blob): Promise<{
   readonly durationSec: number;
   readonly analysis: TrackAnalysis;
 }> {
+  const cacheSig = AnalysisMemoryCache.buildSignature(blob);
+  const cached = sharedAnalysisCache.get(cacheSig);
+  if (cached) {
+    return cached;
+  }
+
   let decodeCtx: AudioContext | null = null;
   try {
     const arrayBuffer = await blob.arrayBuffer();
@@ -151,7 +161,9 @@ export async function analyzeAudioBlob(blob: Blob): Promise<{
     const durationSec = Number(decoded.duration.toFixed(2));
     const { samples, sampleRate } = downsampleBufferToMono(decoded);
     const analysis = await runWorkerAnalysis(samples, sampleRate, durationSec);
-    return { durationSec, analysis };
+    const result = { durationSec, analysis };
+    sharedAnalysisCache.set(cacheSig, result);
+    return result;
   } catch {
     const durationSec = await extractDurationFromElement(blob);
     return {

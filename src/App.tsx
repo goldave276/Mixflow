@@ -148,9 +148,9 @@ export function App() {
         }
         await refreshQuota();
 
-        // Re-analyser silencieusement les fichiers déjà en cache s'ils n'ont pas encore l'analyse v3 (drop + mashup)
+        // Re-analyser silencieusement les fichiers déjà en cache s'ils n'ont pas encore le profil MIR complet v4
         const assetsNeedingUpgrade = loadedAssets.filter(
-          (a) => (a.analysis?.analysisVersion ?? 0) < 3
+          (a) => (a.analysis?.analysisVersion ?? 0) < 4
         );
         if (assetsNeedingUpgrade.length > 0 && !cancelled) {
           const upgraded = [...loadedAssets];

@@ -1,0 +1,161 @@
+export type TransitionType =
+  | 'beatmatch_blend'
+  | 'eq_transition'
+  | 'filter_sweep'
+  | 'echo_out'
+  | 'reverb_tail'
+  | 'loop_transition'
+  | 'crossfade'
+  | 'energy_lift'
+  | 'energy_drop'
+  | 'instant_cut'
+  | 'intro_skip'
+  | 'outro_shorten'
+  | 'silence_removal'
+  | 'no_transition';
+
+export type SectionLabel = 'intro' | 'verse' | 'chorus' | 'bridge' | 'outro';
+
+export interface TrackSection {
+  readonly label: SectionLabel;
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly avgEnergy: number;
+  readonly vocalDensity: number;
+}
+
+export type VocalClass =
+  | 'instrumental'
+  | 'male_vocal'
+  | 'female_vocal'
+  | 'rap'
+  | 'spoken'
+  | 'choir';
+
+export interface VocalSegment {
+  readonly barIndex: number;
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly vocalProb: number;
+  readonly dominantClass: VocalClass;
+}
+
+export interface TrackVocalsSummary {
+  readonly segments: readonly VocalSegment[];
+  readonly overallVocalRatio: number;
+  readonly dominantVocalClass: VocalClass;
+}
+
+export interface SilenceRegion {
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly durationSec: number;
+}
+
+export interface LoudnessMetrics {
+  readonly integratedLufs: number;
+  readonly rmsDb: number;
+  readonly peakDb: number;
+  readonly dynamicRangeDb: number;
+  readonly recommendedTrimGain: number;
+}
+
+export interface CuePointsV4 {
+  readonly introStartSec: number;
+  readonly mixInSec: number;
+  readonly dropSec: number;
+  readonly mixOutSec: number;
+  readonly outroEndSec: number;
+}
+
+export interface FullMirProfile {
+  readonly bpm: number;
+  readonly bpmConfidence: number;
+  readonly firstBeatSec: number;
+  readonly barSec: number;
+  readonly beatGridSec: readonly number[];
+  readonly downbeatsSec: readonly number[];
+  readonly barsSec: readonly number[];
+  readonly phrasesSec: readonly number[];
+  readonly sections: readonly TrackSection[];
+  readonly vocals: TrackVocalsSummary;
+  readonly loudness: LoudnessMetrics;
+  readonly key: string;
+  readonly camelotKey: string;
+  readonly keyConfidence: number;
+  readonly spectralCentroidHz: number;
+  readonly mfccMean: readonly number[];
+  readonly chromaMean: readonly number[];
+  readonly onsetsSec: readonly number[];
+  readonly silenceRegions: readonly SilenceRegion[];
+  readonly energyCurve: readonly number[];
+  readonly emotionalEnergy: number;
+  readonly danceability: number;
+  readonly acousticness: number;
+  readonly endingQuality: number;
+  readonly beginningQuality: number;
+  readonly cues: CuePointsV4;
+}
+
+export interface TransitionScoreBreakdown {
+  readonly tempoCompatibility: number;
+  readonly keyCompatibility: number;
+  readonly phraseCompatibility: number;
+  readonly vocalOverlapScore: number;
+  readonly energyEvolution: number;
+  readonly endingQuality: number;
+  readonly beginningQuality: number;
+  readonly transitionConfidence: number;
+  readonly totalScore: number;
+}
+
+export interface MlTransitionPrediction {
+  readonly bestMixOutSec: number;
+  readonly bestMixInSec: number;
+  readonly preferredType: TransitionType;
+  readonly predictedQuality: number;
+  readonly confidence: number;
+}
+
+export interface LoopWindow {
+  readonly startSec: number;
+  readonly endSec: number;
+}
+
+export interface AutoMixDecision {
+  readonly transitionType: TransitionType;
+  readonly bars: number;
+  readonly durationSec: number;
+  readonly triggerAtSec: number;
+  readonly entrySec: number;
+  readonly targetPlaybackRate: number;
+  readonly octaveScale: 0.5 | 1 | 2;
+  readonly semitoneShift: -1 | 0 | 1;
+  readonly echoDelaySec: number;
+  readonly loopWindow?: LoopWindow;
+  readonly score: TransitionScoreBreakdown;
+  readonly vocalCollisionProb: number;
+  readonly confidence: number;
+  readonly reason: string;
+  readonly explanation: readonly string[];
+}
+
+export interface DspAutomationPoint {
+  readonly outGain: number;
+  readonly inGain: number;
+  readonly outHpfHz: number;
+  readonly inHpfHz: number;
+  readonly outLpfHz: number;
+  readonly inLpfHz: number;
+  readonly outLowDb: number;
+  readonly inLowDb: number;
+  readonly outMidDb: number;
+  readonly inMidDb: number;
+  readonly outHighDb: number;
+  readonly inHighDb: number;
+  readonly outEchoSend: number;
+  readonly inEchoSend: number;
+  readonly outReverbSend: number;
+  readonly inReverbSend: number;
+  readonly loopActive: boolean;
+}

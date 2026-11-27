@@ -1,0 +1,413 @@
+import { describe, expect, it } from 'vitest';
+import {
+  computeDspAutomation,
+  decideAutoMixTransition,
+  MAX_BEATMATCH_RATIO,
+} from '../index';
+import type {
+  FullMirProfile,
+  TransitionType,
+  VocalClass,
+} from '../types';
+
+interface GenreFixtureOpts {
+  bpm: number;
+  camelotKey: string;
+  durationSec?: number;
+  vocalClass?: VocalClass;
+  vocalRatio?: number;
+  vocalAtEnd?: boolean;
+  vocalAtStart?: boolean;
+  energy?: number;
+  acousticness?: number;
+  danceability?: number;
+  dynamicRangeDb?: number;
+  introStartSec?: number;
+  dropSec?: number;
+}
+
+function makeMirProfile(opts: GenreFixtureOpts): FullMirProfile {
+  const durationSec = opts.durationSec ?? 200;
+  const barSec = (60 / opts.bpm) * 4;
+  const numBars = Math.max(8, Math.floor(durationSec / barSec));
+  const vocalRatio = opts.vocalRatio ?? 0.5;
+  const vocalClass = opts.vocalClass ?? 'male_vocal';
+  const energy = opts.energy ?? 0.7;
+
+  const beatGridSec: number[] = [];
+  const downbeatsSec: number[] = [];
+  const barsSec: number[] = [];
+  const phrasesSec: number[] = [];
+  for (let b = 0; b < numBars; b++) {
+    const t = Number((b * barSec).toFixed(2));
+    barsSec.push(t);
+    downbeatsSec.push(t);
+    if (b % 4 === 0) phrasesSec.push(t);
+    for (let k = 0; k < 4; k++) {
+      beatGridSec.push(Number((t + k * (barSec / 4)).toFixed(2)));
+    }
+  }
+
+  const segments = barsSec.map((startSec, barIndex) => {
+    const isIntro = startSec < Math.min(28, durationSec * 0.2);
+    const isEnd = startSec > durationSec * 0.65;
+    let prob = vocalRatio;
+    if (isIntro && opts.vocalAtStart === false) prob = 0.1;
+    if (isEnd && opts.vocalAtEnd === false) prob = 0.15;
+    if (isEnd && opts.vocalAtEnd === true) prob = 0.92;
+    if (isIntro && opts.vocalAtStart === true) prob = 0.92;
+    return {
+      barIndex,
+      startSec,
+      endSec: Number((startSec + barSec).toFixed(2)),
+      vocalProb: prob,
+      dominantClass: prob < 0.3 ? ('instrumental' as const) : vocalClass,
+    };
+  });
+
+  const introStartSec = opts.introStartSec ?? 0;
+  const dropSec = opts.dropSec ?? introStartSec;
+  const mixOutSec = Number((Math.floor((durationSec * 0.72) / (barSec * 4)) * (barSec * 4)).toFixed(2));
+
+  return {
+    bpm: opts.bpm,
+    bpmConfidence: 0.9,
+    firstBeatSec: 0,
+    barSec: Number(barSec.toFixed(3)),
+    beatGridSec,
+    downbeatsSec,
+    barsSec,
+    phrasesSec,
+    sections: [
+      {
+        label: 'intro',
+        startSec: introStartSec,
+        endSec: Math.max(introStartSec + 8, dropSec || 16),
+        avgEnergy: Math.max(0.2, energy * 0.75),
+        vocalDensity: opts.vocalAtStart ? 0.85 : 0.15,
+      },
+      {
+        label: 'chorus',
+        startSec: Math.max(16, dropSec || 16),
+        endSec: durationSec * 0.82,
+        avgEnergy: energy,
+        vocalDensity: vocalRatio,
+      },
+      {
+        label: 'outro',
+        startSec: durationSec * 0.82,
+        endSec: durationSec,
+        avgEnergy: energy * 0.8,
+        vocalDensity: opts.vocalAtEnd ? 0.88 : 0.2,
+      },
+    ],
+    vocals: {
+      segments,
+      overallVocalRatio: vocalRatio,
+      dominantVocalClass: vocalClass,
+    },
+    loudness: {
+      integratedLufs: -13.5,
+      rmsDb: -15,
+      peakDb: -1,
+      dynamicRangeDb: opts.dynamicRangeDb ?? 7,
+      recommendedTrimGain: 0.94,
+    },
+    key: 'A minor',
+    camelotKey: opts.camelotKey,
+    keyConfidence: 0.88,
+    spectralCentroidHz: 1850,
+    mfccMean: new Array<number>(13).fill(0),
+    chromaMean: new Array<number>(12).fill(1 / 12),
+    onsetsSec: [],
+    silenceRegions:
+      introStartSec >= 1.5
+        ? [{ startSec: 0, endSec: introStartSec, durationSec: introStartSec }]
+        : [],
+    energyCurve: new Array<number>(numBars).fill(energy),
+    emotionalEnergy: energy,
+    danceability: opts.danceability ?? 0.8,
+    acousticness: opts.acousticness ?? 0.15,
+    endingQuality: 0.78,
+    beginningQuality: 0.8,
+    cues: {
+      introStartSec,
+      mixInSec: introStartSec + 4,
+      dropSec,
+      mixOutSec: Math.max(barSec * 4, mixOutSec),
+      outroEndSec: durationSec - 1,
+    },
+  };
+}
+
+describe('AutoMix AI Decision & DSP Integration across 11 Genres/Scenarios', () => {
+  it('1. Hip-hop : évite la collision de rap via boucle ou echo_out', () => {
+    const hiphopA = makeMirProfile({
+      bpm: 92,
+      camelotKey: '4A',
+      vocalClass: 'rap',
+      vocalRatio: 0.88,
+      vocalAtEnd: true,
+    });
+    const hiphopB = makeMirProfile({
+      bpm: 94,
+      camelotKey: '5A',
+      vocalClass: 'rap',
+      vocalRatio: 0.9,
+      vocalAtStart: true,
+    });
+
+    const d = decideAutoMixTransition(hiphopA, hiphopB, 190, 190);
+    expect(['loop_transition', 'echo_out', 'eq_transition', 'intro_skip']).toContain(
+      d.transitionType
+    );
+    expect(Math.abs(d.targetPlaybackRate - 1)).toBeLessThanOrEqual(
+      MAX_BEATMATCH_RATIO + 1e-4
+    );
+    expect(d.explanation.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('2. Afrobeats : beatmatch harmonique fluide sur tempo compatible', () => {
+    const afroA = makeMirProfile({
+      bpm: 108,
+      camelotKey: '11A',
+      vocalClass: 'male_vocal',
+      vocalAtEnd: false,
+      danceability: 0.88,
+    });
+    const afroB = makeMirProfile({
+      bpm: 111,
+      camelotKey: '12A',
+      vocalClass: 'female_vocal',
+      vocalAtStart: false,
+      dropSec: 22,
+      danceability: 0.86,
+    });
+
+    const d = decideAutoMixTransition(afroA, afroB, 210, 205);
+    expect(d.transitionType).toBe('beatmatch_blend');
+    expect(d.bars).toBe(16);
+    expect(d.score.totalScore).toBeGreaterThanOrEqual(70);
+  });
+
+  it('3. Amapiano : mix 16 mesures calé sur le Drop de log-drum', () => {
+    const amaA = makeMirProfile({
+      bpm: 113,
+      camelotKey: '1A',
+      vocalAtEnd: false,
+      danceability: 0.92,
+    });
+    const amaB = makeMirProfile({
+      bpm: 114,
+      camelotKey: '2A',
+      vocalAtStart: false,
+      dropSec: 33.7, // ~16 bars à 114 BPM
+      danceability: 0.93,
+    });
+
+    const d = decideAutoMixTransition(amaA, amaB, 340, 340);
+    expect(d.transitionType).toBe('beatmatch_blend');
+    expect(d.bars).toBe(16);
+    expect(d.entrySec).toBeGreaterThan(10);
+    expect(d.triggerAtSec + d.durationSec).toBeLessThanOrEqual(
+      amaA.cues.outroEndSec
+    );
+  });
+
+  it('4. Pop : détecte un saut d énergie ou un mix calé proprement', () => {
+    const popA = makeMirProfile({
+      bpm: 120,
+      camelotKey: '8B',
+      energy: 0.55,
+      vocalAtEnd: false,
+    });
+    const popB = makeMirProfile({
+      bpm: 122,
+      camelotKey: '8B',
+      energy: 0.86,
+      vocalAtStart: false,
+    });
+
+    const d = decideAutoMixTransition(popA, popB, 195, 195);
+    expect(['energy_lift', 'beatmatch_blend']).toContain(d.transitionType);
+  });
+
+  it('5. Rock : transition EQ ou filtre sur tempos proches', () => {
+    const rockA = makeMirProfile({
+      bpm: 132,
+      camelotKey: '9B',
+      vocalAtEnd: false,
+      acousticness: 0.2,
+    });
+    const rockB = makeMirProfile({
+      bpm: 129,
+      camelotKey: '4A',
+      vocalAtStart: false,
+      acousticness: 0.22,
+    });
+
+    const d = decideAutoMixTransition(rockA, rockB, 210, 210);
+    expect(['eq_transition', 'filter_sweep', 'beatmatch_blend']).toContain(
+      d.transitionType
+    );
+  });
+
+  it('6. Jazz : queue de réverbération chaleureuse ou crossfade sans pitch warp', () => {
+    const jazzA = makeMirProfile({
+      bpm: 84,
+      camelotKey: '6B',
+      acousticness: 0.68,
+      dynamicRangeDb: 12.5,
+      danceability: 0.35,
+    });
+    const jazzB = makeMirProfile({
+      bpm: 112,
+      camelotKey: '10A',
+      acousticness: 0.7,
+      dynamicRangeDb: 13,
+      danceability: 0.38,
+    });
+
+    const d = decideAutoMixTransition(jazzA, jazzB, 240, 240);
+    expect(['reverb_tail', 'crossfade']).toContain(d.transitionType);
+    expect(d.targetPlaybackRate).toBe(1);
+  });
+
+  it('7. Classical : no_transition ou silence_removal pour préserver la dynamique', () => {
+    const classA = makeMirProfile({
+      bpm: 70,
+      camelotKey: '8B',
+      acousticness: 0.88,
+      dynamicRangeDb: 16,
+      danceability: 0.15,
+      vocalRatio: 0.05,
+    });
+    const classB = makeMirProfile({
+      bpm: 116,
+      camelotKey: '2A',
+      acousticness: 0.86,
+      dynamicRangeDb: 15,
+      danceability: 0.2,
+      introStartSec: 2.0,
+      vocalRatio: 0.05,
+    });
+
+    const d = decideAutoMixTransition(classA, classB, 300, 300);
+    expect(['no_transition', 'silence_removal']).toContain(d.transitionType);
+    expect(d.targetPlaybackRate).toBe(1);
+  });
+
+  it('8. Electronic : beatmatch_blend ou eq_transition sans collision', () => {
+    const elecA = makeMirProfile({
+      bpm: 126,
+      camelotKey: '10A',
+      vocalRatio: 0.15,
+      vocalAtEnd: false,
+      danceability: 0.94,
+    });
+    const elecB = makeMirProfile({
+      bpm: 128,
+      camelotKey: '11A',
+      vocalRatio: 0.15,
+      vocalAtStart: false,
+      dropSec: 30,
+      danceability: 0.95,
+    });
+
+    const d = decideAutoMixTransition(elecA, elecB, 240, 240);
+    expect(d.transitionType).toBe('beatmatch_blend');
+    expect(d.vocalCollisionProb).toBeLessThan(0.3);
+  });
+
+  it('9. Low BPM : maintient le beatmatch dans la limite ±6%', () => {
+    const lowA = makeMirProfile({
+      bpm: 68,
+      camelotKey: '3A',
+      vocalAtEnd: false,
+    });
+    const lowB = makeMirProfile({
+      bpm: 71,
+      camelotKey: '3A',
+      vocalAtStart: false,
+    });
+
+    const d = decideAutoMixTransition(lowA, lowB, 220, 220);
+    expect(Math.abs(d.targetPlaybackRate - 1)).toBeLessThanOrEqual(
+      MAX_BEATMATCH_RATIO + 1e-4
+    );
+  });
+
+  it('10. High BPM (170 -> 85 BPM half-time) : alignement octave-folding 0.5x', () => {
+    const highA = makeMirProfile({
+      bpm: 170,
+      camelotKey: '7A',
+      vocalAtEnd: false,
+      danceability: 0.88,
+    });
+    const halfB = makeMirProfile({
+      bpm: 85,
+      camelotKey: '7A',
+      vocalAtStart: false,
+      danceability: 0.85,
+    });
+
+    const d = decideAutoMixTransition(highA, halfB, 200, 200);
+    expect(d.octaveScale).toBe(0.5);
+    expect(d.targetPlaybackRate).toBe(1);
+    expect(d.transitionType).toBe('beatmatch_blend');
+  });
+
+  it('11. Different keys (1A -> 7A) : gère le conflit harmonique sans artefacts', () => {
+    const clashA = makeMirProfile({
+      bpm: 120,
+      camelotKey: '1A',
+      vocalAtEnd: false,
+    });
+    const clashB = makeMirProfile({
+      bpm: 121,
+      camelotKey: '7A',
+      vocalAtStart: false,
+    });
+
+    const d = decideAutoMixTransition(clashA, clashB, 200, 200);
+    expect(['eq_transition', 'filter_sweep', 'echo_out']).toContain(
+      d.transitionType
+    );
+    expect(d.score.totalScore).toBeGreaterThanOrEqual(0);
+    expect(d.score.totalScore).toBeLessThanOrEqual(100);
+  });
+
+  it('valide les 14 courbes DSP sans NaN et sans clipping (gains dans [0, 1])', () => {
+    const allTypes: readonly TransitionType[] = [
+      'beatmatch_blend',
+      'eq_transition',
+      'filter_sweep',
+      'echo_out',
+      'reverb_tail',
+      'loop_transition',
+      'crossfade',
+      'energy_lift',
+      'energy_drop',
+      'instant_cut',
+      'intro_skip',
+      'outro_shorten',
+      'silence_removal',
+      'no_transition',
+    ];
+    const samples = [0, 0.25, 0.49, 0.5, 0.51, 0.75, 1];
+
+    for (const type of allTypes) {
+      for (const p of samples) {
+        const pt = computeDspAutomation(p, type);
+        expect(Number.isFinite(pt.outGain)).toBe(true);
+        expect(Number.isFinite(pt.inGain)).toBe(true);
+        expect(pt.outGain).toBeGreaterThanOrEqual(0);
+        expect(pt.outGain).toBeLessThanOrEqual(1);
+        expect(pt.inGain).toBeGreaterThanOrEqual(0);
+        expect(pt.inGain).toBeLessThanOrEqual(1);
+        expect(pt.outHpfHz).toBeGreaterThanOrEqual(20);
+        expect(pt.outLpfHz).toBeLessThanOrEqual(20000);
+      }
+    }
+  });
+});
