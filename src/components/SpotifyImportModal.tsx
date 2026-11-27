@@ -3,8 +3,10 @@ import {
   clearSpotifySession,
   fetchPlaylistTracks,
   fetchUserPlaylists,
+  getLoopbackUrl,
   getRedirectUri,
   getStoredSpotifyClientId,
+  isLocalhostOrigin,
   startSpotifyLogin,
   type SpotifyPlaylistSummary,
   type SpotifySession,
@@ -230,6 +232,21 @@ export function SpotifyImportModal({
 
         {tab === 'oauth' && (
           <div className="field-group">
+            {isLocalhostOrigin() && (
+              <div className="error-banner" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <span>
+                  Spotify refuse <code>localhost</code> comme Redirect URI. Bascule sur l’adresse loopback{' '}
+                  <code>127.0.0.1</code> :
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => window.location.assign(getLoopbackUrl())}
+                >
+                  Basculer sur {getLoopbackUrl()}
+                </button>
+              </div>
+            )}
             <p className="brand-sub">
               Connexion OAuth 2.0 PKCE directe depuis le navigateur (zéro serveur).
               Ajoute cette Redirect URI dans ton Spotify Developer Dashboard :
@@ -250,6 +267,9 @@ export function SpotifyImportModal({
                 {copiedUri ? 'Copié ✓' : 'Copier URI'}
               </button>
             </div>
+            <small className="brand-sub">
+              Vérifie que l’URI dans Spotify Dashboard correspond exactement (avec le <code>/</code> final) et clique sur <strong>Save</strong>.
+            </small>
 
             {!session ? (
               <>

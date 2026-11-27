@@ -60,6 +60,18 @@ export function getRedirectUri(): string {
   return `${window.location.origin}/`;
 }
 
+export function isLocalhostOrigin(): boolean {
+  return window.location.hostname === 'localhost';
+}
+
+export function getLoopbackUrl(): string {
+  const url = new URL(window.location.href);
+  if (url.hostname === 'localhost') {
+    url.hostname = '127.0.0.1';
+  }
+  return url.toString();
+}
+
 export function getStoredSpotifyClientId(): string {
   return localStorage.getItem(STORAGE_CLIENT_ID) ?? '';
 }
@@ -124,6 +136,11 @@ async function computeCodeChallenge(verifier: string): Promise<string> {
 }
 
 export async function startSpotifyLogin(clientId: string): Promise<void> {
+  if (isLocalhostOrigin()) {
+    throw new Error(
+      `Spotify refuse "localhost". Ouvre d'abord ${getLoopbackUrl()} avant de te connecter.`
+    );
+  }
   const trimmed = clientId.trim();
   if (!trimmed) {
     throw new Error('Renseigne ton Spotify Client ID avant de lancer la connexion.');
