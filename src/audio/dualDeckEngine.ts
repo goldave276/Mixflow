@@ -42,7 +42,7 @@ export interface EngineState {
 
 interface InternalDeck {
   readonly deckId: DeckId;
-  readonly audio: HTMLAudioElement;
+  audio: HTMLAudioElement;
   sourceNode: MediaElementAudioSourceNode | null;
   lowShelf: BiquadFilterNode | null;
   midPeak: BiquadFilterNode | null;
@@ -196,6 +196,14 @@ export class DualDeckEngine {
   }
 
   private async ensureAudioGraph(): Promise<AudioContext> {
+    if (this.ctx && this.ctx.state === 'closed') {
+      this.ctx = null;
+      this.masterCompressor = null;
+      this.masterAnalyser = null;
+      this.resetDeckAudioNodes(this.deckA);
+      this.resetDeckAudioNodes(this.deckB);
+    }
+
     if (!this.ctx) {
       const AudioCtx = window.AudioContext;
       this.ctx = new AudioCtx();
@@ -288,10 +296,29 @@ export class DualDeckEngine {
     deck.audio.playbackRate = 1;
   }
 
+  private resetDeckAudioNodes(deck: InternalDeck): void {
+    deck.sourceNode = null;
+    deck.lowShelf = null;
+    deck.midPeak = null;
+    deck.highShelf = null;
+    deck.sweepFilter = null;
+    deck.gainNode = null;
+  }
+
+  private recreateAudioElement(deck: InternalDeck): void {
+    this.unloadDeck(deck);
+    this.resetDeckAudioNodes(deck);
+    const fresh = new Audio();
+    fresh.crossOrigin = 'anonymous';
+    fresh.preload = 'auto';
+    enablePitchPreservation(fresh);
+    deck.audio = fresh;
+    this.bindDeckEvents(deck);
+  }
+
   private unloadDeck(deck: InternalDeck): void {
     deck.audio.pause();
     deck.audio.removeAttribute('src');
-    deck.audio.load();
     if (deck.objectUrl) {
       URL.revokeObjectURL(deck.objectUrl);
       deck.objectUrl = null;
@@ -318,25 +345,37 @@ export class DualDeckEngine {
       return false;
     }
 
-    const url = URL.createObjectURL(blob);
+    const typedBlob = blob.type
+      ? blob
+      : new Blob([blob], { type: entry.asset.mimeType || 'audio/mpeg' });
+    const url = URL.createObjectURL(typedBlob);
     deck.objectUrl = url;
     deck.audio.src = url;
 
     await new Promise<void>((resolve) => {
-      const onReady = () => {
+      if (deck.audio.readyState >= 2) {
+        resolve();
+        return;
+      }
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
         cleanup();
         resolve();
       };
-      const onErr = () => {
-        cleanup();
-        resolve();
-      };
+      const timerId = window.setTimeout(done, 3500);
       const cleanup = () => {
-        deck.audio.removeEventListener('canplay', onReady);
-        deck.audio.removeEventListener('error', onErr);
+        clearTimeout(timerId);
+        deck.audio.removeEventListener('canplay', done);
+        deck.audio.removeEventListener('loadeddata', done);
+        deck.audio.removeEventListener('loadedmetadata', done);
+        deck.audio.removeEventListener('error', done);
       };
-      deck.audio.addEventListener('canplay', onReady);
-      deck.audio.addEventListener('error', onErr);
+      deck.audio.addEventListener('canplay', done);
+      deck.audio.addEventListener('loadeddata', done);
+      deck.audio.addEventListener('loadedmetadata', done);
+      deck.audio.addEventListener('error', done);
       deck.audio.load();
     });
 
@@ -437,6 +476,9 @@ export class DualDeckEngine {
     }
 
     try {
+      if (this.ctx?.state === 'suspended') {
+        await this.ctx.resume();
+      }
       await activeDeck.audio.play();
       activeDeck.state = 'playing';
       this.updateMediaSessionMetadata(entry);
@@ -848,14 +890,15 @@ export class DualDeckEngine {
 
   public dispose(): void {
     this.stopLoop();
-    this.unloadDeck(this.deckA);
-    this.unloadDeck(this.deckB);
+    this.recreateAudioElement(this.deckA);
+    this.recreateAudioElement(this.deckB);
     this.masterCompressor?.disconnect();
     this.masterAnalyser?.disconnect();
+    this.masterCompressor = null;
+    this.masterAnalyser = null;
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;
     }
-    this.listeners.clear();
   }
 }

@@ -62,6 +62,43 @@ function formatBytes(bytes: number): string {
   return `${mb.toFixed(1)} Mo`;
 }
 
+const LOCAL_LIBRARY_PLAYLIST_ID = 'pl_local_library';
+
+function buildLocalLibraryPlaylist(
+  localAssets: readonly LocalAudioAsset[]
+): ImportedPlaylist {
+  return {
+    id: LOCAL_LIBRARY_PLAYLIST_ID,
+    name: 'Mes fichiers locaux',
+    source: 'local_folder',
+    importedAt: Date.now(),
+    tracks: localAssets.map((asset) => {
+      const cleanName = asset.fileName
+        .replace(/\.(mp3|m4a|aac|flac|wav|ogg|opus|webm)$/i, '')
+        .replace(/^\d{1,3}[\s._-]+/, '')
+        .trim();
+      const parts = cleanName.split(/\s+[-–—]\s+/);
+      const hasArtist = parts.length >= 2 && (parts[0]?.trim().length ?? 0) > 0;
+      const artist = hasArtist ? (parts[0]?.trim() ?? 'Fichier local') : 'Fichier local';
+      const title = hasArtist ? parts.slice(1).join(' - ').trim() || cleanName : cleanName;
+
+      return {
+        itemId: `local_${asset.assetId}`,
+        meta: {
+          spotifyId: `local_${asset.assetId}`,
+          title: title || asset.fileName,
+          artists: [artist],
+          album: 'Bibliothèque hors-ligne',
+          durationMs: Math.round(asset.durationSec * 1000),
+        },
+        matchStatus: 'matched_exact',
+        matchScore: 1,
+        localAssetId: asset.assetId,
+      };
+    }),
+  };
+}
+
 function toLocalPlayerViewState(state: EngineState): DeckPlayerViewState {
   const next =
     state.currentIndex >= 0
@@ -205,13 +242,21 @@ export function App() {
 
     const bootstrap = async () => {
       try {
-        const [loadedConfig, loadedPlaylists, loadedAssets] = await Promise.all([
+        const [loadedConfig, initialPlaylists, loadedAssets] = await Promise.all([
           getAutoMixConfig(),
           getAllPlaylists(),
           getAllAssets(),
         ]);
 
         if (cancelled) return;
+        let loadedPlaylists = initialPlaylists;
+        if (loadedAssets.length > 0) {
+          const localPl = buildLocalLibraryPlaylist(loadedAssets);
+          await savePlaylist(localPl);
+          loadedPlaylists = await getAllPlaylists();
+        }
+        if (cancelled) return;
+
         setConfig(loadedConfig);
         engine.setConfig(loadedConfig);
         spotifyEngine.setConfig(loadedConfig);
@@ -349,11 +394,16 @@ export function App() {
       }
 
       setAssets(nextAssets);
+      const localPlaylist = buildLocalLibraryPlaylist(nextAssets);
+      await savePlaylist(localPlaylist);
       await rematchAndPersistAllPlaylists(nextAssets);
+      setActivePlaylistId(LOCAL_LIBRARY_PLAYLIST_ID);
+      void spotifyEngine.pause();
+      setPlaybackMode('local');
       await refreshQuota();
       setIngestionProgress(null);
     },
-    [assets, refreshQuota, rematchAndPersistAllPlaylists]
+    [assets, refreshQuota, rematchAndPersistAllPlaylists, spotifyEngine]
   );
 
   const handlePlaylistImported = async (imported: ImportedPlaylist) => {

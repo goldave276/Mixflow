@@ -228,9 +228,12 @@ export function PlaylistView({
                 !linkedAsset &&
                 spotifyReady &&
                 isPlayableSpotifyTrackId(item.meta.spotifyId);
-              const badge = canStreamSpotify
-                ? { className: 'badge badge-exact', text: 'Spotify Stream' }
-                : matchBadgeLabel(item);
+              const badge =
+                activePlaylist.source === 'local_folder' && linkedAsset
+                  ? { className: 'badge badge-exact', text: 'Fichier local · Hors-ligne' }
+                  : canStreamSpotify
+                    ? { className: 'badge badge-exact', text: 'Spotify Stream' }
+                    : matchBadgeLabel(item);
               const isCurrent = item.itemId === currentPlayingItemId;
 
               return (
@@ -257,34 +260,39 @@ export function PlaylistView({
                     >
                       {isCurrent ? '▶ En cours' : '▶ Mix'}
                     </button>
-                  ) : canStreamSpotify ? (
-                    <button
-                      type="button"
-                      className="btn btn-spotify btn-sm"
-                      onClick={() => onPlaySpotifyItem(item)}
-                    >
-                      {isCurrent ? '▶ En cours' : '▶ Spotify'}
-                    </button>
-                  ) : assets.length > 0 ? (
-                    <select
-                      aria-label={`Lier un fichier à ${item.meta.title}`}
-                      className="text-input"
-                      style={{ width: 'auto', maxWidth: 150, padding: '6px 8px' }}
-                      defaultValue=""
-                      onChange={(e) => {
-                        if (e.target.value) {
-                          onManualLink(item.itemId, e.target.value);
-                        }
-                      }}
-                    >
-                      <option value="">Lier fichier…</option>
-                      {assets.map((asset) => (
-                        <option key={asset.assetId} value={asset.assetId}>
-                          {asset.fileName}
-                        </option>
-                      ))}
-                    </select>
-                  ) : null}
+                  ) : (
+                    <div className="upload-bar" style={{ justifyContent: 'flex-end' }}>
+                      {canStreamSpotify && (
+                        <button
+                          type="button"
+                          className="btn btn-spotify btn-sm"
+                          onClick={() => onPlaySpotifyItem(item)}
+                        >
+                          {isCurrent ? '▶ En cours' : '▶ Spotify'}
+                        </button>
+                      )}
+                      {assets.length > 0 && (
+                        <select
+                          aria-label={`Lier un fichier à ${item.meta.title}`}
+                          className="text-input"
+                          style={{ width: 'auto', maxWidth: 140, padding: '6px 8px' }}
+                          defaultValue=""
+                          onChange={(e) => {
+                            if (e.target.value) {
+                              onManualLink(item.itemId, e.target.value);
+                            }
+                          }}
+                        >
+                          <option value="">Lier MP3…</option>
+                          {assets.map((asset) => (
+                            <option key={asset.assetId} value={asset.assetId}>
+                              {asset.fileName}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}
