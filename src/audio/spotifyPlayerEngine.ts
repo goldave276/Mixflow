@@ -1,6 +1,7 @@
 import {
   isPlayableSpotifyTrackId,
   startSpotifyPlaybackOnDevice,
+  transferSpotifyPlayback,
 } from '../spotify/spotifyAuth';
 import type { AutoMixConfig, PlaylistTrackItem } from '../types/music';
 import {
@@ -230,6 +231,7 @@ export class SpotifyPlayerEngine {
 
   private errorMsg: string | null = null;
   private timerId: number | null = null;
+  private connectionGen = 0;
   private readonly listeners = new Set<SpotifyListener>();
 
   constructor(initialConfig: AutoMixConfig) {
@@ -250,6 +252,7 @@ export class SpotifyPlayerEngine {
     const token = getToken();
     if (!token) return;
 
+    const gen = ++this.connectionGen;
     this.sdkStatus = 'connecting';
     this.errorMsg = null;
     this.emit();
@@ -257,11 +260,14 @@ export class SpotifyPlayerEngine {
     try {
       await loadSpotifySdkScript();
     } catch (err) {
+      if (gen !== this.connectionGen) return;
       this.sdkStatus = 'error';
       this.errorMsg = err instanceof Error ? err.message : 'Erreur chargement SDK Spotify.';
       this.emit();
       return;
     }
+
+    if (gen !== this.connectionGen) return;
 
     const win = window as SpotifyWindow;
     if (!win.Spotify) {
@@ -283,47 +289,65 @@ export class SpotifyPlayerEngine {
     });
 
     player.addListener('ready', ({ device_id }) => {
+      if (gen !== this.connectionGen) {
+        player.disconnect();
+        return;
+      }
       this.deviceId = device_id;
       this.sdkStatus = 'ready';
       this.errorMsg = null;
       this.emit();
+      const latestToken = this.getTokenFn?.();
+      if (latestToken) {
+        void transferSpotifyPlayback(latestToken, device_id);
+      }
     });
 
     player.addListener('not_ready', () => {
+      if (gen !== this.connectionGen) return;
       this.deviceId = null;
       this.sdkStatus = 'connecting';
       this.emit();
     });
 
     player.addListener('initialization_error', ({ message }) => {
+      if (gen !== this.connectionGen) return;
       this.sdkStatus = 'error';
       this.errorMsg = `Initialisation Spotify impossible : ${message}`;
       this.emit();
     });
 
     player.addListener('authentication_error', ({ message }) => {
+      if (gen !== this.connectionGen) return;
       this.sdkStatus = 'error';
       this.errorMsg = `Authentification lecture Spotify : ${message}`;
       this.emit();
     });
 
     player.addListener('account_error', () => {
+      if (gen !== this.connectionGen) return;
       this.sdkStatus = 'premium_required';
       this.errorMsg = 'Un compte Spotify Premium est requis pour la lecture directe.';
       this.emit();
     });
 
     player.addListener('playback_error', ({ message }) => {
+      if (gen !== this.connectionGen) return;
       this.errorMsg = `Lecture Spotify interrompue : ${message}`;
       this.emit();
     });
 
     player.addListener('player_state_changed', (state) => {
+      if (gen !== this.connectionGen) return;
       this.handleSdkStateChange(state);
     });
 
     this.player = player;
     const connected = await player.connect();
+    if (gen !== this.connectionGen) {
+      player.disconnect();
+      return;
+    }
     if (!connected) {
       this.sdkStatus = 'error';
       this.errorMsg = 'Connexion au lecteur web Spotify refusée.';
@@ -450,8 +474,14 @@ export class SpotifyPlayerEngine {
       const uris = windowItems.map((it) => `spotify:track:${it.meta.spotifyId}`);
       await startSpotifyPlaybackOnDevice(token, this.deviceId, uris, 0);
     } catch (err) {
-      this.errorMsg = err instanceof Error ? err.message : 'Échec lecture Spotify.';
-      this.emit();
+      const msg = err instanceof Error ? err.message : 'Échec lecture Spotify.';
+      this.errorMsg = msg;
+      if (msg.includes('non prêt') && this.getTokenFn) {
+        this.disconnect();
+        void this.connect(this.getTokenFn);
+      } else {
+        this.emit();
+      }
     }
   }
 
@@ -766,11 +796,12 @@ export class SpotifyPlayerEngine {
   }
 
   public disconnect(): void {
+    this.connectionGen++;
     this.stopTick();
     this.player?.disconnect();
     this.player = null;
     this.deviceId = null;
     this.sdkStatus = 'idle';
-    this.listeners.clear();
+    this.emit();
   }
 }

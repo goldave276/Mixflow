@@ -584,7 +584,7 @@ export function App() {
           ingestionProgress={ingestionProgress}
           spotifyReady={spotifyReady}
           spotifyNeedsUpgrade={spotifyNeedsUpgrade}
-          spotifyError={spotifyState.error}
+          spotifyError={playbackMode === 'spotify' ? null : spotifyState.error}
           onSelectPlaylist={setActivePlaylistId}
           onDeletePlaylist={(id) => void handleDeletePlaylist(id)}
           onFilesSelected={(fileList) =>

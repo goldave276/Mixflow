@@ -244,6 +244,24 @@ export function isPlayableSpotifyTrackId(spotifyId: string): boolean {
   return /^[A-Za-z0-9]{22}$/.test(spotifyId.trim());
 }
 
+export async function transferSpotifyPlayback(
+  accessToken: string,
+  deviceId: string
+): Promise<void> {
+  try {
+    await fetch(`${SPOTIFY_API_BASE}/me/player`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ device_ids: [deviceId], play: false }),
+    });
+  } catch {
+    // Ignorer les erreurs non fatales de pré-transfert
+  }
+}
+
 export async function startSpotifyPlaybackOnDevice(
   accessToken: string,
   deviceId: string,
@@ -255,17 +273,26 @@ export async function startSpotifyPlaybackOnDevice(
   }
 
   const safePositionMs = Math.max(0, Math.round(positionMs));
-  const response = await fetch(
-    `${SPOTIFY_API_BASE}/me/player/play?device_id=${encodeURIComponent(deviceId)}`,
-    {
-      method: 'PUT',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ uris, position_ms: safePositionMs }),
-    }
-  );
+  const sendPlayRequest = () =>
+    fetch(
+      `${SPOTIFY_API_BASE}/me/player/play?device_id=${encodeURIComponent(deviceId)}`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ uris, position_ms: safePositionMs }),
+      }
+    );
+
+  let response = await sendPlayRequest();
+
+  if (response.status === 404) {
+    await transferSpotifyPlayback(accessToken, deviceId);
+    await new Promise<void>((resolve) => setTimeout(resolve, 450));
+    response = await sendPlayRequest();
+  }
 
   if (response.status === 401) {
     clearSpotifySession();
