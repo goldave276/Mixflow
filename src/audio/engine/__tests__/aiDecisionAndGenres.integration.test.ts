@@ -443,4 +443,38 @@ describe('AutoMix AI Decision & DSP Integration across 11 Genres/Scenarios', () 
       expect(loopWin.endSec - loopWin.startSec).toBeCloseTo(2, 1);
     }
   });
+
+  it('ne force pas reverb_tail sur une paire moderne ~75 BPM identique (cas réel dataset JSONL)', () => {
+    const trackA = {
+      ...makeMirProfile({
+        bpm: 74.9,
+        camelotKey: '8A',
+        energy: 0.57,
+        vocalRatio: 0.39,
+        vocalAtEnd: false,
+        acousticness: 0.32,
+        danceability: 0.56,
+        dynamicRangeDb: 10.8,
+      }),
+      bpmConfidence: 0.41,
+    };
+    const trackB = {
+      ...makeMirProfile({
+        bpm: 75.2,
+        camelotKey: '8A',
+        energy: 0.53,
+        vocalRatio: 0.32,
+        vocalAtStart: false,
+        acousticness: 0.32,
+        danceability: 0.56,
+        dynamicRangeDb: 10.8,
+      }),
+      bpmConfidence: 0.41,
+    };
+
+    const d = decideAutoMixTransition(trackA, trackB, 150, 358);
+    expect(d.transitionType).toBe('beatmatch_blend');
+    expect(d.transitionType).not.toBe('reverb_tail');
+    expect(d.targetPlaybackRate).toBeCloseTo(74.9 / 75.2, 3);
+  });
 });

@@ -13,7 +13,7 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
 | Vérification | Résultat |
 | --- | --- |
 | `npm run typecheck` | OK |
-| `npm test` | OK — 14 fichiers, 87 tests (27/11, après Phase 8.1 dataset & collecte JSONL) |
+| `npm test` | OK — 14 fichiers, 88 tests (27/11, après correctif terrain 75 BPM / reverb_tail) |
 | `vite build` | OK |
 | Git au début de l’audit | arbre propre |
 | Modification du code pendant l’audit | aucune |
@@ -197,6 +197,12 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
 ### 27/11/2026 — Barre rapide 👍 / 👎 sur le lecteur principal (Phase 8.1)
 
 - Ajout d’une barre rapide dans `DeckPlayer.tsx` qui apparaît dès qu’une transition AutoMix se termine : notation directe `👍` / `👎`, compteur `N/150`, tags de défaut en 1 clic après `👎` et masquage `✕` (synchronisée avec le panneau `🩺 Diagnostic` et l’export JSONL).
+
+### 27/11/2026 — Correctif piloté par le 1ᵉʳ export JSONL terrain (`74.9 → 75.2 BPM`)
+
+- Diagnostic sur la 1ʳᵉ entrée terrain `mixflow-ai-dataset-2026-11-27.jsonl` (`bad`, `wrong_strategy`) : paire quasi-identique (`74.9 → 75.2 BPM`, `diffRatio = 0.004`, `camelotCompat = 1`, `vocalCollision = 5 %`, `acousticAvg = 0.32`) envoyée à tort en `reverb_tail` sans beatmatch à cause d'un seuil `bpmConfidence >= 0.48` trop strict sur groove lent et d'un test `dynamicAvg >= 10` isolé.
+- `decisionEngine.ts` : seuil `minBpmConf = diffRatio <= 0.03 ? 0.30 : 0.42`, et `reverb_tail` réservé aux morceaux acoustiques (`acousticAvg >= 0.5`) ou très dynamiques peu dansants (`dynamicAvg >= 12 && danceAvg < 0.5`).
+- Test de non-régression ajouté dans `aiDecisionAndGenres.integration.test.ts`.
 
 #### Checklist QA manuelle à exécuter (navigateur cible, fichiers réels)
 

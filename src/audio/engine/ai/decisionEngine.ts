@@ -169,10 +169,11 @@ export function decideAutoMixTransition(
     fromMir.bpm,
     toMir.bpm
   );
+  const minBpmConf = diffRatio <= 0.03 ? 0.3 : 0.42;
   const bpmBeatmatchCompatible =
     diffRatio <= MAX_BEATMATCH_RATIO &&
-    fromMir.bpmConfidence >= 0.48 &&
-    toMir.bpmConfidence >= 0.48;
+    fromMir.bpmConfidence >= minBpmConf &&
+    toMir.bpmConfidence >= minBpmConf;
 
   const camelotCompat = computeCamelotCompatibility(
     fromMir.camelotKey,
@@ -336,7 +337,7 @@ export function decideAutoMixTransition(
     entrySec = optimal.entrySec;
     vocalCollisionProb = optimal.vocalCollisionProb;
 
-    if (acousticAvg >= 0.5 || dynamicAvg >= 10) {
+    if (acousticAvg >= 0.5 || (dynamicAvg >= 12 && danceAvg < 0.5)) {
       transitionType = 'reverb_tail';
       reason = 'Fondu égal-puissance avec réverbération chaleureuse (tempos indépendants)';
     } else if (rawEnergyDelta <= -0.24) {
