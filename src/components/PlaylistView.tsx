@@ -20,6 +20,7 @@ interface PlaylistViewProps {
   readonly onRemoveTrackFromPlaylist: (playlistId: string, itemId: string) => void;
   readonly onFilesSelected: (files: FileList) => void;
   readonly onLoadDemoPack: () => void;
+  readonly onSortHarmonic: (playlistId: string) => void;
   readonly onPlayItem: (item: PlaylistTrackItem) => void;
 }
 
@@ -37,6 +38,7 @@ export function PlaylistView({
   onRemoveTrackFromPlaylist,
   onFilesSelected,
   onLoadDemoPack,
+  onSortHarmonic,
   onPlayItem,
 }: PlaylistViewProps) {
   const filesInputRef = useRef<HTMLInputElement | null>(null);
@@ -250,19 +252,30 @@ export function PlaylistView({
             <input
               type="search"
               className="text-input search-input"
-              placeholder="Filtrer titre, artiste ou BPM…"
+              placeholder="Filtrer titre, artiste, BPM ou clé…"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
-            {activePlaylist.source !== 'local_library' && (
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => onDeletePlaylist(activePlaylist.id)}
-              >
-                Supprimer
-              </button>
-            )}
+            <div className="upload-bar">
+              {activePlaylist.tracks.length >= 2 && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => onSortHarmonic(activePlaylist.id)}
+                >
+                  ✨ Trier Harmonique
+                </button>
+              )}
+              {activePlaylist.source !== 'local_library' && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => onDeletePlaylist(activePlaylist.id)}
+                >
+                  Supprimer
+                </button>
+              )}
+            </div>
           </div>
 
           {filteredTracks.length === 0 ? (
@@ -286,7 +299,12 @@ export function PlaylistView({
                         <span>{item.meta.artists.join(', ')}</span>
                         <span className="badge badge-exact">Hors-ligne</span>
                         {asset?.analysis && (
-                          <span>· {asset.analysis.bpm} BPM</span>
+                          <>
+                            <span>· {asset.analysis.bpm} BPM</span>
+                            <span className="camelot-badge">
+                              {asset.analysis.camelotKey}
+                            </span>
+                          </>
                         )}
                       </div>
                     </div>

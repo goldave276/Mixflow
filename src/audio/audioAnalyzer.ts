@@ -26,6 +26,8 @@ function buildFallbackAnalysis(durationSec: number): TrackAnalysis {
     confidence: 0.25,
     firstBeatSec: 0,
     barSec: 2,
+    camelotKey: '8A',
+    musicalKey: 'A minor',
     cues: {
       introStartSec: 0,
       dropEntrySec: 0,
@@ -33,6 +35,8 @@ function buildFallbackAnalysis(durationSec: number): TrackAnalysis {
       outroEndSec: Number(safeDuration.toFixed(2)),
     },
     waveformPeaks: new Array<number>(64).fill(0.45),
+    lowPeaks: new Array<number>(64).fill(0.4),
+    highPeaks: new Array<number>(64).fill(0.4),
   };
 }
 

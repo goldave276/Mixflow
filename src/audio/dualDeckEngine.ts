@@ -74,6 +74,8 @@ function emptyDeckSnapshot(deckId: DeckId): DeckSnapshot {
     echoSend: 0,
     filterHz: 25,
     lowDb: 0,
+    midDb: 0,
+    highDb: 0,
   };
 }
 
@@ -121,9 +123,6 @@ export class DualDeckEngine {
   private plannedTransition: BotTransitionPlan | null = null;
   private transitionStartCtxTime = 0;
   private transitionActive = false;
-  private loopAnchorSec = 0;
-  private loopLenSec = 0;
-  private loopIterations = 0;
   private errorMsg: string | null = null;
 
   private rafId: number | null = null;
@@ -326,6 +325,9 @@ export class DualDeckEngine {
     }
     if (deck.lowShelf && this.ctx) {
       deck.lowShelf.gain.setTargetAtTime(0, now, 0.02);
+    }
+    if (deck.midPeak && this.ctx) {
+      deck.midPeak.gain.setTargetAtTime(0, now, 0.02);
     }
     if (deck.highShelf && this.ctx) {
       deck.highShelf.gain.setTargetAtTime(0, now, 0.02);
@@ -695,14 +697,11 @@ export class DualDeckEngine {
 
     toDeck.gainNode?.gain.setTargetAtTime(initialCurves.inGain, now, 0.015);
     toDeck.lowShelf?.gain.setTargetAtTime(initialCurves.inLowDb, now, 0.015);
+    toDeck.midPeak?.gain.setTargetAtTime(initialCurves.inMidDb, now, 0.015);
+    toDeck.highShelf?.gain.setTargetAtTime(initialCurves.inHighDb, now, 0.015);
     toDeck.sweepFilter?.frequency.setTargetAtTime(initialCurves.inFilterHz, now, 0.015);
     toDeck.echoSendGain?.gain.setTargetAtTime(initialCurves.inEchoSend, now, 0.015);
     toDeck.audio.playbackRate = this.plannedTransition.targetPlaybackRate;
-
-    // Préparer Beat-Loop 1 mesure (style Cultur.fm) si activé
-    this.loopAnchorSec = fromDeck.audio.currentTime || 0;
-    this.loopLenSec = fromDeck.entry?.asset.analysis?.barSec ?? 2.0;
-    this.loopIterations = 0;
 
     try {
       await toDeck.audio.play();
@@ -784,25 +783,17 @@ export class DualDeckEngine {
       const toDeck = this.getDeck(this.plannedTransition.toDeck);
       const now = this.ctx.currentTime;
 
-      // Vrai Beat-Loop 1 mesure sur Deck A pendant la montée Cultur (max 2 boucles)
-      if (
-        effectiveStyle === 'cultur_loop' &&
-        this.config.beatLoopEnabled &&
-        this.loopLenSec >= 1.2 &&
-        this.loopLenSec <= 3.6 &&
-        progress < 0.62 &&
-        this.loopIterations < 2 &&
-        fromDeck.audio.currentTime >= this.loopAnchorSec + this.loopLenSec
-      ) {
-        fromDeck.audio.currentTime = this.loopAnchorSec;
-        this.loopIterations++;
-      }
-
       fromDeck.gainNode?.gain.setTargetAtTime(curves.outGain, now, 0.025);
       toDeck.gainNode?.gain.setTargetAtTime(curves.inGain, now, 0.025);
 
       fromDeck.lowShelf?.gain.setTargetAtTime(curves.outLowDb, now, 0.025);
       toDeck.lowShelf?.gain.setTargetAtTime(curves.inLowDb, now, 0.025);
+
+      fromDeck.midPeak?.gain.setTargetAtTime(curves.outMidDb, now, 0.025);
+      toDeck.midPeak?.gain.setTargetAtTime(curves.inMidDb, now, 0.025);
+
+      fromDeck.highShelf?.gain.setTargetAtTime(curves.outHighDb, now, 0.025);
+      toDeck.highShelf?.gain.setTargetAtTime(curves.inHighDb, now, 0.025);
 
       fromDeck.sweepFilter?.frequency.setTargetAtTime(curves.outFilterHz, now, 0.03);
       toDeck.sweepFilter?.frequency.setTargetAtTime(curves.inFilterHz, now, 0.03);
@@ -810,13 +801,18 @@ export class DualDeckEngine {
       fromDeck.echoSendGain?.gain.setTargetAtTime(curves.outEchoSend, now, 0.025);
       toDeck.echoSendGain?.gain.setTargetAtTime(curves.inEchoSend, now, 0.025);
 
-      // Ramène progressivement le tempo du deck entrant vers 1.0 sur la 2e moitié
-      if (progress > 0.55) {
-        const ramp = (progress - 0.55) / 0.45;
-        const rate =
-          this.plannedTransition.targetPlaybackRate +
-          (1 - this.plannedTransition.targetPlaybackRate) * ramp;
-        toDeck.audio.playbackRate = Number(rate.toFixed(4));
+      // Glissement de tempo harmonique après le Bass-Swap (50% -> 100%)
+      if (progress > 0.5 && this.plannedTransition.targetPlaybackRate !== 1) {
+        const ramp = (progress - 0.5) / 0.5;
+        const targetRate = this.plannedTransition.targetPlaybackRate;
+        const toRate = targetRate + (1 - targetRate) * ramp;
+        toDeck.audio.playbackRate = Number(toRate.toFixed(4));
+
+        if (this.config.harmonicTempoRamp) {
+          const fromEndRate = 1 / targetRate;
+          const fromRate = 1 + (fromEndRate - 1) * ramp;
+          fromDeck.audio.playbackRate = Number(fromRate.toFixed(4));
+        }
       }
 
       this.plannedTransition = {
@@ -873,8 +869,13 @@ export class DualDeckEngine {
       echoSend: Number((deck.echoSendGain?.gain.value ?? 0).toFixed(2)),
       filterHz: Math.round(deck.sweepFilter?.frequency.value ?? 25),
       lowDb: Number((deck.lowShelf?.gain.value ?? 0).toFixed(1)),
+      midDb: Number((deck.midPeak?.gain.value ?? 0).toFixed(1)),
+      highDb: Number((deck.highShelf?.gain.value ?? 0).toFixed(1)),
       bpm: deck.entry.asset.analysis?.bpm,
+      camelotKey: deck.entry.asset.analysis?.camelotKey,
       waveformPeaks: deck.entry.asset.analysis?.waveformPeaks,
+      lowPeaks: deck.entry.asset.analysis?.lowPeaks,
+      highPeaks: deck.entry.asset.analysis?.highPeaks,
       error: deck.error,
     };
   }
@@ -885,27 +886,26 @@ export class DualDeckEngine {
     }
     if (this.transitionActive && this.plannedTransition) {
       const pct = Math.round(this.plannedTransition.progress * 100);
+      const bars = this.plannedTransition.transitionBars;
       const styleMap: Record<TransitionStyle, string> = {
-        cultur_loop:
-          this.plannedTransition.progress >= 0.74
-            ? '💥 Drop 100% + Echo Tail'
-            : this.plannedTransition.progress >= 0.65
-              ? '🌊 Echo-Out Wash'
-              : this.loopIterations > 0
-                ? `🔁 Beat-Loop (${this.loopIterations}/2) + Blend`
-                : '🎛️ Cultur Blend · Phase Sync',
+        phrase_16:
+          this.plannedTransition.progress >= 0.52
+            ? `💥 ${bars}-Bar · Basses sur B`
+            : this.plannedTransition.progress >= 0.48
+              ? `⚡ ${bars}-Bar · Bass-Swap !`
+              : `🎛️ ${bars}-Bar · Montée Deck B`,
+        bass_swap:
+          this.plannedTransition.progress >= 0.45 &&
+          this.plannedTransition.progress <= 0.55
+            ? '⚡ Club Bass-Swap'
+            : `🎛️ ${bars}-Bar Bass-Swap`,
         echo_drop:
           this.plannedTransition.progress >= 0.66
             ? '💥 Drop 100% !'
             : this.plannedTransition.progress >= 0.55
               ? '🌊 Echo-Out Cut'
               : '⚡ Tension HPF + Echo',
-        club_eq:
-          this.plannedTransition.progress >= 0.43 &&
-          this.plannedTransition.progress <= 0.58
-            ? 'Club DJ · Bass-Swap'
-            : 'Club DJ · Beatmatch',
-        smooth_fade: 'AutoMix Doux',
+        smooth_fade: `AutoMix Doux (${bars} bars)`,
       };
       const label = styleMap[this.plannedTransition.style];
       return `${label} · ${pct}%`;

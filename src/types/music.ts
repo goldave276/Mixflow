@@ -11,10 +11,12 @@ export type AsyncState<T, E = string> =
 
 export type DeckId = 'A' | 'B';
 
+export type TransitionBars = 4 | 8 | 16;
+
 export type TransitionStyle =
-  | 'cultur_loop'
+  | 'phrase_16'
+  | 'bass_swap'
   | 'echo_drop'
-  | 'club_eq'
   | 'smooth_fade';
 
 export interface AudioCuePoints {
@@ -35,9 +37,17 @@ export interface TrackAnalysis {
   readonly firstBeatSec: number;
   /** Durée d'une mesure 4/4 (4 * 60 / bpm), en secondes */
   readonly barSec: number;
+  /** Clé harmonique sur la roue Camelot (ex: 2A, 4B, 11A) */
+  readonly camelotKey: string;
+  /** Nom musical de la tonalité (ex: Eb minor, Ab major) */
+  readonly musicalKey: string;
   readonly cues: AudioCuePoints;
-  /** Enveloppe RMS normalisée (0..1) sur 64 points pour affichage waveform léger */
+  /** Enveloppe RMS normalisée (0..1) sur 64 points */
   readonly waveformPeaks: readonly number[];
+  /** Bande basses (< 250 Hz, Bleu) sur 64 points */
+  readonly lowPeaks: readonly number[];
+  /** Bande mid/aigus (> 250 Hz, Orange) sur 64 points */
+  readonly highPeaks: readonly number[];
 }
 
 export interface TrackMeta {
@@ -88,8 +98,13 @@ export interface DeckSnapshot {
   readonly echoSend: number;
   readonly filterHz: number;
   readonly lowDb: number;
+  readonly midDb: number;
+  readonly highDb: number;
   readonly bpm?: number;
+  readonly camelotKey?: string;
   readonly waveformPeaks?: readonly number[];
+  readonly lowPeaks?: readonly number[];
+  readonly highPeaks?: readonly number[];
   readonly error?: string;
 }
 
@@ -97,6 +112,7 @@ export interface BotTransitionPlan {
   readonly fromDeck: DeckId;
   readonly toDeck: DeckId;
   readonly style: TransitionStyle;
+  readonly transitionBars: TransitionBars;
   readonly durationSec: number;
   readonly triggerAtSec: number;
   readonly targetPlaybackRate: number;
@@ -108,10 +124,11 @@ export interface BotTransitionPlan {
 export interface AutoMixConfig {
   readonly enabled: boolean;
   readonly style: TransitionStyle;
+  readonly transitionBars: TransitionBars;
   readonly transitionDurationSec: number;
   readonly beatmatchEnabled: boolean;
   readonly beatPhaseSync: boolean;
-  readonly beatLoopEnabled: boolean;
+  readonly harmonicTempoRamp: boolean;
   readonly maxTempoShiftRatio: number;
   readonly skipDeadIntro: boolean;
   readonly cutBeforeOutro: boolean;

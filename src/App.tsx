@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { analyzeAudioBlob } from './audio/audioAnalyzer';
+import { sortTracksHarmonically } from './audio/autoMixBot';
 import { generateDemoPack } from './audio/demoSynth';
 import {
   DualDeckEngine,
@@ -20,7 +21,7 @@ import {
   savePlaylist,
   updateAssetAnalysis,
 } from './storage/libraryDb';
-import { getStorageQuota, saveAudioBlob } from './storage/opfsStore';
+import { getStorageQuota, readAudioBlob, saveAudioBlob } from './storage/opfsStore';
 import type {
   AsyncState,
   AutoMixConfig,
@@ -147,6 +148,32 @@ export function App() {
           setActivePlaylistId(loadedPlaylists[0].id);
         }
         await refreshQuota();
+
+        // Re-analyser silencieusement les fichiers déjà en cache s'il manque Camelot ou bi-bande
+        const assetsNeedingUpgrade = loadedAssets.filter(
+          (a) => !a.analysis?.camelotKey || !a.analysis?.lowPeaks
+        );
+        if (assetsNeedingUpgrade.length > 0 && !cancelled) {
+          const upgraded = [...loadedAssets];
+          for (const item of assetsNeedingUpgrade) {
+            if (cancelled) break;
+            const blob = await readAudioBlob(item.opfsPath);
+            if (!blob) continue;
+            const { durationSec, analysis } = await analyzeAudioBlob(blob);
+            const updated = await updateAssetAnalysis(
+              item.assetId,
+              analysis,
+              durationSec
+            );
+            if (updated) {
+              const idx = upgraded.findIndex((a) => a.assetId === item.assetId);
+              if (idx !== -1) upgraded[idx] = updated;
+            }
+          }
+          if (!cancelled) {
+            setAssets(upgraded);
+          }
+        }
       } catch (err) {
         if (cancelled) return;
         const message =
@@ -391,6 +418,25 @@ export function App() {
     }
   };
 
+  const handleSortHarmonic = async (playlistId: string) => {
+    if (playlistsState.status !== 'success') return;
+    const target = playlistsState.data.find((p) => p.id === playlistId);
+    if (!target || target.tracks.length < 2) return;
+
+    const byId = new Map(assets.map((a) => [a.assetId, a]));
+    const sortedTracks = sortTracksHarmonically(target.tracks, (track) => {
+      const a = byId.get(track.assetId);
+      return {
+        bpm: a?.analysis?.bpm,
+        camelotKey: a?.analysis?.camelotKey,
+      };
+    });
+
+    await savePlaylist({ ...target, tracks: sortedTracks });
+    const all = await getAllPlaylists();
+    setPlaylistsState({ status: 'success', data: all });
+  };
+
   const currentPlayingItemId =
     engineState.currentIndex >= 0
       ? (queueEntries[engineState.currentIndex]?.itemId ?? null)
@@ -427,6 +473,11 @@ export function App() {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <DeckPlayer
             engineState={engineState}
+            selectedBars={config.transitionBars}
+            selectedStyle={config.style}
+            onChangeBars={(bars) =>
+              handleConfigChange({ ...config, transitionBars: bars })
+            }
             onTogglePlay={() => void engine.togglePlayPause()}
             onPrev={() => void engine.skipPrevious()}
             onNext={() => void engine.skipNext()}
@@ -457,6 +508,7 @@ export function App() {
             void ingestLocalFiles(Array.from(fileList))
           }
           onLoadDemoPack={() => void handleLoadDemoPack()}
+          onSortHarmonic={(plId) => void handleSortHarmonic(plId)}
           onPlayItem={handlePlayItem}
         />
       </main>

@@ -1,4 +1,8 @@
-import type { AutoMixConfig, TransitionStyle } from '../types/music';
+import type {
+  AutoMixConfig,
+  TransitionBars,
+  TransitionStyle,
+} from '../types/music';
 
 interface BotSettingsPanelProps {
   readonly config: AutoMixConfig;
@@ -11,19 +15,19 @@ const STYLE_OPTIONS: readonly {
   readonly desc: string;
 }[] = [
   {
-    id: 'cultur_loop',
-    label: 'Cultur Beat-Loop (défaut)',
-    desc: 'Boucle 1 mesure + Echo-Out + Drop',
+    id: 'phrase_16',
+    label: '16-Bar Blend (défaut)',
+    desc: 'Courbes Vol/Bass-Swap vertical + Echo',
+  },
+  {
+    id: 'bass_swap',
+    label: 'Club Bass-Swap',
+    desc: 'Crossfade + bascule des basses à 50%',
   },
   {
     id: 'echo_drop',
     label: 'Echo-Out Drop',
-    desc: 'HPF + Echo 1/2 temps + Cut sec',
-  },
-  {
-    id: 'club_eq',
-    label: 'Club Bass-Swap',
-    desc: 'Superposition + bascule des basses',
+    desc: 'HPF tension + Echo 1/2 temps + Cut',
   },
   {
     id: 'smooth_fade',
@@ -61,23 +65,21 @@ export function BotSettingsPanel({ config, onChange }: BotSettingsPanelProps) {
           ))}
         </div>
 
-        <label className="setting-row">
-          <span>Durée transition ({config.transitionDurationSec}s)</span>
-          <input
-            type="range"
-            className="range-input"
-            min={6}
-            max={16}
-            step={1}
-            value={config.transitionDurationSec}
-            onChange={(e) =>
-              onChange({
-                ...config,
-                transitionDurationSec: Number(e.target.value),
-              })
-            }
-          />
-        </label>
+        <div className="setting-row">
+          <span>Fenêtre de mix (mesures)</span>
+          <div className="bars-segmented">
+            {([4, 8, 16] as readonly TransitionBars[]).map((bars) => (
+              <button
+                key={bars}
+                type="button"
+                className={`bars-btn ${config.transitionBars === bars ? 'selected' : ''}`}
+                onClick={() => onChange({ ...config, transitionBars: bars })}
+              >
+                {bars} bars
+              </button>
+            ))}
+          </div>
+        </div>
 
         <div className="setting-row">
           <span>Beatmatch Tempo Sync (±8%)</span>
@@ -110,17 +112,17 @@ export function BotSettingsPanel({ config, onChange }: BotSettingsPanelProps) {
         </div>
 
         <div className="setting-row">
-          <span>Beat-Loop 1 mesure (Cultur)</span>
+          <span>Glissement Tempo Harmonique</span>
           <button
             type="button"
             className={`btn btn-sm ${
-              config.beatLoopEnabled ? 'btn-primary' : 'btn-secondary'
+              config.harmonicTempoRamp ? 'btn-primary' : 'btn-secondary'
             }`}
             onClick={() =>
-              onChange({ ...config, beatLoopEnabled: !config.beatLoopEnabled })
+              onChange({ ...config, harmonicTempoRamp: !config.harmonicTempoRamp })
             }
           >
-            {config.beatLoopEnabled ? 'Loop ON' : 'Loop OFF'}
+            {config.harmonicTempoRamp ? 'Ramp ON' : 'Ramp OFF'}
           </button>
         </div>
 

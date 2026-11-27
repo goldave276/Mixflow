@@ -5,6 +5,7 @@ import type {
   PlaylistTrackItem,
   TrackAnalysis,
   TrackMeta,
+  TransitionBars,
   TransitionStyle,
 } from '../types/music';
 import { parseFileDisplayMeta } from '../utils/fileMeta';
@@ -19,19 +20,22 @@ const STORE_SETTINGS = 'settings';
 const AUTOMIX_SETTINGS_KEY = 'automix-config';
 
 const VALID_STYLES: readonly TransitionStyle[] = [
-  'cultur_loop',
+  'phrase_16',
+  'bass_swap',
   'echo_drop',
-  'club_eq',
   'smooth_fade',
 ];
 
+const VALID_BARS: readonly TransitionBars[] = [4, 8, 16];
+
 export const DEFAULT_AUTOMIX_CONFIG: AutoMixConfig = {
   enabled: true,
-  style: 'cultur_loop',
-  transitionDurationSec: 10,
+  style: 'phrase_16',
+  transitionBars: 16,
+  transitionDurationSec: 32,
   beatmatchEnabled: true,
   beatPhaseSync: true,
-  beatLoopEnabled: true,
+  harmonicTempoRamp: true,
   maxTempoShiftRatio: 0.08,
   skipDeadIntro: true,
   cutBeforeOutro: true,
@@ -312,10 +316,17 @@ export async function getAutoMixConfig(): Promise<AutoMixConfig> {
       ? candidateStyle
       : DEFAULT_AUTOMIX_CONFIG.style;
 
+  const candidateBars = record.value.transitionBars;
+  const safeBars: TransitionBars =
+    candidateBars && VALID_BARS.includes(candidateBars)
+      ? candidateBars
+      : DEFAULT_AUTOMIX_CONFIG.transitionBars;
+
   return {
     ...DEFAULT_AUTOMIX_CONFIG,
     ...record.value,
     style: safeStyle,
+    transitionBars: safeBars,
   };
 }
 

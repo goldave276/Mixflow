@@ -665,3 +665,181 @@ button:disabled {
   padding: 8px 12px;
   font-size: 0.85rem;
 }
+
+/* Visualiseur Empilé Bi-Fréquence 16-Bar */
+.stacked-dj-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stacked-track-card {
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stacked-track-card.active {
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.stacked-track-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.stacked-track-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.deck-tag {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.camelot-badge {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.stacked-wave-box {
+  position: relative;
+  height: 58px;
+  border-radius: var(--radius-sm);
+  background: #090b12;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+}
+
+.stacked-wave-bars {
+  position: absolute;
+  inset: 4px 2px;
+  display: flex;
+  align-items: center;
+  gap: 1.5px;
+}
+
+.dual-bar-col {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: stretch;
+  gap: 1px;
+}
+
+.dual-bar-high {
+  width: 100%;
+  background: rgba(251, 146, 60, 0.78);
+  border-radius: 1px 1px 0 0;
+}
+
+.dual-bar-low {
+  width: 100%;
+  background: rgba(56, 189, 248, 0.85);
+  border-radius: 0 0 1px 1px;
+}
+
+.automation-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.transition-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent-green);
+  box-shadow: 0 0 8px var(--accent-green);
+  pointer-events: none;
+}
+
+.bars-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bars-segmented {
+  display: inline-flex;
+  background: #0d101a;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.bars-btn {
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.bars-btn.selected {
+  background: var(--text);
+  color: var(--bg);
+}
+
+.curve-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.legend-item::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 2px;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.legend-vol::before {
+  background: #facc15;
+}
+
+.legend-bass::before {
+  background: #22d3ee;
+}
+
+.legend-high::before {
+  background: #ec4899;
+}
+
+.camelot-compat {
+  font-weight: 700;
+}
+
+.camelot-compat.good {
+  color: var(--accent-green);
+}

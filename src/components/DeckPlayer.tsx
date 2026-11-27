@@ -1,9 +1,13 @@
 import { useEffect, useRef } from 'react';
 import type { EngineState } from '../audio/dualDeckEngine';
-import type { DeckSnapshot } from '../types/music';
+import type { TransitionBars, TransitionStyle } from '../types/music';
+import { TransitionDeckVisualizer } from './TransitionDeckVisualizer';
 
 interface DeckPlayerProps {
   readonly engineState: EngineState;
+  readonly selectedBars: TransitionBars;
+  readonly selectedStyle: TransitionStyle;
+  readonly onChangeBars: (bars: TransitionBars) => void;
   readonly onTogglePlay: () => void;
   readonly onPrev: () => void;
   readonly onNext: () => void;
@@ -20,42 +24,11 @@ function formatTime(sec: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
-function MiniWaveform({ deck, isActive }: { readonly deck: DeckSnapshot; readonly isActive: boolean }) {
-  const peaks = deck.waveformPeaks;
-  if (!peaks || peaks.length === 0) {
-    return (
-      <div className="deck-meter-bar">
-        <div
-          className="deck-meter-fill"
-          style={{ width: `${Math.round(deck.gain * 100)}%` }}
-        />
-      </div>
-    );
-  }
-
-  const progressRatio =
-    deck.durationSec > 0 ? Math.min(1, deck.currentTimeSec / deck.durationSec) : 0;
-  const activeBars = Math.floor(progressRatio * peaks.length);
-
-  return (
-    <div className="mini-waveform" aria-hidden="true">
-      {peaks.map((peak, idx) => {
-        const played = idx <= activeBars;
-        const heightPct = Math.max(16, Math.round(peak * 100));
-        return (
-          <span
-            key={idx}
-            className={`wave-bar ${played ? (isActive ? 'played-active' : 'played-next') : ''}`}
-            style={{ height: `${heightPct}%` }}
-          />
-        );
-      })}
-    </div>
-  );
-}
-
 export function DeckPlayer({
   engineState,
+  selectedBars,
+  selectedStyle,
+  onChangeBars,
   onTogglePlay,
   onPrev,
   onNext,
@@ -114,10 +87,10 @@ export function DeckPlayer({
             const y = height - barH;
 
             ctx.fillStyle = isTransitionActive
-              ? '#ff3b6b'
+              ? '#facc15'
               : i % 2 === 0
-                ? '#7c5cff'
-                : '#1ed760';
+                ? '#38bdf8'
+                : '#fb923c';
             ctx.fillRect(x, y, barWidth, barH);
           }
         }
@@ -148,7 +121,7 @@ export function DeckPlayer({
   return (
     <section className="card" aria-label="Console Dual-Deck">
       <div className="card-header">
-        <h2 className="card-title">Console Dual-Deck · Club DJ</h2>
+        <h2 className="card-title">Console Automix · 16-Bar DJ</h2>
         <span className="bpm-chip">
           File :{' '}
           {engineState.queue.length > 0
@@ -165,14 +138,17 @@ export function DeckPlayer({
         {engineState.transition && (
           <div className="dsp-badges">
             <span className="bpm-chip">
-              Tempo ×{engineState.transition.targetPlaybackRate.toFixed(2)}
+              {engineState.transition.transitionBars} bars · ×
+              {engineState.transition.targetPlaybackRate.toFixed(2)}
             </span>
             {isTransitionActive && (
               <>
                 <span className="bpm-chip">
+                  Bass {Math.round(activeDeck.lowDb)}dB
+                </span>
+                <span className="bpm-chip">
                   Echo {Math.round(activeDeck.echoSend * 100)}%
                 </span>
-                <span className="bpm-chip">HPF {activeDeck.filterHz}Hz</span>
               </>
             )}
           </div>
@@ -181,43 +157,23 @@ export function DeckPlayer({
 
       {engineState.error && <div className="error-banner">{engineState.error}</div>}
 
-      <div className="decks-row">
-        <div className="deck-box active">
-          <div className="deck-box-head">
-            <span>Deck {activeDeck.deckId} · À l’antenne</span>
-            <span className="bpm-chip">
-              {activeDeck.bpm ? `${activeDeck.bpm} BPM` : '— BPM'}
-            </span>
-          </div>
-          <div className="deck-track-title">
-            {activeDeck.title ?? 'Aucune piste chargée'}
-          </div>
-          <div className="deck-track-artist">
-            {activeDeck.artist ?? 'Importe tes fichiers audio ou le Pack Démo'}
-          </div>
-          <MiniWaveform deck={activeDeck} isActive />
-        </div>
-
-        <div className="deck-box">
-          <div className="deck-box-head">
-            <span>Deck {standbyDeck.deckId} · Suivant</span>
-            <span className="bpm-chip">
-              {standbyDeck.bpm
-                ? `${standbyDeck.bpm} BPM`
-                : nextQueueItem?.asset.analysis?.bpm
-                  ? `${nextQueueItem.asset.analysis.bpm} BPM`
-                  : '— BPM'}
-            </span>
-          </div>
-          <div className="deck-track-title">
-            {standbyDeck.title ?? nextQueueItem?.title ?? 'En attente de piste'}
-          </div>
-          <div className="deck-track-artist">
-            {standbyDeck.artist ?? nextQueueItem?.artist ?? 'Fin de file'}
-          </div>
-          <MiniWaveform deck={standbyDeck} isActive={false} />
-        </div>
-      </div>
+      <TransitionDeckVisualizer
+        activeDeck={activeDeck}
+        standbyDeck={standbyDeck}
+        nextPreview={
+          nextQueueItem
+            ? {
+                title: nextQueueItem.title,
+                artist: nextQueueItem.artist,
+                analysis: nextQueueItem.asset.analysis,
+              }
+            : undefined
+        }
+        transition={engineState.transition}
+        selectedBars={selectedBars}
+        selectedStyle={selectedStyle}
+        onChangeBars={onChangeBars}
+      />
 
       <canvas ref={canvasRef} className="spectrum-canvas" aria-hidden="true" />
 
@@ -241,7 +197,7 @@ export function DeckPlayer({
             <div
               className="timeline-mixzone"
               style={{ left: `${mixOutPct}%`, width: `${mixZoneWidthPct}%` }}
-              title="Zone de transition Club DJ"
+              title="Zone de transition 16-Bar DJ"
             />
           )}
           <div className="timeline-progress" style={{ width: `${progressPct}%` }} />
@@ -250,8 +206,8 @@ export function DeckPlayer({
           <span>{formatTime(activeDeck.currentTimeSec)}</span>
           <span>
             {engineState.transition
-              ? `Cut DJ à ${formatTime(engineState.transition.triggerAtSec)}`
-              : 'Cut DJ —'}
+              ? `Mix Out à ${formatTime(engineState.transition.triggerAtSec)} (${engineState.transition.transitionBars} bars)`
+              : 'Mix Out —'}
           </span>
           <span>{formatTime(activeDeck.durationSec)}</span>
         </div>

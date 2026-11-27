@@ -3,6 +3,7 @@ import type {
   BotTransitionPlan,
   DeckId,
   TrackAnalysis,
+  TransitionBars,
   TransitionStyle,
 } from '../types/music';
 
@@ -11,6 +12,10 @@ export interface TransitionCurvePoint {
   readonly inGain: number;
   readonly outLowDb: number;
   readonly inLowDb: number;
+  readonly outMidDb: number;
+  readonly inMidDb: number;
+  readonly outHighDb: number;
+  readonly inHighDb: number;
   readonly outFilterHz: number;
   readonly inFilterHz: number;
   readonly outEchoSend: number;
@@ -44,6 +49,92 @@ function smoothStep(x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+export function parseCamelotKey(
+  key: string | undefined
+): { readonly num: number; readonly mode: 'A' | 'B' } | null {
+  if (!key) return null;
+  const match = /^(\d{1,2})([AB])$/i.exec(key.trim());
+  if (!match) return null;
+  const num = Number.parseInt(match[1] ?? '', 10);
+  const modeRaw = (match[2] ?? '').toUpperCase();
+  if (!Number.isFinite(num) || num < 1 || num > 12) return null;
+  if (modeRaw !== 'A' && modeRaw !== 'B') return null;
+  return { num, mode: modeRaw };
+}
+
+export function computeHarmonicCompatibility(
+  keyA: string | undefined,
+  keyB: string | undefined
+): number {
+  const a = parseCamelotKey(keyA);
+  const b = parseCamelotKey(keyB);
+  if (!a || !b) return 0.5;
+
+  const rawDiff = Math.abs(a.num - b.num);
+  const circularDist = Math.min(rawDiff, 12 - rawDiff);
+
+  if (a.mode === b.mode) {
+    if (circularDist === 0) return 1;
+    if (circularDist === 1) return 0.9;
+    if (circularDist === 2) return 0.65;
+    return 0.25;
+  }
+
+  // Relatif majeur/mineur (ex. 4B <-> 4A)
+  if (circularDist === 0) return 0.9;
+  if (circularDist === 1) return 0.55;
+  return 0.2;
+}
+
+export function sortTracksHarmonically<T>(
+  items: readonly T[],
+  getInfo: (item: T) => { readonly bpm?: number; readonly camelotKey?: string }
+): readonly T[] {
+  if (items.length <= 2) return [...items];
+
+  const remaining = items.map((item, idx) => ({
+    item,
+    idx,
+    info: getInfo(item),
+  }));
+
+  // Démarrer par la piste avec le BPM médian/plus bas pour une montée progressive
+  remaining.sort((a, b) => (a.info.bpm ?? 120) - (b.info.bpm ?? 120));
+  const first = remaining.shift();
+  if (!first) return [];
+
+  const ordered = [first];
+  while (remaining.length > 0) {
+    const current = ordered[ordered.length - 1];
+    if (!current) break;
+
+    let bestIdx = 0;
+    let bestCost = Infinity;
+    const curBpm = current.info.bpm ?? 120;
+
+    for (let i = 0; i < remaining.length; i++) {
+      const candidate = remaining[i];
+      if (!candidate) continue;
+      const candBpm = candidate.info.bpm ?? 120;
+      const bpmDiffRatio = Math.abs(curBpm - candBpm) / Math.max(60, curBpm);
+      const harmonicCompat = computeHarmonicCompatibility(
+        current.info.camelotKey,
+        candidate.info.camelotKey
+      );
+      const cost = bpmDiffRatio * 4 + (1 - harmonicCompat) * 1.6;
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestIdx = i;
+      }
+    }
+
+    const picked = remaining.splice(bestIdx, 1)[0];
+    if (picked) ordered.push(picked);
+  }
+
+  return ordered.map((entry) => entry.item);
+}
+
 export function computeTargetPlaybackRate(
   fromBpm: number | undefined,
   toBpm: number | undefined,
@@ -74,6 +165,39 @@ export function computeEchoDelaySec(
   return Number(clamp(rawDelay, 0.15, 0.75).toFixed(4));
 }
 
+export function computeTransitionDurationFromBars(
+  requestedBars: TransitionBars,
+  fromDurationSec: number,
+  fromAnalysis?: TrackAnalysis
+): { readonly effectiveBars: TransitionBars; readonly durationSec: number } {
+  const safeDuration = Math.max(4, fromDurationSec);
+  const barSec =
+    fromAnalysis?.barSec ?? (60 / clamp(fromAnalysis?.bpm ?? 120, 78, 162)) * 4;
+  const maxAllowedSec = safeDuration * 0.45;
+
+  const candidates: readonly TransitionBars[] =
+    requestedBars === 16
+      ? [16, 8, 4]
+      : requestedBars === 8
+        ? [8, 4]
+        : [4];
+
+  for (const bars of candidates) {
+    const raw = bars * barSec;
+    if (raw <= maxAllowedSec) {
+      return {
+        effectiveBars: bars,
+        durationSec: Number(clamp(raw, 2, maxAllowedSec).toFixed(2)),
+      };
+    }
+  }
+
+  return {
+    effectiveBars: 4,
+    durationSec: Number(clamp(4 * barSec, 2, maxAllowedSec).toFixed(2)),
+  };
+}
+
 export function computeBeatAlignedEntrySec(params: BeatAlignedEntryParams): number {
   const {
     deckACurrentTime,
@@ -96,11 +220,9 @@ export function computeBeatAlignedEntrySec(params: BeatAlignedEntryParams): numb
   const beatSecA = 60 / clamp(fromAnalysis.bpm, 78, 162);
   const beatSecB = 60 / clamp(toAnalysis.bpm, 78, 162);
 
-  // Position normalisée [0, 1) de Deck A à l'intérieur de son temps actuel
   const relA = Math.max(0, deckACurrentTime - fromAnalysis.firstBeatSec);
   const phaseA = (relA % beatSecA) / beatSecA;
 
-  // Aligner baseEntry sur le temps fort de Deck B le plus proche + phaseA
   const k = Math.round((baseEntry - toAnalysis.firstBeatSec) / beatSecB);
   const aligned = toAnalysis.firstBeatSec + (k + phaseA) * beatSecB;
   const safeAligned = aligned < 0 ? aligned + beatSecB : aligned;
@@ -120,22 +242,23 @@ export function buildTransitionPlan(
     toAnalysis,
   } = params;
 
-  const safeDuration = Math.max(2, fromDurationSec);
-  const maxTransition = safeDuration * 0.42;
-  const effectiveDuration = Number(
-    clamp(config.transitionDurationSec, 2, Math.max(2, maxTransition)).toFixed(2)
+  const safeDuration = Math.max(4, fromDurationSec);
+  const { effectiveBars, durationSec } = computeTransitionDurationFromBars(
+    config.transitionBars,
+    safeDuration,
+    fromAnalysis
   );
 
   const outroEnd = fromAnalysis?.cues.outroEndSec ?? safeDuration;
   const suggestedMixOut = config.cutBeforeOutro
-    ? (fromAnalysis?.cues.mixOutSec ?? Math.max(0, safeDuration - effectiveDuration))
-    : Math.max(1, outroEnd - effectiveDuration * 0.85);
+    ? (fromAnalysis?.cues.mixOutSec ?? Math.max(1, safeDuration - durationSec))
+    : Math.max(1, outroEnd - durationSec * 0.9);
 
   const triggerAtSec = Number(
     clamp(
-      Math.min(suggestedMixOut, outroEnd - effectiveDuration * 0.65),
-      Math.max(1, safeDuration * 0.25),
-      Math.max(1, safeDuration - effectiveDuration * 0.4)
+      Math.min(suggestedMixOut, outroEnd - durationSec * 0.72),
+      Math.max(1, safeDuration * 0.18),
+      Math.max(1, safeDuration - durationSec * 0.45)
     ).toFixed(2)
   );
 
@@ -152,7 +275,8 @@ export function buildTransitionPlan(
     fromDeck,
     toDeck,
     style: config.style,
-    durationSec: effectiveDuration,
+    transitionBars: effectiveBars,
+    durationSec,
     triggerAtSec,
     targetPlaybackRate,
     echoDelaySec,
@@ -167,46 +291,51 @@ export function computeTransitionCurves(
 ): TransitionCurvePoint {
   const p = clamp(rawProgress, 0, 1);
 
-  if (style === 'cultur_loop') {
-    if (p < 0.65) {
-      const r = smoothStep(p / 0.65);
-      return {
-        outGain: Number((1 - r * 0.15).toFixed(4)),
-        inGain: Number((r * 0.82).toFixed(4)),
-        outLowDb: Number((-8 * r).toFixed(2)),
-        inLowDb: -24,
-        outFilterHz: Number((30 + r * 750).toFixed(1)),
-        inFilterHz: 25,
-        outEchoSend: Number((r * 0.55).toFixed(3)),
-        inEchoSend: 0,
-      };
+  if (style === 'phrase_16') {
+    // Courbes 16-Bar Blend fidèles aux automations Jaune / Cyan / Rose :
+    // - Volume B (Jaune) : 0 -> 100% sur 0..48%
+    // - Volume A (Jaune) : reste à 100% jusqu'à 75%, puis sort 75%..100%
+    // - Bass Swap (Cyan) : bascule verticale à 48%..52% (-26 dB <-> 0 dB)
+    // - Mid/High (Rose) : clarté B progressive + effacement doux de A sur la fin
+    const inGain = p < 0.48 ? Number((p / 0.48).toFixed(4)) : 1;
+    const outGain = p <= 0.75 ? 1 : Number((1 - smoothStep((p - 0.75) / 0.25)).toFixed(4));
+
+    let outLowDb = 0;
+    let inLowDb = -26;
+    if (p < 0.48) {
+      outLowDb = 0;
+      inLowDb = -26;
+    } else if (p <= 0.52) {
+      const swap = (p - 0.48) / 0.04;
+      outLowDb = Number((-26 * swap).toFixed(2));
+      inLowDb = Number((-26 * (1 - swap)).toFixed(2));
+    } else {
+      outLowDb = -26;
+      inLowDb = 0;
     }
 
-    if (p < 0.74) {
-      // Echo-Out Wash : Deck A coupe sec pendant que son écho 1/2 temps résonne
-      const w = (p - 0.65) / 0.09;
-      return {
-        outGain: Number((0.85 * (1 - w) + 0.04 * w).toFixed(4)),
-        inGain: Number((0.82 + w * 0.08).toFixed(4)),
-        outLowDb: -18,
-        inLowDb: -24,
-        outFilterHz: Number((780 + w * 620).toFixed(1)),
-        inFilterHz: 25,
-        outEchoSend: Number((0.55 + w * 0.23).toFixed(3)),
-        inEchoSend: 0,
-      };
-    }
+    const inHighDb = p < 0.35 ? Number((-6 * (1 - p / 0.35)).toFixed(2)) : 0;
+    const outMidDb =
+      p > 0.6 ? Number((-10 * ((p - 0.6) / 0.4)).toFixed(2)) : 0;
+    const outHighDb =
+      p > 0.75 ? Number((-8 * ((p - 0.75) / 0.25)).toFixed(2)) : 0;
 
-    // DROP BASSES DE B À 100% + extinction progressive du send écho
-    const tail = (p - 0.74) / 0.26;
+    const outFilterHz =
+      p > 0.52 ? Number((180 + ((p - 0.52) / 0.48) * 400).toFixed(1)) : 25;
+    const outEchoSend = p >= 0.84 && p <= 0.97 ? 0.24 : 0;
+
     return {
-      outGain: 0,
-      inGain: 1,
-      outLowDb: -24,
-      inLowDb: 0,
-      outFilterHz: 1800,
+      outGain,
+      inGain,
+      outLowDb,
+      inLowDb,
+      outMidDb,
+      inMidDb: 0,
+      outHighDb,
+      inHighDb,
+      outFilterHz,
       inFilterHz: 25,
-      outEchoSend: Number((0.78 * (1 - tail)).toFixed(3)),
+      outEchoSend,
       inEchoSend: 0,
     };
   }
@@ -218,8 +347,12 @@ export function computeTransitionCurves(
         outGain: Number((1 - r * 0.1).toFixed(4)),
         inGain: Number((r * 0.25).toFixed(4)),
         outLowDb: Number((-12 * r).toFixed(2)),
-        inLowDb: -24,
-        outFilterHz: Number((30 + r * 1420).toFixed(1)),
+        inLowDb: -26,
+        outMidDb: 0,
+        inMidDb: 0,
+        outHighDb: 0,
+        inHighDb: -4,
+        outFilterHz: Number((30 + r * 1400).toFixed(1)),
         inFilterHz: 180,
         outEchoSend: Number((r * 0.8).toFixed(3)),
         inEchoSend: 0,
@@ -227,12 +360,15 @@ export function computeTransitionCurves(
     }
 
     if (p < 0.66) {
-      // Coupe sèche de Deck A : l'écho 1/2 temps seul porte la transition
       return {
         outGain: 0,
         inGain: 0.25,
-        outLowDb: -24,
-        inLowDb: -24,
+        outLowDb: -26,
+        inLowDb: -26,
+        outMidDb: -8,
+        inMidDb: 0,
+        outHighDb: -6,
+        inHighDb: 0,
         outFilterHz: 1800,
         inFilterHz: 140,
         outEchoSend: 0.8,
@@ -243,8 +379,12 @@ export function computeTransitionCurves(
     return {
       outGain: 0,
       inGain: 1,
-      outLowDb: -24,
+      outLowDb: -26,
       inLowDb: 0,
+      outMidDb: -12,
+      inMidDb: 0,
+      outHighDb: -12,
+      inHighDb: 0,
       outFilterHz: 2200,
       inFilterHz: 25,
       outEchoSend: 0,
@@ -256,32 +396,34 @@ export function computeTransitionCurves(
   const outGain = Number(Math.cos(s * Math.PI * 0.5).toFixed(4));
   const inGain = Number(Math.sin(s * Math.PI * 0.5).toFixed(4));
 
-  if (style === 'club_eq') {
+  if (style === 'bass_swap') {
     let outLowDb = 0;
-    let inLowDb = -22;
+    let inLowDb = -24;
 
     if (p < 0.45) {
       outLowDb = 0;
-      inLowDb = -22;
+      inLowDb = -24;
     } else if (p <= 0.55) {
       const swapRatio = (p - 0.45) / 0.1;
-      outLowDb = -22 * swapRatio;
-      inLowDb = -22 * (1 - swapRatio);
+      outLowDb = Number((-24 * swapRatio).toFixed(2));
+      inLowDb = Number((-24 * (1 - swapRatio)).toFixed(2));
     } else {
-      outLowDb = -22;
+      outLowDb = -24;
       inLowDb = 0;
     }
 
-    const outFilterHz =
-      p > 0.55 ? 30 + ((p - 0.55) / 0.45) * 420 : 30;
-    const outEchoSend =
-      p >= 0.7 && p <= 0.9 ? 0.25 : 0;
+    const outFilterHz = p > 0.55 ? 30 + ((p - 0.55) / 0.45) * 420 : 30;
+    const outEchoSend = p >= 0.72 && p <= 0.92 ? 0.25 : 0;
 
     return {
       outGain,
       inGain,
-      outLowDb: Number(outLowDb.toFixed(2)),
-      inLowDb: Number(inLowDb.toFixed(2)),
+      outLowDb,
+      inLowDb,
+      outMidDb: 0,
+      inMidDb: 0,
+      outHighDb: 0,
+      inHighDb: 0,
       outFilterHz: Number(outFilterHz.toFixed(1)),
       inFilterHz: 25,
       outEchoSend,
@@ -295,6 +437,10 @@ export function computeTransitionCurves(
     inGain,
     outLowDb: 0,
     inLowDb: 0,
+    outMidDb: 0,
+    inMidDb: 0,
+    outHighDb: 0,
+    inHighDb: 0,
     outFilterHz: 25,
     inFilterHz: 25,
     outEchoSend: 0,
