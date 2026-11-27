@@ -1,12 +1,12 @@
 import type { TrackAnalysis } from '../types/music';
-import type {
-  AnalyzerWorkerRequest,
-  AnalyzerWorkerResponse,
-} from './analyzer.worker';
 import {
   AnalysisMemoryCache,
   sharedAnalysisCache,
 } from './engine/cache/analysisCache';
+import type {
+  AnalyzerWorkerRequest,
+  AnalyzerWorkerResponse,
+} from './mirAnalyzer.worker';
 
 const TARGET_ANALYSIS_SAMPLE_RATE = 11025;
 
@@ -15,9 +15,10 @@ let jobSeq = 0;
 
 function getAnalyzerWorker(): Worker {
   if (!sharedWorker) {
-    sharedWorker = new Worker(new URL('./analyzer.worker.ts', import.meta.url), {
-      type: 'module',
-    });
+    sharedWorker = new Worker(
+      new URL('./mirAnalyzer.worker.ts', import.meta.url),
+      { type: 'module' }
+    );
   }
   return sharedWorker;
 }
@@ -26,7 +27,7 @@ function buildFallbackAnalysis(durationSec: number): TrackAnalysis {
   const safeDuration = Math.max(1, durationSec);
   const leadOut = Math.min(12, Math.max(6, safeDuration * 0.3));
   return {
-    analysisVersion: 4,
+    analysisVersion: 5,
     bpm: 120,
     confidence: 0.25,
     firstBeatSec: 0,
@@ -164,7 +165,8 @@ export async function analyzeAudioBlob(blob: Blob): Promise<{
     const result = { durationSec, analysis };
     sharedAnalysisCache.set(cacheSig, result);
     return result;
-  } catch {
+  } catch (err) {
+    console.warn('[MixFlow] Fallback analyse audio:', err);
     const durationSec = await extractDurationFromElement(blob);
     return {
       durationSec: Number(durationSec.toFixed(2)),

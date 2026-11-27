@@ -111,6 +111,15 @@ describe('Engine DSP & MIR Units', () => {
     expect(rhythm.danceability).toBeGreaterThan(0.5);
   });
 
+  it('détecte 113.0 BPM à 11025 Hz avec interpolation parabolique (tolérance ±0.5 BPM)', () => {
+    const sr = 11025;
+    const pulse113 = synthesizePulseBeat(113, sr, 28);
+    const rhythm = extractRhythmFeatures(pulse113, sr, 28);
+
+    expect(Math.abs(rhythm.bpm - 113)).toBeLessThanOrEqual(0.5);
+    expect(rhythm.bpmConfidence).toBeGreaterThan(0.55);
+  });
+
   it('identifie la tonalité harmonique et calcule le décalage minimal en demi-tons', () => {
     // Accord majeur de Do (C=0, E=4, G=7)
     const cMajorChroma = [

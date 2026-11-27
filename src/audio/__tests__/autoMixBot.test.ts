@@ -149,15 +149,20 @@ describe('autoMixBot Facade & ±6% Beatmatch Engine', () => {
     expect(lockedHalf).toBeGreaterThan(0.975);
   });
 
-  it('génère les courbes DSP beatmatch_blend, reverb_tail et echo_out', () => {
+  it('génère les courbes DSP anti-superposition beatmatch_blend, reverb_tail et echo_out', () => {
     const buildUp = computeTransitionCurves(0.25, 'beatmatch_blend');
-    expect(buildUp.inHpfHz).toBe(260);
+    expect(buildUp.inHpfHz).toBe(320);
+    expect(buildUp.inGain).toBeLessThanOrEqual(0.72);
+    expect(buildUp.inMidDb).toBe(-8);
     expect(buildUp.outHpfHz).toBe(20);
 
-    const mashupRide = computeTransitionCurves(0.65, 'beatmatch_blend');
-    expect(mashupRide.outGain).toBeGreaterThan(0.85);
-    expect(mashupRide.outHpfHz).toBe(280);
-    expect(mashupRide.inGain).toBe(1);
+    const postSwap = computeTransitionCurves(0.75, 'beatmatch_blend');
+    expect(postSwap.outGain).toBeLessThanOrEqual(0.62);
+    expect(postSwap.outHpfHz).toBeGreaterThanOrEqual(340);
+    expect(postSwap.outMidDb).toBeLessThanOrEqual(-9);
+    expect(postSwap.inGain).toBe(1);
+    expect(postSwap.inHpfHz).toBe(20);
+    expect(postSwap.outEchoSend).toBe(0.25);
 
     const rev = computeTransitionCurves(0.5, 'reverb_tail');
     expect(rev.outReverbSend).toBeGreaterThan(0.5);

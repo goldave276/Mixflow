@@ -407,6 +407,13 @@ describe('AutoMix AI Decision & DSP Integration across 11 Genres/Scenarios', () 
         expect(pt.inGain).toBeLessThanOrEqual(1);
         expect(pt.outHpfHz).toBeGreaterThanOrEqual(20);
         expect(pt.outLpfHz).toBeLessThanOrEqual(20000);
+        // Jamais deux pistes simultanément plein volume sans creux/filtrage
+        const muddyOverlap =
+          pt.outGain > 0.8 &&
+          pt.inGain > 0.8 &&
+          pt.outMidDb > -4 &&
+          pt.inMidDb > -4;
+        expect(muddyOverlap).toBe(false);
       }
     }
   });

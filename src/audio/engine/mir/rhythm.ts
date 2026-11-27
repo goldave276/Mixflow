@@ -41,9 +41,9 @@ export function extractRhythmFeatures(
       : 0;
   const sliceLen = Math.min(samples.length - startOffset, maxSectionSamples);
 
-  const hop = Math.max(64, Math.floor(sampleRate * 0.02));
+  const hop = Math.max(32, Math.floor(sampleRate * 0.008));
   const numFrames = Math.floor(sliceLen / hop);
-  if (numFrames < 60) {
+  if (numFrames < 120) {
     return {
       bpm: 120,
       bpmConfidence: 0.25,
@@ -120,39 +120,65 @@ export function extractRhythmFeatures(
 
   const minLag = Math.max(4, Math.floor((60 / 172) * frameRate));
   const maxLag = Math.min(Math.floor(numFrames / 2), Math.ceil((60 / 64) * frameRate));
+  const maxCorrLag = Math.min(Math.floor(numFrames * 0.7), maxLag * 3);
+  const rawCorr = new Float64Array(maxCorrLag + 1);
 
-  let bestLag = Math.round((60 / 112) * frameRate);
-  let bestWeightedScore = -1;
-  let bestRawScore = 0;
   let totalScore = 0;
   let lagCount = 0;
 
-  for (let lag = minLag; lag <= maxLag; lag++) {
+  for (let lag = minLag; lag <= maxCorrLag; lag++) {
     let corr = 0;
     const limit = numFrames - lag;
     for (let i = 0; i < limit; i++) {
       corr += (bassOnset[i] ?? 0) * (bassOnset[i + lag] ?? 0);
     }
     corr /= Math.max(1, limit);
-    totalScore += corr;
-    lagCount++;
+    rawCorr[lag] = corr;
+    if (lag <= maxLag) {
+      totalScore += corr;
+      lagCount++;
+    }
+  }
+
+  let bestLag = Math.round((60 / 112) * frameRate);
+  let bestWeightedScore = -1;
+  let bestRawScore = 0;
+
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    const c1 = rawCorr[lag] ?? 0;
+    const c2 = lag * 2 <= maxCorrLag ? (rawCorr[lag * 2] ?? 0) : 0;
+    const c3 = lag * 3 <= maxCorrLag ? (rawCorr[lag * 3] ?? 0) : 0;
+    const combScore = c1 + 0.45 * c2 + 0.25 * c3;
 
     const candidateBpm = (60 * frameRate) / lag;
-    const tempoPrior = 1 + 0.22 * Math.exp(-Math.pow((candidateBpm - 112) / 30, 2));
-    const weighted = corr * tempoPrior;
+    const tempoPrior = 1 + 0.18 * Math.exp(-Math.pow((candidateBpm - 112) / 34, 2));
+    const weighted = combScore * tempoPrior;
 
     if (weighted > bestWeightedScore) {
       bestWeightedScore = weighted;
-      bestRawScore = corr;
+      bestRawScore = c1;
       bestLag = lag;
     }
   }
 
-  let rawBpm = (60 * frameRate) / Math.max(1, bestLag);
+  // Interpolation parabolique 3 points pour éliminer la quantification entière de lag
+  let fractionalLag = bestLag;
+  if (bestLag > minLag && bestLag < maxLag) {
+    const yPrev = rawCorr[bestLag - 1] ?? 0;
+    const yCurr = rawCorr[bestLag] ?? 0;
+    const yNext = rawCorr[bestLag + 1] ?? 0;
+    const denom = 2 * (yPrev - 2 * yCurr + yNext);
+    if (Math.abs(denom) > 1e-12) {
+      const delta = Math.max(-0.5, Math.min(0.5, (yPrev - yNext) / denom));
+      fractionalLag = bestLag + delta;
+    }
+  }
+
+  let rawBpm = (60 * frameRate) / Math.max(1, fractionalLag);
   while (rawBpm < 64) rawBpm *= 2;
   while (rawBpm > 172) rawBpm /= 2;
 
-  const bpm = Math.round(rawBpm);
+  const bpm = Number(rawBpm.toFixed(1));
   const beatSec = 60 / bpm;
   const barSec = Number((beatSec * 4).toFixed(3));
   const avgScore = lagCount > 0 ? totalScore / lagCount : 0;
@@ -161,10 +187,10 @@ export function extractRhythmFeatures(
     Math.max(0.18, Math.min(0.98, (ratio - 1) / 2.2)).toFixed(2)
   );
 
-  // Détection de phase (24 candidats dans [0, beatSec))
+  // Détection de phase haute précision (48 candidats dans [0, beatSec))
   let bestPhaseInSection = 0;
   let bestPhaseEnergy = -1;
-  const phaseSteps = 24;
+  const phaseSteps = 48;
 
   for (let p = 0; p < phaseSteps; p++) {
     const candidateSec = (p / phaseSteps) * beatSec;

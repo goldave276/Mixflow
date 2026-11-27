@@ -52,7 +52,7 @@ export function detectTrackVocals(
     const vocalBandEnergy =
       (bar.formantLowRms * 0.85 + bar.vocalPresenceRms * 1.15) / safeTotal;
     const harmonicClarity = 1 - clamp(bar.flatness * 1.3, 0, 1);
-    const rawProb = vocalBandEnergy * 0.78 + harmonicClarity * 0.25 - 0.14;
+    const rawProb = vocalBandEnergy * 1.05 + harmonicClarity * 0.22 - 0.15;
     const vocalProb = Number(clamp(rawProb, 0, 1).toFixed(3));
 
     let dominantClass: VocalClass = 'instrumental';
@@ -158,10 +158,13 @@ export function estimateVocalCollisionProbability(
     const outAct = getVocalActivityAtTime(fromMir.vocals, mixOutSec + offset);
     const inAct = getVocalActivityAtTime(toMir.vocals, entrySec + offset);
 
-    // Deux voix actives simultanément => pénalité renforcée si chant ou rap actif
-    const pairRisk = outAct.prob * inAct.prob;
+    // Deux voix actives simultanément => moyenne géométrique pénalisée (évite de sous-estimer les collisions réelles)
+    const pairRisk =
+      outAct.prob >= 0.38 && inAct.prob >= 0.38
+        ? Math.sqrt(outAct.prob * inAct.prob) * 1.1
+        : outAct.prob * inAct.prob;
     const classMultiplier =
-      outAct.cls !== 'instrumental' && inAct.cls !== 'instrumental' ? 1.25 : 0.75;
+      outAct.cls !== 'instrumental' && inAct.cls !== 'instrumental' ? 1.15 : 0.75;
     riskSum += Math.min(1, pairRisk * classMultiplier);
   }
 

@@ -61,8 +61,8 @@ export function decideAutoMixTransition(
   );
   const bpmBeatmatchCompatible =
     diffRatio <= MAX_BEATMATCH_RATIO &&
-    fromMir.bpmConfidence >= 0.3 &&
-    toMir.bpmConfidence >= 0.3;
+    fromMir.bpmConfidence >= 0.62 &&
+    toMir.bpmConfidence >= 0.62;
 
   const camelotCompat = computeCamelotCompatibility(
     fromMir.camelotKey,
@@ -149,7 +149,7 @@ export function decideAutoMixTransition(
       bars * fromBarSec
     );
 
-    if (vocalCollisionProb > 0.62) {
+    if (vocalCollisionProb > 0.45) {
       // Éviter deux chanteurs/rappeurs simultanés : chercher une fenêtre instrumentale sur B
       const instEntry = findBestInstrumentalEntryWindow(toMir, safeToDuration);
       if (instEntry !== null) {
@@ -160,13 +160,13 @@ export function decideAutoMixTransition(
           instEntry,
           Math.min(8, 4 * fromBarSec)
         );
-        if (instRisk <= 0.58) {
+        if (instRisk <= 0.42) {
           entrySec = instEntry;
           vocalCollisionProb = instRisk;
         }
       }
 
-      if (vocalCollisionProb > 0.62) {
+      if (vocalCollisionProb > 0.45) {
         if (
           fromMir.vocals.dominantVocalClass === 'rap' ||
           toMir.vocals.dominantVocalClass === 'rap'
@@ -181,9 +181,9 @@ export function decideAutoMixTransition(
           reason = 'Boucle rythmique anti-collision vocale';
         } else {
           transitionType = 'echo_out';
-          bars = 4;
+          bars = 2;
           entrySec = toIntro;
-          reason = 'Écho-Out pour éviter la superposition de voix';
+          reason = 'Écho-Out sans superposition de voix';
         }
       } else if (toMir.cues.mixInSec > toIntro + 3) {
         transitionType = 'intro_skip';
@@ -191,6 +191,7 @@ export function decideAutoMixTransition(
         reason = 'Saut d’intro + entrée instrumentale calée au tempo';
       } else {
         transitionType = 'eq_transition';
+        bars = Math.min(bars, 8);
         reason = 'Bascule EQ 3 bandes sans collision vocale';
       }
     } else if (rawEnergyDelta >= 0.25) {
@@ -201,25 +202,30 @@ export function decideAutoMixTransition(
       transitionType = 'energy_drop';
       bars = Math.min(bars, 8);
       reason = 'Transition filtrée vers ambiance plus calme';
-    } else if (camelotCompat >= 0.7 || can16Bars) {
+    } else if (
+      diffRatio <= 0.05 &&
+      camelotCompat >= 0.65 &&
+      vocalCollisionProb <= 0.42
+    ) {
       transitionType = 'beatmatch_blend';
       reason = can16Bars
         ? 'Mix 16 mesures calé sur le Drop'
-        : 'Mix harmonique calé au tempo (±6 %)';
+        : 'Mix harmonique calé au tempo (±5 %)';
     } else if (fromMir.endingQuality < 0.45) {
       transitionType = 'outro_shorten';
       bars = 4;
       reason = 'Raccourcissement d’outro mou + bascule rythmique';
     } else {
+      bars = Math.min(bars, 8);
       transitionType =
         ml.preferredType === 'filter_sweep' ? 'filter_sweep' : 'eq_transition';
       reason =
         transitionType === 'filter_sweep'
           ? 'Balayage filtre passe-haut en phase'
-          : 'Échange basses & médiums sur grille rythmique';
+          : 'Échange basses & médiums sans collision';
     }
   } else {
-    // 3. Tempos éloignés (> ±6 %) ou rythme libre : jamais de beatmatch artificiel
+    // 3. Tempos éloignés (> ±6 %) ou confiance rythmique insuffisante : zéro superposition boueuse
     bars = 2;
     entrySec = toIntro;
     if (acousticAvg >= 0.55 || dynamicAvg >= 10) {
@@ -234,14 +240,10 @@ export function decideAutoMixTransition(
       transitionType = 'energy_drop';
       bars = 4;
       reason = 'Descente filtrée vers tempo plus lent';
-    } else if (vocalCollisionProb > 0.58 || fromMir.danceability >= 0.55) {
+    } else {
       transitionType = 'echo_out';
       bars = 2;
-      reason = 'Écho-Out synchronisé sans chevauchement de tempos';
-    } else {
-      transitionType = 'crossfade';
-      bars = 4;
-      reason = 'Fondu égalisé en douceur';
+      reason = 'Écho-Out net (zéro superposition)';
     }
   }
 

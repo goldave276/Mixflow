@@ -42,83 +42,79 @@ export function computeDspAutomation(
   switch (transitionType) {
     case 'beatmatch_blend':
     case 'intro_skip': {
-      // Modèle Club 16/8 mesures : Bass-Kill 260 Hz -> Swap vertical à 50% -> Mashup Ride -> Sortie douce
-      if (p < 0.485) {
+      // Anti-superposition strict : un seul morceau au premier plan à la fois
+      // 0..48% : A devant (1.0), B filtré (HPF 320 Hz, Mid -8 dB, gain <= 0.72)
+      // 48..52% : bascule nette basses + médiums + niveau
+      // 52..100% : B devant (1.0), A recule vite (0.62 -> 0, HPF 340 -> 950 Hz, Mid -9 -> -14 dB)
+      if (p < 0.48) {
         return {
           ...flatBase,
           outGain: 1,
-          inGain: Number(smoothStep(p / 0.485).toFixed(4)),
-          inHpfHz: 260,
-          inMidDb: -4,
-          inHighDb: p < 0.35 ? Number((-3 * (1 - p / 0.35)).toFixed(2)) : 0,
+          inGain: Number((0.72 * smoothStep(p / 0.48)).toFixed(4)),
+          inHpfHz: 320,
+          inMidDb: -8,
+          inHighDb: p < 0.32 ? Number((-3 * (1 - p / 0.32)).toFixed(2)) : 0,
         };
       }
-      if (p <= 0.515) {
-        const swap = (p - 0.485) / 0.03;
+      if (p <= 0.52) {
+        const swap = (p - 0.48) / 0.04;
         return {
           ...flatBase,
-          outGain: 1,
-          inGain: 1,
-          outHpfHz: Number((20 + swap * 260).toFixed(1)),
-          inHpfHz: Number((260 - swap * 240).toFixed(1)),
-          outMidDb: Number((-2 * swap).toFixed(2)),
-          inMidDb: Number((-4 * (1 - swap)).toFixed(2)),
+          outGain: Number((1 - 0.38 * swap).toFixed(4)),
+          inGain: Number((0.72 + 0.28 * swap).toFixed(4)),
+          outHpfHz: Number((20 + swap * 320).toFixed(1)),
+          inHpfHz: Number((320 - swap * 300).toFixed(1)),
+          outMidDb: Number((-9 * swap).toFixed(2)),
+          inMidDb: Number((-8 * (1 - swap)).toFixed(2)),
         };
       }
-      if (p <= 0.78) {
-        const ride = (p - 0.515) / (0.78 - 0.515);
-        return {
-          ...flatBase,
-          outGain: Number((1 - ride * 0.12).toFixed(4)),
-          inGain: 1,
-          outHpfHz: 280,
-          outMidDb: -2,
-        };
-      }
-      const r = (p - 0.78) / 0.22;
+      const r = (p - 0.52) / 0.48;
       return {
         ...flatBase,
-        outGain: Number((0.88 * (1 - smoothStep(r))).toFixed(4)),
+        outGain: Number((0.62 * (1 - smoothStep(r))).toFixed(4)),
         inGain: 1,
-        outHpfHz: Number((280 + r * 440).toFixed(1)),
-        outMidDb: Number((-2 - r * 5).toFixed(2)),
-        outHighDb: Number((-6 * r).toFixed(2)),
-        outEchoSend: p >= 0.82 && p <= 0.96 ? 0.22 : 0,
+        outHpfHz: Number((340 + r * 610).toFixed(1)),
+        outMidDb: Number((-9 - r * 5).toFixed(2)),
+        outHighDb: Number((-7 * r).toFixed(2)),
+        outEchoSend: p >= 0.72 && p <= 0.94 ? 0.25 : 0,
       };
     }
 
     case 'eq_transition':
     case 'outro_shorten': {
-      // Échange rapide EQ 3 bandes (basses coupées sur B au départ, bascule à 45..55%)
-      const inGain = p < 0.4 ? Number(smoothStep(p / 0.4).toFixed(4)) : 1;
-      const outGain =
-        p <= 0.6 ? 1 : Number((1 - smoothStep((p - 0.6) / 0.4)).toFixed(4));
-      let outHpfHz = 20;
-      let inHpfHz = 260;
-      let outMidDb = 0;
-      let inMidDb = -6;
-      if (p >= 0.45 && p <= 0.55) {
-        const s = (p - 0.45) / 0.1;
-        outHpfHz = Number((20 + s * 250).toFixed(1));
-        inHpfHz = Number((260 - s * 240).toFixed(1));
-        outMidDb = Number((-6 * s).toFixed(2));
-        inMidDb = Number((-6 * (1 - s)).toFixed(2));
-      } else if (p > 0.55) {
-        outHpfHz = Number((270 + ((p - 0.55) / 0.45) * 350).toFixed(1));
-        inHpfHz = 20;
-        outMidDb = -6;
-        inMidDb = 0;
+      // Échange court sans bouillie : B plafonné à 0.70 / -9 dB avant 45%, A à 0.58 -> 0 après 55%
+      if (p < 0.45) {
+        return {
+          ...flatBase,
+          outGain: 1,
+          inGain: Number((0.7 * smoothStep(p / 0.45)).toFixed(4)),
+          inHpfHz: 320,
+          inMidDb: -9,
+          inLowDb: -10,
+        };
       }
+      if (p <= 0.55) {
+        const s = (p - 0.45) / 0.1;
+        return {
+          ...flatBase,
+          outGain: Number((1 - 0.42 * s).toFixed(4)),
+          inGain: Number((0.7 + 0.3 * s).toFixed(4)),
+          outHpfHz: Number((20 + s * 320).toFixed(1)),
+          inHpfHz: Number((320 - s * 300).toFixed(1)),
+          outMidDb: Number((-10 * s).toFixed(2)),
+          inMidDb: Number((-9 * (1 - s)).toFixed(2)),
+          outLowDb: Number((-10 * s).toFixed(2)),
+          inLowDb: Number((-10 * (1 - s)).toFixed(2)),
+        };
+      }
+      const r = (p - 0.55) / 0.45;
       return {
         ...flatBase,
-        outGain,
-        inGain,
-        outHpfHz,
-        inHpfHz,
-        outMidDb,
-        inMidDb,
-        outLowDb: p > 0.5 ? -8 : 0,
-        inLowDb: p < 0.45 ? -8 : 0,
+        outGain: Number((0.58 * (1 - smoothStep(r))).toFixed(4)),
+        inGain: 1,
+        outHpfHz: Number((340 + r * 560).toFixed(1)),
+        outMidDb: -10,
+        outLowDb: -10,
       };
     }
 
