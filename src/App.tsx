@@ -29,6 +29,16 @@ import type {
   PlaylistTrackItem,
 } from './types/music';
 import { parseFileDisplayMeta } from './utils/fileMeta';
+import {
+  computeMuteToggle,
+  resolveKeyboardShortcut,
+} from './utils/keyboardShortcuts';
+import {
+  buildExportFilename,
+  parseImportedPlaylist,
+  resolveImportedTracks,
+  serializePlaylistToJson,
+} from './utils/playlistPortability';
 import { mergeOrderedByKey, moveItem, nextRepeatMode } from './audio/queueOrder';
 import { needsReanalysis } from './audio/analysisVersion';
 import { browserCanPlayType, fileSupport } from './audio/formatSupport';
@@ -94,6 +104,9 @@ export function App() {
   if (!playbackPrefsRef.current) {
     playbackPrefsRef.current = loadPlaybackPrefs();
   }
+  const lastNonZeroVolumeRef = useRef<number>(
+    playbackPrefsRef.current.volume > 0.01 ? playbackPrefsRef.current.volume : 0.85
+  );
   const engineRef = useRef<DualDeckEngine | null>(null);
   if (!engineRef.current) {
     engineRef.current = new DualDeckEngine(
@@ -491,18 +504,81 @@ export function App() {
     }
   };
 
-  const updatePlaybackPrefs = (patch: Partial<PlaybackPrefs>) => {
+  const updatePlaybackPrefs = useCallback((patch: Partial<PlaybackPrefs>) => {
     const current = playbackPrefsRef.current ?? loadPlaybackPrefs();
     const next: PlaybackPrefs = { ...current, ...patch };
     playbackPrefsRef.current = next;
     savePlaybackPrefs(next);
     return next;
-  };
+  }, []);
 
-  const handleVolumeChange = (volume: number) => {
-    const next = updatePlaybackPrefs({ volume: clampVolume(volume) });
-    engine.setMasterVolume(next.volume);
-  };
+  const handleVolumeChange = useCallback(
+    (volume: number) => {
+      const next = updatePlaybackPrefs({ volume: clampVolume(volume) });
+      if (next.volume > 0.01) {
+        lastNonZeroVolumeRef.current = next.volume;
+      }
+      engine.setMasterVolume(next.volume);
+    },
+    [engine, updatePlaybackPrefs]
+  );
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const action = resolveKeyboardShortcut({
+        key: event.key,
+        code: event.code,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        repeat: event.repeat,
+        targetTagName: target?.tagName ?? null,
+        targetIsEditable: Boolean(target?.isContentEditable),
+      });
+      if (!action) return;
+
+      event.preventDefault();
+      const snapshot = engine.getState();
+      const activeDeck = snapshot.decks[snapshot.activeDeck];
+
+      switch (action.type) {
+        case 'togglePlay':
+          void engine.togglePlayPause();
+          break;
+        case 'stop':
+          engine.stop();
+          break;
+        case 'prev':
+          void engine.skipPrevious();
+          break;
+        case 'next':
+          void engine.skipNext();
+          break;
+        case 'seekDelta':
+          engine.seekActive(activeDeck.currentTimeSec + action.deltaSec);
+          break;
+        case 'volumeDelta':
+          handleVolumeChange(snapshot.masterVolume + action.delta);
+          break;
+        case 'toggleMute': {
+          const { nextVolume, nextLastNonZero } = computeMuteToggle(
+            snapshot.masterVolume,
+            lastNonZeroVolumeRef.current
+          );
+          lastNonZeroVolumeRef.current = nextLastNonZero;
+          handleVolumeChange(nextVolume);
+          break;
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [engine, handleVolumeChange]);
 
   const handleToggleShuffle = () => {
     const enabling = !engineState.shuffle;
@@ -536,6 +612,71 @@ export function App() {
     await savePlaylist({ ...target, tracks: sortedTracks });
     const all = await getAllPlaylists();
     setPlaylistsState({ status: 'success', data: all });
+  };
+
+  const handleExportPlaylist = (playlistId: string) => {
+    if (playlistsState.status !== 'success') return;
+    const target = playlistsState.data.find((p) => p.id === playlistId);
+    if (!target) return;
+
+    const assetsById = new Map(assets.map((a) => [a.assetId, a]));
+    const json = serializePlaylistToJson(target, assetsById);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = buildExportFilename(target.name);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportPlaylistFile = async (file: File) => {
+    setGlobalError(null);
+    try {
+      const text = await file.text();
+      const parsed = parseImportedPlaylist(text, file.name);
+      if (!parsed.ok) {
+        setGlobalError(parsed.error);
+        return;
+      }
+
+      const resolved = resolveImportedTracks(
+        parsed.tracks,
+        assets,
+        (asset, idx) => `${createUniqueId(`imp_${idx}`)}_${asset.assetId}`
+      );
+
+      if (resolved.matchedCount === 0 && parsed.tracks.length > 0) {
+        setGlobalError(
+          `Aucune des ${parsed.tracks.length} pistes de « ${parsed.name} » n’est présente dans la bibliothèque locale. Importe d’abord les fichiers audio.`
+        );
+        return;
+      }
+
+      const importedPlaylist: MixPlaylist = {
+        id: createUniqueId('pl_custom'),
+        name: parsed.name,
+        source: 'custom',
+        createdAt: Date.now(),
+        tracks: resolved.tracks,
+      };
+      await savePlaylist(importedPlaylist);
+      const all = await getAllPlaylists();
+      setPlaylistsState({ status: 'success', data: all });
+      setActivePlaylistId(importedPlaylist.id);
+
+      if (resolved.missingLabels.length > 0) {
+        setGlobalError(
+          `Playlist « ${parsed.name} » importée (${resolved.matchedCount}/${parsed.tracks.length} pistes). Absentes de la bibliothèque : ${resolved.missingLabels.slice(0, 5).join(', ')}${resolved.missingLabels.length > 5 ? '…' : ''}`
+        );
+      }
+    } catch (err) {
+      setGlobalError(
+        err instanceof Error ? err.message : 'Erreur lors de l’import de la playlist.'
+      );
+    }
   };
 
   const currentPlayingItemId =
@@ -615,6 +756,8 @@ export function App() {
           onMoveTrack={(plId, itemId, offset) =>
             void handleMoveTrack(plId, itemId, offset)
           }
+          onExportPlaylist={handleExportPlaylist}
+          onImportPlaylistFile={(file) => void handleImportPlaylistFile(file)}
         />
       </main>
     </div>

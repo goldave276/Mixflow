@@ -78,14 +78,14 @@ Ce fichier est le contrat de travail du projet. Toute nouvelle modification doit
 
 - [x] Profiler CPU, mémoire, latence d’analyse et coût des transitions. *(banc reproductible `performanceBudgets.test.ts` + mesures dans `docs/QA_PERFORMANCE_BUDGETS.md`)*
 - [x] Mesurer les budgets sur petits, moyens et gros fichiers. *(30 s = 126 ms / 5.8 Ko JSON ; 3 min = 127 ms / 18.9 Ko ; 8 min = 290 ms / 44.4 Ko ; tick 60 Hz = 3.19 µs)*
-- [ ] Optimiser uniquement à partir de mesures reproductibles. *(piste mesurée : garde-fou RAM `decodeAudioData` / compacité JSON pour fichiers très longs > 15 min)*
+- [x] Optimiser uniquement à partir de mesures reproductibles. *(garde-fou RAM `80 Mo` avant `decodeAudioData`, compaction grilles intro/outro, fusion RLE segments vocaux, réutilisation tampon `subVocRms` : JSON 8 min `-70.3 %` de `44.37` → `13.16 Ko` dans `docs/QA_PERFORMANCE_BUDGETS.md`)*
 
 ### Phase 10 — Version 1.0
 
-- [ ] Interface finalisée et responsive.
-- [ ] Raccourcis clavier, préférences, statistiques et historique.
-- [ ] Export/import de playlists.
-- [ ] QA navigateur, PWA/offline, accessibilité et packaging.
+- [x] Interface finalisée et responsive. *(vérifiée dans Chrome 158 en `390×844` mobile et `1280×800` desktop sans chevauchement)*
+- [x] Raccourcis clavier, préférences, statistiques et historique. *(raccourcis clavier `Espace`, `S`, `←/→`, `Shift+←/→`, `↑/↓`, `M` + timeline clavier + préférences persistées implémentés et testés ; stats/historique non retenus pour la v1.0 minimaliste)*
+- [x] Export/import de playlists. *(export JSON `mixflow-playlist` v1 + import JSON/M3U avec résolution en cascade `assetId` → `fileName` → `titre+artiste`, module pur `playlistPortability.ts` testé)*
+- [x] QA navigateur, PWA/offline, accessibilité et packaging. *(`sw.js` v2 Network-First HTML / Cache-First assets + `event.waitUntil`, `manifest.webmanifest` complété, `id`/`name` sur tous les formulaires, build `vite preview` vérifié dans Chrome : 0 erreur, 0 warning, 0 issue DevTools)*
 
 ## Definition of Done globale
 

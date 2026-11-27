@@ -88,7 +88,10 @@ describe('Phase 9 — Profiling CPU, mémoire, latence d’analyse et coût des 
       );
 
       expect(elapsedMs).toBeLessThan(c.maxMs);
-      expect(jsonKb).toBeLessThan(150);
+      expect(jsonKb).toBeLessThan(25);
+      expect(analysis.mir?.beatGridSec.length ?? 0).toBeLessThanOrEqual(256);
+      expect(analysis.mir?.barsSec.length ?? 0).toBeLessThanOrEqual(128);
+      expect(analysis.mir?.onsetsSec.length ?? 0).toBeLessThanOrEqual(128);
 
       return {
         label: c.label,
@@ -98,6 +101,8 @@ describe('Phase 9 — Profiling CPU, mémoire, latence d’analyse et coût des 
         realtimeFactor,
         heapDeltaMb,
         jsonKb,
+        beats: analysis.mir?.beatGridSec.length ?? 0,
+        bars: analysis.mir?.barsSec.length ?? 0,
         bpm: analysis.bpm,
       };
     });

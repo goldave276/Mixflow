@@ -33,8 +33,11 @@ function findBestInstrumentalEntryWindow(
   const maxAllowed = Math.max(0, toDurationSec - 8);
   for (const seg of mir.vocals.segments) {
     if (seg.startSec > maxAllowed || seg.startSec > 35) break;
-    if (seg.vocalProb < 0.34 && seg.startSec >= mir.cues.introStartSec) {
-      return Number(seg.startSec.toFixed(2));
+    if (seg.vocalProb < 0.34 && seg.endSec > mir.cues.introStartSec) {
+      const candidate = Math.max(seg.startSec, mir.cues.introStartSec);
+      if (candidate <= maxAllowed && candidate <= 35) {
+        return Number(candidate.toFixed(2));
+      }
     }
   }
   return null;

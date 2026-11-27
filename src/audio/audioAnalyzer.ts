@@ -10,6 +10,11 @@ import type {
 } from './mirAnalyzer.worker';
 
 const TARGET_ANALYSIS_SAMPLE_RATE = 11025;
+/**
+ * Garde-fou RAM mobile : au-delà de 80 Mo compressés/bruts, decodeAudioData
+ * en PCM Float32 stéréo peut saturer la mémoire d'un appareil d'entrée de gamme.
+ */
+export const MAX_DECODE_BLOB_BYTES = 80 * 1024 * 1024;
 
 let sharedWorker: Worker | null = null;
 let jobSeq = 0;
@@ -149,6 +154,17 @@ export async function analyzeAudioBlob(blob: Blob): Promise<{
   const cached = sharedAnalysisCache.get(cacheSig);
   if (cached) {
     return cached;
+  }
+
+  if (blob.size > MAX_DECODE_BLOB_BYTES) {
+    console.warn(
+      `[MixFlow] Fichier volumineux (${(blob.size / (1024 * 1024)).toFixed(1)} Mo > ${(MAX_DECODE_BLOB_BYTES / (1024 * 1024)).toFixed(0)} Mo) : analyse fallback pour préserver la RAM.`
+    );
+    const durationSec = await extractDurationFromElement(blob);
+    return {
+      durationSec: Number(durationSec.toFixed(2)),
+      analysis: buildFallbackAnalysis(durationSec),
+    };
   }
 
   let decodeCtx: AudioContext | null = null;

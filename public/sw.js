@@ -1,5 +1,11 @@
-const CACHE_NAME = 'mixflow-shell-v1';
-const SHELL_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
+const CACHE_NAME = 'mixflow-shell-v2';
+const SHELL_ASSETS = [
+  '/',
+  '/index.html',
+  '/manifest.webmanifest',
+  '/icon.svg',
+  '/apple-touch-icon.png',
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -29,19 +35,41 @@ self.addEventListener('fetch', (event) => {
   // Ne jamais cacher les requêtes externes
   if (url.origin !== self.location.origin) return;
 
-  event.respondWith(
-    caches.match(request).then((cached) => {
-      const networkFetch = fetch(request)
+  // Navigation HTML : Network-First avec fallback /index.html hors-ligne
+  if (request.mode === 'navigate') {
+    event.respondWith(
+      fetch(request)
         .then((response) => {
           if (response.ok && response.type === 'basic') {
             const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+            event.waitUntil(
+              caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone))
+            );
           }
           return response;
         })
-        .catch(() => cached);
+        .catch(() =>
+          caches
+            .match(request)
+            .then((hit) => hit || caches.match('/index.html') || caches.match('/'))
+        )
+    );
+    return;
+  }
 
-      return cached || networkFetch;
+  // Assets statiques (JS, CSS, Worker hashés) : Cache-First + mise en cache durable
+  event.respondWith(
+    caches.match(request).then((cached) => {
+      if (cached) return cached;
+      return fetch(request).then((response) => {
+        if (response.ok && response.type === 'basic') {
+          const clone = response.clone();
+          event.waitUntil(
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone))
+          );
+        }
+        return response;
+      });
     })
   );
 });

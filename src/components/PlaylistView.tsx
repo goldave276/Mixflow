@@ -23,6 +23,8 @@ interface PlaylistViewProps {
   readonly onSortHarmonic: (playlistId: string) => void;
   readonly onPlayItem: (item: PlaylistTrackItem) => void;
   readonly onMoveTrack: (playlistId: string, itemId: string, offset: -1 | 1) => void;
+  readonly onExportPlaylist: (playlistId: string) => void;
+  readonly onImportPlaylistFile: (file: File) => void;
 }
 
 function formatTrackDuration(totalSec: number | undefined): string {
@@ -50,9 +52,12 @@ export function PlaylistView({
   onSortHarmonic,
   onPlayItem,
   onMoveTrack,
+  onExportPlaylist,
+  onImportPlaylistFile,
 }: PlaylistViewProps) {
   const filesInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const playlistImportInputRef = useRef<HTMLInputElement | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [showNewPlaylist, setShowNewPlaylist] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
@@ -118,6 +123,8 @@ export function PlaylistView({
       <div className="upload-bar">
         <input
           ref={filesInputRef}
+          id="mixflow-audio-files"
+          name="audioFiles"
           type="file"
           multiple
           accept="audio/*"
@@ -136,6 +143,8 @@ export function PlaylistView({
               el.setAttribute('webkitdirectory', '');
             }
           }}
+          id="mixflow-audio-folder"
+          name="audioFolder"
           type="file"
           multiple
           accept="audio/*"
@@ -169,6 +178,21 @@ export function PlaylistView({
         >
           {isGeneratingDemo ? 'Synthèse…' : '🎧 Pack Démo'}
         </button>
+        <input
+          ref={playlistImportInputRef}
+          id="mixflow-import-playlist"
+          name="importPlaylist"
+          type="file"
+          accept=".json,.m3u,.m3u8,application/json,audio/x-mpegurl"
+          className="hidden-file-input"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) {
+              onImportPlaylistFile(file);
+              e.target.value = '';
+            }
+          }}
+        />
         <button
           type="button"
           className="btn btn-secondary btn-sm"
@@ -176,15 +200,25 @@ export function PlaylistView({
         >
           + Playlist
         </button>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          onClick={() => playlistImportInputRef.current?.click()}
+        >
+          ↑ Importer
+        </button>
       </div>
 
       {showNewPlaylist && (
         <div className="upload-bar">
           <input
+            id="mixflow-new-playlist"
+            name="newPlaylistName"
             type="text"
             className="text-input"
             style={{ flex: 1 }}
             placeholder="Nom de la playlist (ex. Soirée Afro)"
+            aria-label="Nom de la nouvelle playlist"
             value={newPlaylistName}
             onChange={(e) => setNewPlaylistName(e.target.value)}
             onKeyDown={(e) => {
@@ -260,9 +294,12 @@ export function PlaylistView({
 
           <div className="card-header">
             <input
+              id="mixflow-track-search"
+              name="trackSearch"
               type="search"
               className="text-input search-input"
               placeholder="Filtrer par titre ou artiste…"
+              aria-label="Filtrer par titre ou artiste"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
@@ -274,6 +311,15 @@ export function PlaylistView({
                   onClick={() => onSortHarmonic(activePlaylist.id)}
                 >
                   ✨ Ordre intelligent
+                </button>
+              )}
+              {activePlaylist.tracks.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => onExportPlaylist(activePlaylist.id)}
+                >
+                  ↓ Exporter
                 </button>
               )}
               {activePlaylist.source !== 'local_library' && (
@@ -342,6 +388,8 @@ export function PlaylistView({
                       {customPlaylists.length > 0 &&
                         activePlaylist.source !== 'custom' && (
                           <select
+                            id={`mixflow-add-${item.itemId}`}
+                            name={`addToPlaylist_${item.itemId}`}
                             aria-label={`Ajouter ${item.meta.title} à une playlist`}
                             className="text-input"
                             style={{ width: 'auto', maxWidth: 120, padding: '6px 8px' }}

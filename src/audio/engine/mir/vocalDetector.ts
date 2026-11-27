@@ -80,13 +80,30 @@ export function detectTrackVocals(
     classCounts[dominantClass]++;
     vocalSum += vocalProb;
 
-    segments.push({
-      barIndex: bar.barIndex,
-      startSec: Number(bar.startSec.toFixed(2)),
-      endSec: Number(bar.endSec.toFixed(2)),
-      vocalProb,
-      dominantClass,
-    });
+    const startSec = Number(bar.startSec.toFixed(2));
+    const endSec = Number(bar.endSec.toFixed(2));
+    const prev = segments[segments.length - 1];
+    // Fusion RLE des mesures contiguës homogènes : réduit l'empreinte JSON IndexedDB
+    // et accélère les requêtes temporelles sans perte de résolution aux transitions.
+    if (
+      prev &&
+      prev.dominantClass === dominantClass &&
+      Math.abs(prev.vocalProb - vocalProb) <= 0.06
+    ) {
+      segments[segments.length - 1] = {
+        ...prev,
+        endSec,
+        vocalProb: Number(((prev.vocalProb + vocalProb) / 2).toFixed(3)),
+      };
+    } else {
+      segments.push({
+        barIndex: bar.barIndex,
+        startSec,
+        endSec,
+        vocalProb,
+        dominantClass,
+      });
+    }
   }
 
   const overallVocalRatio = Number((vocalSum / barFeatures.length).toFixed(3));

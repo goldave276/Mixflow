@@ -209,6 +209,26 @@ export function DeckPlayer({
             );
             onSeek(ratio * activeDeck.durationSec);
           }}
+          onKeyDown={(e) => {
+            if (!activeDeck.durationSec) return;
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              e.stopPropagation();
+              onSeek(activeDeck.currentTimeSec - 5);
+            } else if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              e.stopPropagation();
+              onSeek(activeDeck.currentTimeSec + 5);
+            } else if (e.key === 'Home') {
+              e.preventDefault();
+              e.stopPropagation();
+              onSeek(0);
+            } else if (e.key === 'End') {
+              e.preventDefault();
+              e.stopPropagation();
+              onSeek(activeDeck.durationSec);
+            }
+          }}
         >
           <div
             className="timeline-fill"
@@ -283,9 +303,11 @@ export function DeckPlayer({
           {engineState.repeat === 'one' ? '🔂' : '🔁'}
         </button>
 
-        <label className="volume-control">
+        <label className="volume-control" htmlFor="mixflow-volume">
           <span aria-hidden="true">{volumePercent === 0 ? '🔇' : '🔊'}</span>
           <input
+            id="mixflow-volume"
+            name="volume"
             type="range"
             min={0}
             max={100}
@@ -333,12 +355,14 @@ export function DeckPlayer({
           </div>
 
           <div className="fx-grid">
-            <label className="fx-control">
+            <label className="fx-control" htmlFor="mixflow-fx-low">
               <span className="fx-control-head">
                 <span>Graves</span>
                 <span>{formatEqDb(fx.lowDb)}</span>
               </span>
               <input
+                id="mixflow-fx-low"
+                name="fxLowDb"
                 type="range"
                 min={DJ_FX_LIMITS.eqMinDb}
                 max={DJ_FX_LIMITS.eqMaxDb}
@@ -352,12 +376,14 @@ export function DeckPlayer({
               />
             </label>
 
-            <label className="fx-control">
+            <label className="fx-control" htmlFor="mixflow-fx-mid">
               <span className="fx-control-head">
                 <span>Médiums</span>
                 <span>{formatEqDb(fx.midDb)}</span>
               </span>
               <input
+                id="mixflow-fx-mid"
+                name="fxMidDb"
                 type="range"
                 min={DJ_FX_LIMITS.eqMinDb}
                 max={DJ_FX_LIMITS.eqMaxDb}
@@ -371,12 +397,14 @@ export function DeckPlayer({
               />
             </label>
 
-            <label className="fx-control">
+            <label className="fx-control" htmlFor="mixflow-fx-high">
               <span className="fx-control-head">
                 <span>Aigus</span>
                 <span>{formatEqDb(fx.highDb)}</span>
               </span>
               <input
+                id="mixflow-fx-high"
+                name="fxHighDb"
                 type="range"
                 min={DJ_FX_LIMITS.eqMinDb}
                 max={DJ_FX_LIMITS.eqMaxDb}
@@ -390,12 +418,14 @@ export function DeckPlayer({
               />
             </label>
 
-            <label className="fx-control">
+            <label className="fx-control" htmlFor="mixflow-fx-filter">
               <span className="fx-control-head">
                 <span>Filtre LPF / HPF</span>
                 <span>{filterLabel}</span>
               </span>
               <input
+                id="mixflow-fx-filter"
+                name="fxFilter"
                 type="range"
                 min={-100}
                 max={100}
@@ -410,12 +440,14 @@ export function DeckPlayer({
               />
             </label>
 
-            <label className="fx-control">
+            <label className="fx-control" htmlFor="mixflow-fx-echo">
               <span className="fx-control-head">
                 <span>Echo</span>
                 <span>{Math.round(fx.echoSend * 100)} %</span>
               </span>
               <input
+                id="mixflow-fx-echo"
+                name="fxEcho"
                 type="range"
                 min={0}
                 max={75}
@@ -429,12 +461,14 @@ export function DeckPlayer({
               />
             </label>
 
-            <label className="fx-control">
+            <label className="fx-control" htmlFor="mixflow-fx-reverb">
               <span className="fx-control-head">
                 <span>Reverb</span>
                 <span>{Math.round(fx.reverbSend * 100)} %</span>
               </span>
               <input
+                id="mixflow-fx-reverb"
+                name="fxReverb"
                 type="range"
                 min={0}
                 max={75}

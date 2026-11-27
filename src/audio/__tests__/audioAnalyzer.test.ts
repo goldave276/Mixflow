@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ANALYSIS_VERSION, needsReanalysis } from '../analysisVersion';
-import { analyzeAudioBlob } from '../audioAnalyzer';
+import { analyzeAudioBlob, MAX_DECODE_BLOB_BYTES } from '../audioAnalyzer';
 import { sharedAnalysisCache } from '../engine/cache/analysisCache';
 import type {
   AnalyzerWorkerRequest,
@@ -281,5 +281,25 @@ describe('audioAnalyzer — cache mémoire, décodage Worker et fallback navigat
     expect(result.analysis.analysisVersion).toBe(ANALYSIS_VERSION);
     expect(result.analysis.cues.outroEndSec).toBeGreaterThanOrEqual(1);
     expect(needsReanalysis(result.analysis)).toBe(false);
+  });
+
+  it('court-circuite decodeAudioData sur un fichier dépassant MAX_DECODE_BLOB_BYTES (garde-fou RAM)', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    audioBehavior = { mode: 'metadata', duration: 2400 };
+    const oversizedBlob = {
+      size: MAX_DECODE_BLOB_BYTES + 1,
+      type: 'audio/wav',
+      arrayBuffer: vi.fn(),
+    } as unknown as Blob;
+
+    const result = await analyzeAudioBlob(oversizedBlob);
+
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(decodeAudioDataMock).not.toHaveBeenCalled();
+    expect(postMessageSpy).not.toHaveBeenCalled();
+    expect(revokeObjectURLMock).toHaveBeenCalledTimes(1);
+    expect(result.durationSec).toBe(2400);
+    expect(result.analysis.analysisVersion).toBe(ANALYSIS_VERSION);
+    expect(result.analysis.mir).toBeUndefined();
   });
 });

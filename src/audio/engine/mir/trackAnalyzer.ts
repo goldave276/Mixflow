@@ -199,6 +199,7 @@ export function analyzeTrackPcm(
 
   const barFeatures: BarAcousticFeature[] = [];
   const subSlicesPerBar = 8;
+  const subVocRms = new Float32Array(subSlicesPerBar);
 
   for (let b = 0; b < numBars; b++) {
     const startSec = rhythm.firstBeatSec + b * safeBarSec;
@@ -215,7 +216,7 @@ export function analyzeTrackPcm(
     let count = 0;
 
     const sliceLen = Math.max(1, Math.floor((endSample - startSample) / subSlicesPerBar));
-    const subVocRms = new Float32Array(subSlicesPerBar);
+    subVocRms.fill(0);
     let currentSubIdx = 0;
     let currentSubSum = 0;
     let currentSubCount = 0;

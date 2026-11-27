@@ -35,5 +35,14 @@ Suite : [src/audio/__tests__/performanceBudgets.test.ts](../src/audio/__tests__/
 3. **Vrai risque terrain identifié (mobile entrée de gamme, fichiers longs ≥ 8–60 min)** :
    - Avant le downsampling à `11 025 Hz` mono (`20.19 Mo` pour 8 min), `AudioContext.decodeAudioData` dans `src/audio/audioAnalyzer.ts` décode l’intégralité du fichier en PCM Float32 natif (`48 kHz` stéréo ≈ `184 Mo` transitoires pour 8 min, `> 1 Go` pour un mix d’1 h).
    - La taille JSON sérialisée dans IndexedDB croît linéairement avec la durée (`~5.5 Ko/min` → `44.37 Ko` pour 8 min, principalement `beatGridSec` / `onsetsSec`).
-4. **Pistes d’optimisation mesurées à évaluer (étape suivante Phase 9)** :
-   - Bornage / garde-fou de taille fichier avant `decodeAudioData` sur mobile (ou échantillonnage/plafond des tableaux `beatGridSec`/`onsetsSec` stockés dans IndexedDB pour les fichiers très longs > 15 min) afin de protéger la RAM et le quota IndexedDB sans dégrader les morceaux standards (2–8 min).
+4. **Optimisations ciblées appliquées & gains mesurés (Avant / Après)** :
+   - **Garde-fou RAM mobile** (`src/audio/audioAnalyzer.ts`) : court-circuit vers le profil fallback au-delà de `MAX_DECODE_BLOB_BYTES = 80 Mo` sans appeler `decodeAudioData`.
+   - **Compaction des grilles rythmiques** (`src/audio/engine/mir/rhythm.ts`) : conservation intégrale des zones d’intro/outro (`beatGridSec <= 256`, `barsSec/downbeatsSec <= 128`, `onsetsSec <= 128`), `phrasesSec` conservé intact.
+   - **Fusion RLE des segments vocaux homogènes** (`src/audio/engine/mir/vocalDetector.ts` + fenêtre d’entrée adaptée dans `decisionEngine.ts`).
+   - **Réutilisation du tampon `subVocRms`** hors boucle de mesure dans `src/audio/engine/mir/trackAnalyzer.ts` (zéro allocation `Float32Array` par mesure).
+
+| Profil de fichier | JSON IndexedDB (Avant → Après) | Gain JSON | Latence MIR (Avant → Après) |
+|---|---:|---:|---:|
+| Petit (30 s) | 5.77 Ko → **4.56 Ko** | -21.0 % | 126.21 ms → **89.55 ms** |
+| Moyen (3 min) | 18.88 Ko → **9.55 Ko** | **-49.4 %** | 127.30 ms → 171.20 ms |
+| Gros (8 min) | 44.37 Ko → **13.16 Ko** | **-70.3 %** | 289.96 ms → **256.92 ms** |

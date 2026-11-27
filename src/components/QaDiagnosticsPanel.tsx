@@ -92,6 +92,13 @@ export function QaDiagnosticsPanel({
           </>
         )}
       </div>
+
+      <div className="diag-section">
+        <div className="diag-title">Raccourcis clavier</div>
+        <p className="diag-reason">
+          Espace : lecture/pause · S : stop · ←/→ : ±5 s · Shift+←/→ : piste · ↑/↓ : volume · M : muet
+        </p>
+      </div>
     </div>
   );
 }

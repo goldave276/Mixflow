@@ -1,8 +1,10 @@
 {
+  "id": "/",
   "name": "MixFlow — Console DJ AutoMix PWA",
   "short_name": "MixFlow",
   "description": "Lecteur audio offline-first avec Bot DJ Beat-Phase Sync, Beat-Loop et Echo-Out synchronisé au BPM.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#0b0d14",
   "theme_color": "#0b0d14",
@@ -13,6 +15,12 @@
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any"
     }
   ]
 }

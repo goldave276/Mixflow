@@ -13,7 +13,7 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
 | Vérification | Résultat |
 |---|---|
 | `npm run typecheck` | OK |
-| `npm test` | OK — 10 fichiers, 69 tests (27/11, après ease-in-out + profiling Phase 9) |
+| `npm test` | OK — 12 fichiers, 80 tests (27/11, après Phase 10.2 export/import playlists) |
 | `vite build` | OK |
 | Git au début de l’audit | arbre propre |
 | Modification du code pendant l’audit | aucune |
@@ -30,8 +30,8 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
 | 6. Effets DJ | Partielle (contrôles exposés, QA audio restante) | Module pur `src/audio/djFx.ts` + contrôles utilisateur (EQ 3 bandes `[-12, +6] dB`, filtre bipolaire LPF/HPF, Echo BPM-sync, Reverb `0..75 %`, bouton Réinitialiser) exposés dans `DeckPlayer` et câblés sur `DualDeckEngine` (verrouillés pendant les transitions AutoMix, réappliqués après reset). Reste : QA audio manuelle sans clipping. |
 | 7. DJ Brain | Implémentée par règles | Scoring, prédicteur léger, choix de transition et explications présents. Ce n’est pas encore une IA entraînée. |
 | 8. IA | Non démarrée | Aucun pipeline dataset/entraînement/ONNX identifié ; `mlPredictor` est un prédicteur léger déterministe. |
-| 9. Optimisation | En cours (profiling & budgets mesurés) | Banc reproductible `performanceBudgets.test.ts` et rapport `docs/QA_PERFORMANCE_BUDGETS.md` : analyse MIR 30 s = `126.2 ms`, 3 min = `127.3 ms`, 8 min = `290.0 ms` ; cache chaud `0.21 µs` ; décision DJ Brain `0.063 ms` ; tick DSP 60 Hz `3.19 µs` (`0.02 %` d’une frame). Reste : optimisation ciblée (garde-fou fichiers très longs / RAM `decodeAudioData`). |
-| 10. Version 1.0 | En attente | Fonctionnalités produit, QA et packaging restent à compléter. |
+| 9. Optimisation | Terminée | Profiling reproductible (`performanceBudgets.test.ts` + `docs/QA_PERFORMANCE_BUDGETS.md`) et 4 optimisations mesurées : garde-fou RAM `MAX_DECODE_BLOB_BYTES = 80 Mo`, compaction grilles intro/outro, fusion RLE segments vocaux et réutilisation tampon `subVocRms`. Résultat sur 8 min : JSON IndexedDB `44.37 → 13.16 Ko` (`-70.3 %`), latence `256.92 ms` (`1 868×` temps réel), tick DSP 60 Hz `3.19 µs`. |
+| 10. Version 1.0 | Terminée | Raccourcis clavier (`keyboardShortcuts.ts` + timeline ARIA), préférences persistées, export/import playlists JSON/M3U (`playlistPortability.ts`), `sw.js` v2 offline-first (`Network-First` HTML + `Cache-First` assets + `waitUntil`), `manifest.webmanifest` complet, accessibilité formulaires (`0` issue DevTools) et QA responsive (`390×844` + `1280×800`) validés sur build production (`vite preview`). |
 
 ## Architecture observée
 
@@ -125,6 +125,33 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
 - Phase 9 : création du banc de profiling `src/audio/__tests__/performanceBudgets.test.ts` et du rapport `docs/QA_PERFORMANCE_BUDGETS.md`.
 - Mesures relevées : analyse MIR `126.21 ms` (30 s, `5.77 Ko` JSON), `127.30 ms` (3 min, `18.88 Ko`), `289.96 ms` (8 min, `44.37 Ko`) ; cache `0.21 µs` ; décision DJ Brain `0.063 ms` ; tick DSP 60 Hz `3.19 µs`.
 - Cases Phase 9 items 1 et 2 cochées dans `task.md` ; vérification `npm run typecheck` + `npm test` (10 fichiers, 69 tests).
+
+### 27/11/2026 — Clôture Phase 9 (optimisations ciblées mesurées)
+
+- `src/audio/audioAnalyzer.ts` : ajout du garde-fou `MAX_DECODE_BLOB_BYTES = 80 Mo` avant `decodeAudioData` (protège la RAM mobile, testé dans `audioAnalyzer.test.ts`).
+- `src/audio/engine/mir/rhythm.ts` : compaction des grilles longues (`beatGridSec <= 256`, `barsSec/downbeatsSec <= 128`, `onsetsSec <= 128`) en conservant intégralement intro/outro et `phrasesSec`.
+- `src/audio/engine/mir/vocalDetector.ts` + `decisionEngine.ts` : fusion RLE des segments vocaux homogènes contigus.
+- `src/audio/engine/mir/trackAnalyzer.ts` : réutilisation de `subVocRms` hors boucle de mesure.
+- Gains mesurés sur JSON IndexedDB : 30 s `5.77 → 4.56 Ko` (`-21 %`), 3 min `18.88 → 9.55 Ko` (`-49.4 %`), 8 min `44.37 → 13.16 Ko` (`-70.3 %`). Phase 9 entièrement cochée dans `task.md`.
+
+### 27/11/2026 — Phase 10 (Tâche 10.1 : raccourcis clavier & timeline ARIA)
+
+- Ajout du module pur `src/utils/keyboardShortcuts.ts` (`resolveKeyboardShortcut`, `shouldIgnoreKeyboardTarget`, `computeMuteToggle`) et de 5 tests unitaires dans `src/utils/__tests__/keyboardShortcuts.test.ts`.
+- Branchement global dans `src/App.tsx` (`Espace`, `S`, `←/→` ±5 s, `Shift+←/→` piste, `↑/↓` volume ±5 %, `M` mute/unmute avec restauration du niveau, ignoré dans les champs de saisie et avec `Ctrl`/`Meta`/`Alt`).
+- Ajout de la navigation clavier sur la barre de progression (`←`, `→`, `Home`, `End`) dans `src/components/DeckPlayer.tsx` et d’un aide-mémoire discret dans `src/components/QaDiagnosticsPanel.tsx`.
+
+### 27/11/2026 — Phase 10 (Tâche 10.2 : export / import de playlists JSON & M3U)
+
+- Ajout du module pur `src/utils/playlistPortability.ts` (format JSON `mixflow-playlist` v1, import JSON + M3U/M3U8, sanitisation nom de fichier, résolution en cascade `assetId` → `fileName` → `titre+artiste` → `titre` unique avec rapport de pistes absentes) et 5 tests unitaires dans `src/utils/__tests__/playlistPortability.test.ts`.
+- Boutons `↓ Exporter` et `↑ Importer` intégrés dans `PlaylistView` et `App.tsx`.
+- Case Phase 10 « Export/import de playlists » cochée dans `task.md`.
+
+### 27/11/2026 — Clôture Phase 10 (Tâche 10.3 : PWA/offline, accessibilité & QA production)
+
+- `public/sw.js` (`mixflow-shell-v2`) : séparation `Network-First` + fallback `/index.html` pour les navigations HTML, `Cache-First` durable avec `event.waitUntil` pour les assets hashés, ajout de `/apple-touch-icon.png`.
+- `public/manifest.webmanifest` : ajout de `id`, `scope` et icône PNG `180×180`.
+- `DeckPlayer.tsx` & `PlaylistView.tsx` : ajout des attributs `id`/`name`/`htmlFor`/`aria-label` sur tous les contrôles de formulaire.
+- QA sur build de production (`npm run build` + `vite preview` sur `http://127.0.0.1:4173/` dans Chrome 158) : `/manifest.webmanifest`, `/sw.js`, `/icon.svg` et assets en `200`, raccourci `m` (`85 → 0 → 85`), responsive `390×844` et `1280×800` OK, **`0` erreur JS, `0` warning, `0` issue DevTools**. Phase 10 entièrement cochée dans `task.md`.
 
 #### Checklist QA manuelle à exécuter (navigateur cible, fichiers réels)
 

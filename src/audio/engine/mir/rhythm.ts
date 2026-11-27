@@ -11,6 +11,21 @@ export interface RhythmAnalysisResult {
   readonly danceability: number;
 }
 
+const MAX_STORED_BEATS = 256;
+const MAX_STORED_BARS = 128;
+const MAX_STORED_ONSETS = 128;
+
+/**
+ * Plafonne les séries temporelles longues stockées dans IndexedDB en conservant
+ * intégralement les zones d'intro (début) et d'outro (fin) utiles au mixage.
+ */
+function compactEdgeSeries(values: readonly number[], maxItems: number): number[] {
+  if (values.length <= maxItems) return [...values];
+  const headCount = Math.floor(maxItems / 2);
+  const tailCount = maxItems - headCount;
+  return [...values.slice(0, headCount), ...values.slice(values.length - tailCount)];
+}
+
 export function extractRhythmFeatures(
   samples: Float32Array,
   sampleRate: number,
@@ -241,16 +256,18 @@ export function extractRhythmFeatures(
     Math.max(0.1, Math.min(0.99, bpmConfidence * 0.72 + pulseFit * 0.28)).toFixed(3)
   );
 
+  const compactBars = compactEdgeSeries(barsSec, MAX_STORED_BARS);
+
   return {
     bpm,
     bpmConfidence,
     firstBeatSec,
     barSec,
-    beatGridSec,
-    downbeatsSec,
-    barsSec,
+    beatGridSec: compactEdgeSeries(beatGridSec, MAX_STORED_BEATS),
+    downbeatsSec: compactBars,
+    barsSec: compactBars,
     phrasesSec,
-    onsetsSec,
+    onsetsSec: compactEdgeSeries(onsetsSec, MAX_STORED_ONSETS),
     danceability,
   };
 }
