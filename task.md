@@ -26,7 +26,7 @@ Ce fichier est le contrat de travail du projet. Toute nouvelle modification doit
 - [x] Ajouter un vrai contrôle `stop` avec état et remise à zéro cohérents.
 - [x] Vérifier les formats réellement supportés par le navigateur cible : MP3, FLAC, WAV, AAC, M4A, OGG, Opus. *(relevé Chrome 158 dans `progression.md` : MP3/AAC/M4A/FLAC/OGG/Opus/WebM = `probably`, WAV = `maybe`, + sonde `canPlayType` & filtrage à l’import testés)*
 - [ ] Tester lecture, pause, reprise, seek, erreur de décodage et fin de morceau sur fichiers réels. *(lecture, pause, reprise, seek, volume et stop validés dans Chrome sur le Pack Démo ; reste erreur de décodage et fin de morceau sur fichiers réels)*
-- [ ] Valider le gapless sur plusieurs enchaînements ; documenter les limites du décodage navigateur.
+- [x] Valider le gapless sur plusieurs enchaînements ; documenter les limites du décodage navigateur. *(préchargement double-deck hors AutoMix + handoff instantané sans I/O OPFS + `Repeat One` sans rechargement dans `dualDeckEngine.ts`, limites documentées dans `docs/QA_GAPLESS_LIMITS.md`)*
 
 ### Phase 2 — Playlist
 

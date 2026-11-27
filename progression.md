@@ -22,7 +22,7 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
 
 | Phase | État | Preuves / écarts |
 | --- | --- | --- |
-| 1. Lecteur audio | Partielle (code & QA UI fermés, QA fichiers réels restante) | Volume maître (GainNode post-analyser, loi quadratique, persisté `localStorage`) et `stop()` (état `stopped`, annulation transition via `playbackEpoch`, position 0) exposés dans l’UI et validés dans Chrome 158. Relevé `canPlayType` Chrome 158 validé sur les 8 formats cibles. Reste : erreur de décodage, fin de morceau et gapless sur fichiers audio réels. |
+| 1. Lecteur audio | Partielle (code, gapless & QA UI fermés ; QA fichiers réels restante) | Volume maître (persisté `localStorage`), `stop()`, relevé `canPlayType` Chrome 158 (8 formats), préchargement double-deck & handoff gapless hors AutoMix (`docs/QA_GAPLESS_LIMITS.md`). Reste : validation erreur de décodage et fin de morceau sur fichiers audio corrompus réels. |
 | 2. Playlist | Partielle (code fermé, QA manuelle restante) | Shuffle déterministe (mulberry32, graine persistée, piste courante ancrée), repeat `off/all/one`, boutons ↑/↓ avec persistance (y compris bibliothèque locale via fusion d’ordre). Queue recalée par `itemId` (réordonnancement/changement de playlist sans coupure). Reste : vérification navigateur. |
 | 3. Analyse | Terminée (code & tests) | Incohérence de version corrigée (`ANALYSIS_VERSION` unique = 5), cache mémoire LRU, persistance IndexedDB et tests de non-régression complets (cache chaud, `needsReanalysis`, fallback navigateur sans `AudioContext`, erreur de décodage, erreur Worker, erreur totale). |
 | 4. Transitions | Implémentée, QA manuelle restante | Double deck, préchargement, crossfade et stratégies multiples présents ; tests DSP verts. |
@@ -187,6 +187,12 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
 - Création de `src/audio/engine/ai/feedbackDataset.ts` et 3 tests dans `src/audio/engine/__tests__/feedbackDataset.test.ts`.
 - Capture de `lastCompletedTransition` dans `DualDeckEngine`, notation 👍/👎 + tags d'échec + export `.jsonl` exposés dans `🩺 Diagnostic` (`QaDiagnosticsPanel.tsx`).
 - 1ʳᵉ case de la Phase 8 cochée dans `task.md`.
+
+### 27/11/2026 — Phase 1 : handoff gapless hors AutoMix & documentation des limites navigateur
+
+- `DualDeckEngine` : préchargement systématique du titre suivant 20 s avant la fin même quand AutoMix est désactivé (calé à `0.00 s`), handoff instantané sur le deck préchargé dans `handleTrackEnded()` sans relire OPFS/IDB, et relance directe sans I/O en mode `Repeat One`.
+- Création de `docs/QA_GAPLESS_LIMITS.md` documentant les limites navigateur (événement `ended`, padding MP3/AAC, compromis RAM mobile `HTMLAudioElement` vs `AudioBuffer`).
+- Case Phase 1 « Valider le gapless / documenter les limites du décodage navigateur » cochée dans `task.md`.
 
 #### Checklist QA manuelle à exécuter (navigateur cible, fichiers réels)
 

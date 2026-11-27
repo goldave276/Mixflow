@@ -624,8 +624,12 @@ export class DualDeckEngine {
   }
 
   public setConfig(config: AutoMixConfig): void {
+    const enabledChanged = config.enabled !== this.config.enabled;
     this.config = config;
     if (!this.transitionActive) {
+      if (enabledChanged) {
+        this.preloadedNextIndex = -1;
+      }
       this.refreshTransitionPlan();
     }
     this.emitState(true);
@@ -941,19 +945,22 @@ export class DualDeckEngine {
 
   private preloadNextTrackIfNeeded(force = false): Promise<void> {
     const nextIndex = this.getNextIndex(false);
-    if (nextIndex < 0) return Promise.resolve();
+    if (nextIndex < 0 || nextIndex === this.currentIndex) return Promise.resolve();
     if (this.preloadedNextIndex === nextIndex) return Promise.resolve();
     if (this.preloadPromise) return this.preloadPromise;
 
     const activeDeck = this.getDeck(this.activeDeckId);
     const duration =
       activeDeck.audio.duration || activeDeck.entry?.asset.durationSec || 0;
-    const triggerAt = this.plannedTransition?.triggerAtSec ?? duration * 0.7;
+    const triggerAt = this.config.enabled
+      ? (this.plannedTransition?.triggerAtSec ?? duration * 0.7)
+      : duration;
+    const preloadLeadSec = this.config.enabled ? 30 : 20;
 
     if (
       !force &&
       duration >= 40 &&
-      activeDeck.audio.currentTime < Math.max(3, triggerAt - 30)
+      activeDeck.audio.currentTime < Math.max(3, triggerAt - preloadLeadSec)
     ) {
       return Promise.resolve();
     }
@@ -970,6 +977,11 @@ export class DualDeckEngine {
         const ok = await this.loadEntryIntoDeck(otherDeck, nextEntry);
         if (ok) {
           this.preloadedNextIndex = nextIndex;
+          // Hors AutoMix : lecture album gapless depuis 0.00 s sans sauter l'intro.
+          if (!this.config.enabled) {
+            otherDeck.audio.currentTime = 0;
+            return;
+          }
           const toDuration =
             Number.isFinite(otherDeck.audio.duration) && otherDeck.audio.duration > 0
               ? otherDeck.audio.duration
@@ -1241,13 +1253,69 @@ export class DualDeckEngine {
   }
 
   private async handleTrackEnded(): Promise<void> {
+    const epoch = this.playbackEpoch;
     const nextIndex = this.getNextIndex(false);
-    if (nextIndex >= 0) {
-      await this.playTrackAt(nextIndex);
+    if (nextIndex < 0) {
+      // Fin de queue sans repeat : état stop cohérent (position remise à 0).
+      this.stop();
       return;
     }
-    // Fin de queue sans repeat : état stop cohérent (position remise à 0).
-    this.stop();
+
+    const activeDeck = this.getDeck(this.activeDeckId);
+
+    // Repeat 'one' : relance immédiate sur le même deck sans relire OPFS/IDB.
+    if (nextIndex === this.currentIndex && activeDeck.entry) {
+      try {
+        await this.ensureAudioGraph();
+        if (epoch !== this.playbackEpoch) return;
+        activeDeck.audio.currentTime = 0;
+        this.resetDeckProcessing(activeDeck, 1);
+        await activeDeck.audio.play();
+        activeDeck.state = 'playing';
+        this.startLoop();
+        this.emitState(true);
+        return;
+      } catch {
+        // Fallback vers playTrackAt si le navigateur refuse la relance directe
+      }
+    }
+
+    // Handoff gapless instantané si le deck suivant est déjà préchargé en mémoire.
+    const nextEntry = this.queue[nextIndex];
+    const otherDeck = this.getDeck(this.getOtherDeckId(this.activeDeckId));
+    if (
+      nextEntry &&
+      this.preloadedNextIndex === nextIndex &&
+      otherDeck.state === 'ready' &&
+      otherDeck.entry?.itemId === nextEntry.itemId
+    ) {
+      try {
+        await this.ensureAudioGraph();
+        if (epoch !== this.playbackEpoch) return;
+        this.activeDeckId = otherDeck.deckId;
+        this.resetDeckProcessing(otherDeck, 1);
+        await otherDeck.audio.play();
+        if (epoch !== this.playbackEpoch) {
+          otherDeck.audio.pause();
+          return;
+        }
+        otherDeck.state = 'playing';
+        this.unloadDeck(activeDeck);
+        this.resetDeckProcessing(activeDeck, 0);
+        this.currentIndex = nextIndex;
+        this.preloadedNextIndex = -1;
+        this.preloadPromise = null;
+        this.updateMediaSessionMetadata(nextEntry);
+        this.refreshTransitionPlan();
+        this.startLoop();
+        this.emitState(true);
+        return;
+      } catch {
+        // Fallback vers chargement complet
+      }
+    }
+
+    await this.playTrackAt(nextIndex);
   }
 
   private tick = (): void => {
@@ -1257,15 +1325,15 @@ export class DualDeckEngine {
       return;
     }
 
-    if (
-      !this.transitionActive &&
-      !this.isStartingTransition &&
-      this.config.enabled &&
-      this.plannedTransition
-    ) {
+    if (!this.transitionActive && !this.isStartingTransition) {
+      // Préchargement systématique (AutoMix ON ou OFF pour handoff gapless)
       void this.preloadNextTrackIfNeeded(false);
 
-      if (activeDeck.audio.currentTime >= this.plannedTransition.triggerAtSec) {
+      if (
+        this.config.enabled &&
+        this.plannedTransition &&
+        activeDeck.audio.currentTime >= this.plannedTransition.triggerAtSec
+      ) {
         void this.beginTransition();
       }
     }
