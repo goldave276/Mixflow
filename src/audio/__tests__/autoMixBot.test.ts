@@ -5,6 +5,7 @@ import {
   computeBeatAlignedEntrySec,
   computeEchoDelaySec,
   computeHarmonicCompatibility,
+  computeOctaveFoldedMatch,
   computePhaseLockRate,
   computeTargetPlaybackRate,
   computeTransitionCurves,
@@ -17,9 +18,11 @@ function makeAnalysis(
   firstBeatSec: number,
   camelotKey = '8A',
   mixInSec = 8,
+  dropSec = 24,
   confidence = 0.92
 ): TrackAnalysis {
   return {
+    analysisVersion: 3,
     bpm,
     confidence,
     firstBeatSec,
@@ -29,6 +32,7 @@ function makeAnalysis(
     cues: {
       introStartSec: 0,
       mixInSec,
+      dropSec,
       mixOutSec: 160,
       outroEndSec: 210,
     },
@@ -38,7 +42,7 @@ function makeAnalysis(
   };
 }
 
-describe('autoMixBot Autonomous DJ Brain & PLL', () => {
+describe('autoMixBot Club Blend 16/8 & Drop Alignment', () => {
   const defaultConfig: AutoMixConfig = {
     enabled: true,
   };
@@ -62,66 +66,62 @@ describe('autoMixBot Autonomous DJ Brain & PLL', () => {
     expect(sorted.map((t) => t.id)).toEqual(['t1', 't2', 't3', 'far']);
   });
 
-  it('choisit automatiquement harmonic_blend, tight_swap ou echo_cut selon le duo de pistes', () => {
-    const a112 = makeAnalysis(112, 0, '11A');
-    const b115Compat = makeAnalysis(115, 0, '12A');
-    const harmonic = chooseAutonomousStrategy(a112, b115Compat, 200);
-    expect(harmonic.strategy).toBe('harmonic_blend');
-    expect(harmonic.bars).toBe(8);
+  it('applique octave-folding (half-time / double-time) sur les BPM', () => {
+    const exactHalf = computeOctaveFoldedMatch(226, 113);
+    expect(exactHalf.ratio).toBe(1);
+    expect(exactHalf.diffRatio).toBe(0);
+    expect(exactHalf.octaveScale).toBe(0.5);
 
-    const b118Clash = makeAnalysis(118, 0, '5B');
-    const tight = chooseAutonomousStrategy(a112, b118Clash, 200);
-    expect(tight.strategy).toBe('tight_swap');
-    expect(tight.bars).toBe(4);
+    const afroHalf = computeOctaveFoldedMatch(156, 80);
+    expect(afroHalf.ratio).toBeCloseTo(0.975, 3);
+    expect(afroHalf.octaveScale).toBe(0.5);
 
-    const b132Far = makeAnalysis(132, 0, '11A');
-    const echo = chooseAutonomousStrategy(a112, b132Far, 200);
+    const rentToCelebrate = computeOctaveFoldedMatch(119, 127);
+    expect(rentToCelebrate.ratio).toBeCloseTo(119 / 127, 3);
+    expect(rentToCelebrate.diffRatio).toBeLessThan(0.085);
+    expect(rentToCelebrate.octaveScale).toBe(1);
+  });
+
+  it('choisit club_blend_16 avec montée sur le drop, club_blend_8 sinon, et echo_cut si écart > 8.5%', () => {
+    // Comme Rent Is Due (119 BPM, 6A) -> This Is How We Celebrate (127 BPM, 11A, drop à 32s = ~17 bars)
+    const a119 = makeAnalysis(119, 0, '6A', 4, 16);
+    const b127WithDrop = makeAnalysis(127, 0, '11A', 8, 32);
+    const blend16 = chooseAutonomousStrategy(a119, b127WithDrop, 200);
+    expect(blend16.strategy).toBe('club_blend_16');
+    expect(blend16.bars).toBe(16);
+
+    // Sans longue montée avant drop -> club_blend_8
+    const b118Immediate = makeAnalysis(118, 0, '5B', 4, 8);
+    const blend8 = chooseAutonomousStrategy(a119, b118Immediate, 200);
+    expect(blend8.strategy).toBe('club_blend_8');
+    expect(blend8.bars).toBe(8);
+
+    // Écart de tempo > 8.5% -> echo_cut
+    const b136TooFar = makeAnalysis(136, 0, '6A', 4, 32);
+    const echo = chooseAutonomousStrategy(a119, b136TooFar, 200);
     expect(echo.strategy).toBe('echo_cut');
     expect(echo.bars).toBe(2);
 
-    const lowConf = makeAnalysis(114, 0, '11A', 8, 0.25);
-    const fallbackEcho = chooseAutonomousStrategy(a112, lowConf, 200);
+    // Confiance rythmique faible -> echo_cut
+    const lowConf = makeAnalysis(119, 0, '6A', 4, 32, 0.22);
+    const fallbackEcho = chooseAutonomousStrategy(a119, lowConf, 200);
     expect(fallbackEcho.strategy).toBe('echo_cut');
     expect(fallbackEcho.bars).toBe(2);
   });
 
-  it('corrige la dérive de phase des kicks en temps réel via la boucle PLL', () => {
-    const fromA = makeAnalysis(120, 0, '8A');
-    const toB = makeAnalysis(120, 0, '8A');
-
-    // En phase (< 0.018 beat d'écart) : aucune correction
-    expect(computePhaseLockRate(1, 10.002, 10.0, fromA, toB)).toBe(1);
-
-    // Deck B en retard de phase (-0.1 beat) -> légère accélération (> 1)
-    const faster = computePhaseLockRate(1, 10.2, 10.1, fromA, toB);
-    expect(faster).toBeGreaterThan(1);
-    expect(faster).toBeLessThanOrEqual(1.05);
-
-    // Deck B en avance de phase (+0.1 beat) -> léger ralentissement (< 1)
-    const slower = computePhaseLockRate(1, 10.1, 10.2, fromA, toB);
-    expect(slower).toBeLessThan(1);
-    expect(slower).toBeGreaterThanOrEqual(0.95);
-  });
-
-  it('borne le ratio de beatmatch à ±7.5%', () => {
-    expect(computeTargetPlaybackRate(120, 120, true, 0.075)).toBe(1);
-    expect(computeTargetPlaybackRate(113, 119, true, 0.075)).toBeCloseTo(0.9496, 3);
-    expect(computeTargetPlaybackRate(160, 100, true, 0.075)).toBe(1.075);
-  });
-
-  it('calcule un délai Echo-Out synchronisé au BPM et aligne le point mixInSec sur le beat', () => {
-    expect(computeEchoDelaySec(120, 0.5)).toBe(0.25);
-
-    const fromA = makeAnalysis(120, 0, '2A');
-    const toB = makeAnalysis(120, 0, '2A', 8);
-    const blendEntry = computeBeatAlignedEntrySec({
+  it('aligne l entrée de Deck B exactement (bars/2) mesures avant son Drop pour taper à 50%', () => {
+    const fromA = makeAnalysis(120, 0, '2A', 4, 16);
+    // Drop à 32s = 16 mesures à 120 BPM (barSec = 2s) -> pour 16 bars, entrée à 32 - 8*2 = 16s
+    const toB = makeAnalysis(120, 0, '7A', 8, 32);
+    const entry16 = computeBeatAlignedEntrySec({
       deckACurrentTime: 10.25,
       toDurationSec: 210,
       fromAnalysis: fromA,
       toAnalysis: toB,
-      strategy: 'harmonic_blend',
+      strategy: 'club_blend_16',
+      transitionBars: 16,
     });
-    expect(blendEntry).toBeCloseTo(8.25, 2);
+    expect(entry16).toBeCloseTo(16.25, 2);
 
     const cutEntry = computeBeatAlignedEntrySec({
       deckACurrentTime: 10.25,
@@ -129,31 +129,36 @@ describe('autoMixBot Autonomous DJ Brain & PLL', () => {
       fromAnalysis: fromA,
       toAnalysis: toB,
       strategy: 'echo_cut',
+      transitionBars: 2,
     });
     expect(cutEntry).toBe(0);
   });
 
-  it('construit un plan autonome et garantit la fin de transition avant la fin du morceau', () => {
-    const fromA = makeAnalysis(113, 0.1, '11A');
-    const toB = makeAnalysis(118, 0.2, '12A');
+  it('corrige la dérive de phase des kicks via PLL y compris en demi-temps (156 <-> 80 BPM)', () => {
+    const fromA = makeAnalysis(120, 0, '8A');
+    const toB = makeAnalysis(120, 0, '8A');
 
-    const normalPlan = buildTransitionPlan({
-      fromDeck: 'A',
-      toDeck: 'B',
-      config: defaultConfig,
-      fromDurationSec: 220,
-      fromAnalysis: fromA,
-      toAnalysis: toB,
-    });
+    expect(computePhaseLockRate(1, 10.002, 10.0, fromA, toB)).toBe(1);
+    const faster = computePhaseLockRate(1, 10.2, 10.1, fromA, toB);
+    expect(faster).toBeGreaterThan(1);
+    expect(faster).toBeLessThanOrEqual(1.05);
 
-    expect(normalPlan.strategy).toBe('harmonic_blend');
-    expect(normalPlan.bars).toBe(8);
-    expect(normalPlan.targetPlaybackRate).toBeCloseTo(113 / 118, 3);
-    expect(normalPlan.triggerAtSec + normalPlan.durationSec).toBeLessThanOrEqual(
-      fromA.cues.outroEndSec
-    );
+    // Demi-temps : 156 BPM * 0.5 = 78 BPM (beatSec = 60/78 = 0.7692s), comparé à 80 BPM (beatSec = 0.75s)
+    const from156 = makeAnalysis(156, 0, '8A');
+    const to80 = makeAnalysis(80, 0, '8A');
+    const lockedHalf = computePhaseLockRate(0.975, 0.7692, 0.65, from156, to80);
+    expect(lockedHalf).toBeGreaterThan(0.975);
+    expect(lockedHalf).toBeLessThanOrEqual(1.05);
+  });
 
-    // Même si mixOutSec est très tardif, triggerAtSec recule pour finir avant outroEndSec
+  it('borne le ratio de beatmatch à ±8.5% et garantit la fin avant outroEndSec', () => {
+    expect(computeTargetPlaybackRate(120, 120, true, 0.085)).toBe(1);
+    expect(computeTargetPlaybackRate(226, 113, true, 0.085)).toBe(1);
+    expect(computeTargetPlaybackRate(119, 127, true, 0.085)).toBeCloseTo(119 / 127, 3);
+    expect(computeEchoDelaySec(120, 0.5)).toBe(0.25);
+
+    const fromA = makeAnalysis(119, 0.1, '6A', 4, 16);
+    const toB = makeAnalysis(127, 0.2, '11A', 8, 32);
     const lateCueAnalysis: TrackAnalysis = {
       ...fromA,
       cues: {
@@ -162,7 +167,7 @@ describe('autoMixBot Autonomous DJ Brain & PLL', () => {
         outroEndSec: 210,
       },
     };
-    const clampedPlan = buildTransitionPlan({
+    const plan = buildTransitionPlan({
       fromDeck: 'A',
       toDeck: 'B',
       config: defaultConfig,
@@ -170,43 +175,42 @@ describe('autoMixBot Autonomous DJ Brain & PLL', () => {
       fromAnalysis: lateCueAnalysis,
       toAnalysis: toB,
     });
-    expect(clampedPlan.triggerAtSec + clampedPlan.durationSec).toBeLessThanOrEqual(
+    expect(plan.strategy).toBe('club_blend_16');
+    expect(plan.triggerAtSec + plan.durationSec).toBeLessThanOrEqual(
       lateCueAnalysis.cues.outroEndSec
     );
   });
 
-  it('génère des courbes avec véritable Bass-Kill HPF 250 Hz, creux vocal -7 dB et Echo-Out propre', () => {
-    const preSwap = computeTransitionCurves(0.25, 'harmonic_blend');
-    expect(preSwap.outBassCutHz).toBe(20);
-    expect(preSwap.inBassCutHz).toBe(250);
-    expect(preSwap.inVocalMidDb).toBe(-7);
-    expect(preSwap.outVocalMidDb).toBe(0);
+  it('exécute les courbes Club Blend (Bass-Kill 260 Hz, Swap vertical à 50%, Mashup Ride à 65%, sortie 90%)', () => {
+    const buildUp = computeTransitionCurves(0.25, 'club_blend_16');
+    expect(buildUp.outGain).toBe(1);
+    expect(buildUp.outBassCutHz).toBe(20);
+    expect(buildUp.inBassCutHz).toBe(260);
+    expect(buildUp.inVocalMidDb).toBe(-4);
 
-    const postSwap = computeTransitionCurves(0.75, 'harmonic_blend');
-    expect(postSwap.outBassCutHz).toBeGreaterThan(250);
-    expect(postSwap.inBassCutHz).toBe(20);
-    expect(postSwap.outVocalMidDb).toBe(-7);
-    expect(postSwap.inVocalMidDb).toBe(0);
-    expect(postSwap.outEchoSend).toBeGreaterThan(0);
+    const midSwap = computeTransitionCurves(0.5, 'club_blend_16');
+    expect(midSwap.outBassCutHz).toBeCloseTo(150, 0);
+    expect(midSwap.inBassCutHz).toBeCloseTo(140, 0);
 
-    const tightSwap = computeTransitionCurves(0.45, 'tight_swap');
-    expect(tightSwap.outBassCutHz).toBeGreaterThan(20);
-    expect(tightSwap.inBassCutHz).toBeLessThan(250);
+    const mashupRide = computeTransitionCurves(0.65, 'club_blend_16');
+    expect(mashupRide.outGain).toBeGreaterThan(0.85);
+    expect(mashupRide.outBassCutHz).toBe(280);
+    expect(mashupRide.inGain).toBe(1);
+    expect(mashupRide.inBassCutHz).toBe(20);
+    expect(mashupRide.outEchoSend).toBe(0);
 
-    const echoCutSweep = computeTransitionCurves(0.45, 'echo_cut');
-    expect(echoCutSweep.inGain).toBe(0);
-    expect(echoCutSweep.outEchoSend).toBeGreaterThan(0.6);
-    expect(echoCutSweep.outBassCutHz).toBeGreaterThan(1000);
+    const softExit = computeTransitionCurves(0.9, 'club_blend_16');
+    expect(softExit.outGain).toBeLessThan(0.5);
+    expect(softExit.outBassCutHz).toBeGreaterThan(450);
+    expect(softExit.outEchoSend).toBe(0.22);
 
-    const echoCutHandoff = computeTransitionCurves(0.5, 'echo_cut');
-    expect(echoCutHandoff.outGain).toBeLessThan(0.6);
-    expect(echoCutHandoff.inGain).toBeGreaterThan(0.4);
-    expect(echoCutHandoff.outEchoSend).toBeGreaterThan(0);
+    const echoSweep = computeTransitionCurves(0.45, 'echo_cut');
+    expect(echoSweep.inGain).toBe(0);
+    expect(echoSweep.outEchoSend).toBeGreaterThan(0.6);
 
-    const echoCutTail = computeTransitionCurves(0.75, 'echo_cut');
-    expect(echoCutTail.outGain).toBe(0);
-    expect(echoCutTail.outEchoSend).toBe(0);
-    expect(echoCutTail.inGain).toBe(1);
-    expect(echoCutTail.inBassCutHz).toBe(20);
+    const echoDone = computeTransitionCurves(0.75, 'echo_cut');
+    expect(echoDone.outGain).toBe(0);
+    expect(echoDone.outEchoSend).toBe(0);
+    expect(echoDone.inGain).toBe(1);
   });
 });

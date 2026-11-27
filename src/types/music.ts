@@ -11,14 +11,16 @@ export type AsyncState<T, E = string> =
 
 export type DeckId = 'A' | 'B';
 
-export type AutoStrategy = 'harmonic_blend' | 'tight_swap' | 'echo_cut';
+export type AutoStrategy = 'club_blend_16' | 'club_blend_8' | 'echo_cut';
 
 export interface AudioCuePoints {
   /** Début réel du signal utile (silence d'intro ignoré), en secondes */
   readonly introStartSec: number;
   /** Point d'entrée rythmique propre (avant la voix principale), en secondes */
   readonly mixInSec: number;
-  /** Point recommandé pour démarrer la transition avant chute d'énergie, en secondes */
+  /** Point exact du premier vrai drop basse / log-drum, en secondes */
+  readonly dropSec: number;
+  /** Point recommandé pour démarrer la transition dans le groove, en secondes */
   readonly mixOutSec: number;
   /** Fin réelle du signal utile (silence d'outro ignoré), en secondes */
   readonly outroEndSec: number;

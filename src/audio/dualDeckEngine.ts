@@ -645,8 +645,8 @@ export class DualDeckEngine {
 
     if (
       !force &&
-      duration >= 35 &&
-      activeDeck.audio.currentTime < Math.max(3, triggerAt - 25)
+      duration >= 40 &&
+      activeDeck.audio.currentTime < Math.max(3, triggerAt - 30)
     ) {
       return Promise.resolve();
     }
@@ -667,13 +667,20 @@ export class DualDeckEngine {
             Number.isFinite(otherDeck.audio.duration) && otherDeck.audio.duration > 0
               ? otherDeck.audio.duration
               : nextEntry.asset.durationSec;
-          const strategy = this.plannedTransition?.strategy ?? 'tight_swap';
+          const plan = this.plannedTransition;
+          const strategy = plan?.strategy ?? 'club_blend_8';
+          const bars = plan?.bars ?? 8;
+          const cues = nextEntry.asset.analysis?.cues;
+          const toIntro = cues?.introStartSec ?? 0;
+          const toDrop = cues?.dropSec ?? toIntro;
+          const toBarSec = nextEntry.asset.analysis?.barSec ?? 2;
+
           const baseCue =
             strategy === 'echo_cut'
-              ? (nextEntry.asset.analysis?.cues.introStartSec ?? 0)
-              : (nextEntry.asset.analysis?.cues.mixInSec ??
-                  nextEntry.asset.analysis?.cues.introStartSec ??
-                  0);
+              ? toIntro
+              : toDrop > toIntro + 1.5
+                ? Math.max(toIntro, toDrop - (bars / 2) * toBarSec)
+                : (cues?.mixInSec ?? toIntro);
           if (baseCue > 0.1 && baseCue < toDuration - 4) {
             otherDeck.audio.currentTime = baseCue;
           }
@@ -743,6 +750,7 @@ export class DualDeckEngine {
         fromAnalysis: fromDeck.entry?.asset.analysis,
         toAnalysis: nextEntry.asset.analysis,
         strategy: plan.strategy,
+        transitionBars: plan.bars,
       });
       if (
         entryCue > 0.05 &&
@@ -895,10 +903,10 @@ export class DualDeckEngine {
       fromDeck.echoSendGain?.gain.setTargetAtTime(curves.outEchoSend, now, 0.025);
       toDeck.echoSendGain?.gain.setTargetAtTime(curves.inEchoSend, now, 0.025);
 
-      // Verrouillage de phase PLL en temps réel (0% -> 52%), puis retour fluide vers le tempo natif (52% -> 100%)
+      // Verrouillage de phase PLL jusqu'au Bass-Swap (0% -> 48.5%), puis glissement de tempo imperceptible (51.5% -> 100%)
       if (this.plannedTransition.strategy !== 'echo_cut') {
         const targetRate = this.plannedTransition.targetPlaybackRate;
-        if (progress < 0.52) {
+        if (progress < 0.485) {
           const lockedRate = computePhaseLockRate(
             targetRate,
             fromDeck.audio.currentTime || 0,
@@ -909,8 +917,8 @@ export class DualDeckEngine {
           if (Math.abs(toDeck.audio.playbackRate - lockedRate) > 0.002) {
             toDeck.audio.playbackRate = lockedRate;
           }
-        } else if (targetRate !== 1) {
-          const ramp = (progress - 0.52) / 0.48;
+        } else if (progress >= 0.515 && targetRate !== 1) {
+          const ramp = (progress - 0.515) / 0.485;
           const toRate = targetRate + (1 - targetRate) * ramp;
           toDeck.audio.playbackRate = Number(toRate.toFixed(4));
 

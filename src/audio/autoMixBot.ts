@@ -34,6 +34,7 @@ export interface BeatAlignedEntryParams {
   readonly fromAnalysis?: TrackAnalysis;
   readonly toAnalysis?: TrackAnalysis;
   readonly strategy: AutoStrategy;
+  readonly transitionBars: number;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -131,11 +132,50 @@ export function sortTracksHarmonically<T>(
   return ordered.map((entry) => entry.item);
 }
 
+export function computeOctaveFoldedMatch(
+  fromBpm: number | undefined,
+  toBpm: number | undefined
+): {
+  readonly ratio: number;
+  readonly diffRatio: number;
+  readonly octaveScale: 0.5 | 1 | 2;
+} {
+  if (
+    fromBpm === undefined ||
+    toBpm === undefined ||
+    fromBpm <= 0 ||
+    toBpm <= 0
+  ) {
+    return { ratio: 1, diffRatio: 0, octaveScale: 1 };
+  }
+
+  const scales: readonly (0.5 | 1 | 2)[] = [0.5, 1, 2];
+  let bestScale: 0.5 | 1 | 2 = 1;
+  let bestRatio = fromBpm / toBpm;
+  let bestDiff = Math.abs(bestRatio - 1);
+
+  for (const scale of scales) {
+    const candidateRatio = (fromBpm * scale) / toBpm;
+    const diff = Math.abs(candidateRatio - 1);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestRatio = candidateRatio;
+      bestScale = scale;
+    }
+  }
+
+  return {
+    ratio: Number(bestRatio.toFixed(4)),
+    diffRatio: Number(bestDiff.toFixed(4)),
+    octaveScale: bestScale,
+  };
+}
+
 export function computeTargetPlaybackRate(
   fromBpm: number | undefined,
   toBpm: number | undefined,
   beatmatchEnabled: boolean,
-  maxShiftRatio: number
+  maxShiftRatio = 0.085
 ): number {
   if (
     !beatmatchEnabled ||
@@ -147,7 +187,7 @@ export function computeTargetPlaybackRate(
     return 1;
   }
 
-  const ratio = fromBpm / toBpm;
+  const { ratio } = computeOctaveFoldedMatch(fromBpm, toBpm);
   const boundedShift = clamp(maxShiftRatio, 0, 0.12);
   return Number(clamp(ratio, 1 - boundedShift, 1 + boundedShift).toFixed(4));
 }
@@ -171,32 +211,24 @@ export function chooseAutonomousStrategy(
   readonly reason: string;
 } {
   const safeDuration = Math.max(4, fromDurationSec);
-  const barSec =
+  const fromBarSec =
     fromAnalysis?.barSec ?? (60 / clamp(fromAnalysis?.bpm ?? 120, 78, 162)) * 4;
-
-  const capBars = (desiredBars: number, minBars: number): number => {
-    const maxAffordable = Math.floor((safeDuration * 0.45) / Math.max(0.5, barSec));
-    return Math.max(minBars, Math.min(desiredBars, Math.max(minBars, maxAffordable)));
-  };
 
   if (
     !fromAnalysis ||
     !toAnalysis ||
-    fromAnalysis.confidence < 0.35 ||
-    toAnalysis.confidence < 0.35
+    fromAnalysis.confidence < 0.28 ||
+    toAnalysis.confidence < 0.28
   ) {
     return {
       strategy: 'echo_cut',
-      bars: capBars(2, 2),
+      bars: 2,
       reason: 'Écho-cut sur rythme libre',
     };
   }
 
-  const bpmA = clamp(fromAnalysis.bpm, 78, 162);
-  const bpmB = clamp(toAnalysis.bpm, 78, 162);
-  const bpmDiffRatio = Math.abs(bpmA - bpmB) / Math.max(bpmA, bpmB);
-
-  if (bpmDiffRatio > 0.075) {
+  const { diffRatio } = computeOctaveFoldedMatch(fromAnalysis.bpm, toAnalysis.bpm);
+  if (diffRatio > 0.085) {
     return {
       strategy: 'echo_cut',
       bars: 2,
@@ -204,23 +236,31 @@ export function chooseAutonomousStrategy(
     };
   }
 
-  const harmonicScore = computeHarmonicCompatibility(
-    fromAnalysis.camelotKey,
-    toAnalysis.camelotKey
-  );
+  const toBarSec =
+    toAnalysis.barSec || (60 / clamp(toAnalysis.bpm, 78, 162)) * 4;
+  const toIntro = toAnalysis.cues.introStartSec ?? 0;
+  const toDrop = toAnalysis.cues.dropSec ?? toIntro;
+  const toDropLeadBars = (toDrop - toIntro) / Math.max(0.5, toBarSec);
 
-  if (harmonicScore >= 0.7 && bpmDiffRatio <= 0.05 && safeDuration >= 55) {
+  if (
+    safeDuration >= 90 &&
+    16 * fromBarSec <= safeDuration * 0.42 &&
+    toDropLeadBars >= 6.5
+  ) {
     return {
-      strategy: 'harmonic_blend',
-      bars: capBars(8, 4),
-      reason: 'Fondu harmonique calé au tempo',
+      strategy: 'club_blend_16',
+      bars: 16,
+      reason: 'Enchaînement 16 mesures sur le drop',
     };
   }
 
+  const maxAffordableBars = Math.floor((safeDuration * 0.45) / Math.max(0.5, fromBarSec));
+  const effectiveBars = 8 <= maxAffordableBars ? 8 : 4;
+
   return {
-    strategy: 'tight_swap',
-    bars: capBars(4, 2),
-    reason: 'Bascule rythmique rapide',
+    strategy: 'club_blend_8',
+    bars: effectiveBars,
+    reason: 'Enchaînement 8 mesures sur le tempo',
   };
 }
 
@@ -235,8 +275,9 @@ export function computePhaseLockRate(
     return Number(clamp(baseRate, 0.9, 1.12).toFixed(4));
   }
 
-  const beatSecA = 60 / clamp(fromAnalysis.bpm, 78, 162);
-  const beatSecB = 60 / clamp(toAnalysis.bpm, 78, 162);
+  const { octaveScale } = computeOctaveFoldedMatch(fromAnalysis.bpm, toAnalysis.bpm);
+  const beatSecA = 60 / clamp(fromAnalysis.bpm * octaveScale, 60, 220);
+  const beatSecB = 60 / clamp(toAnalysis.bpm, 60, 220);
 
   const relA = deckATime - fromAnalysis.firstBeatSec;
   const relB = deckBTime - toAnalysis.firstBeatSec;
@@ -263,20 +304,33 @@ export function computeBeatAlignedEntrySec(params: BeatAlignedEntryParams): numb
     fromAnalysis,
     toAnalysis,
     strategy,
+    transitionBars,
   } = params;
 
-  const baseEntry =
-    strategy === 'echo_cut'
-      ? (toAnalysis?.cues.introStartSec ?? 0)
-      : (toAnalysis?.cues.mixInSec ?? toAnalysis?.cues.introStartSec ?? 0);
-
+  const toIntro = toAnalysis?.cues.introStartSec ?? 0;
   const maxSafeEntry = Math.max(0, toDurationSec - 4);
-  if (strategy === 'echo_cut' || !fromAnalysis || !toAnalysis) {
+
+  if (strategy === 'echo_cut') {
+    return Number(clamp(toIntro, 0, maxSafeEntry).toFixed(3));
+  }
+
+  const toBarSec =
+    toAnalysis?.barSec ?? (60 / clamp(toAnalysis?.bpm ?? 120, 78, 162)) * 4;
+  const toDrop = toAnalysis?.cues.dropSec ?? toIntro;
+  const halfBars = transitionBars / 2;
+
+  const baseEntry =
+    toDrop > toIntro + 1.5
+      ? Math.max(toIntro, toDrop - halfBars * toBarSec)
+      : (toAnalysis?.cues.mixInSec ?? toIntro);
+
+  if (!fromAnalysis || !toAnalysis) {
     return Number(clamp(baseEntry, 0, maxSafeEntry).toFixed(3));
   }
 
-  const beatSecA = 60 / clamp(fromAnalysis.bpm, 78, 162);
-  const beatSecB = 60 / clamp(toAnalysis.bpm, 78, 162);
+  const { octaveScale } = computeOctaveFoldedMatch(fromAnalysis.bpm, toAnalysis.bpm);
+  const beatSecA = 60 / clamp(fromAnalysis.bpm * octaveScale, 60, 220);
+  const beatSecB = 60 / clamp(toAnalysis.bpm, 60, 220);
 
   const relA = Math.max(0, deckACurrentTime - fromAnalysis.firstBeatSec);
   const phaseA = (relA % beatSecA) / beatSecA;
@@ -339,7 +393,7 @@ export function buildTransitionPlan(
   const targetPlaybackRate =
     strategy === 'echo_cut' || !config.enabled
       ? 1
-      : computeTargetPlaybackRate(fromAnalysis?.bpm, toAnalysis?.bpm, true, 0.075);
+      : computeTargetPlaybackRate(fromAnalysis?.bpm, toAnalysis?.bpm, true, 0.085);
 
   const echoDelaySec = computeEchoDelaySec(fromAnalysis?.bpm, 0.5);
 
@@ -364,101 +418,71 @@ export function computeTransitionCurves(
 ): TransitionCurvePoint {
   const p = clamp(rawProgress, 0, 1);
 
-  if (strategy === 'harmonic_blend') {
-    // Fondu harmonique 8 mesures avec Bass-Kill HPF (250 Hz) et creux vocal (-7 dB à 1600 Hz)
-    const inGain = p < 0.42 ? Number(smoothStep(p / 0.42).toFixed(4)) : 1;
-    const outGain =
-      p <= 0.58
-        ? 1
-        : Number((1 - smoothStep((p - 0.58) / 0.42)).toFixed(4));
-
-    let outBassCutHz = 20;
-    let inBassCutHz = 250;
-    let outVocalMidDb = 0;
-    let inVocalMidDb = -7;
-
-    if (p < 0.42) {
-      outBassCutHz = 20;
-      inBassCutHz = 250;
-      outVocalMidDb = 0;
-      inVocalMidDb = -7;
-    } else if (p <= 0.58) {
-      const swap = smoothStep((p - 0.42) / 0.16);
-      outBassCutHz = Number((20 + swap * 230).toFixed(1));
-      inBassCutHz = Number((250 - swap * 230).toFixed(1));
-      outVocalMidDb = Number((-7 * swap).toFixed(2));
-      inVocalMidDb = Number((-7 * (1 - swap)).toFixed(2));
-    } else {
-      const exitRatio = (p - 0.58) / 0.42;
-      outBassCutHz = Number((250 + exitRatio * 340).toFixed(1));
-      inBassCutHz = 20;
-      outVocalMidDb = -7;
-      inVocalMidDb = 0;
+  if (strategy === 'club_blend_16' || strategy === 'club_blend_8') {
+    // Courbes exactes des transitions Club / Amapiano :
+    // 0 .. 48.5% : montée de Deck B avec Bass-Kill strict (260 Hz)
+    // 48.5% .. 51.5% : Bass-Swap VERTICAL au moment où le Drop de B explose
+    // 51.5% .. 78% : Mashup Ride (voix de A à 0.88 sur le nouveau drop de B)
+    // 78% .. 100% : sortie douce de A avec filtre HPF + queue Echo-Out
+    if (p < 0.485) {
+      const r = p / 0.485;
+      return {
+        outGain: 1,
+        inGain: Number(smoothStep(r).toFixed(4)),
+        outBassCutHz: 20,
+        inBassCutHz: 260,
+        outVocalMidDb: 0,
+        inVocalMidDb: -4,
+        outHighDb: 0,
+        inHighDb: p < 0.35 ? Number((-3 * (1 - p / 0.35)).toFixed(2)) : 0,
+        outEchoSend: 0,
+        inEchoSend: 0,
+      };
     }
 
-    const inHighDb = p < 0.32 ? Number((-4 * (1 - p / 0.32)).toFixed(2)) : 0;
-    const outHighDb = p > 0.68 ? Number((-6 * ((p - 0.68) / 0.32)).toFixed(2)) : 0;
-    const outEchoSend = p >= 0.72 && p <= 0.94 ? 0.24 : 0;
-
-    return {
-      outGain,
-      inGain,
-      outBassCutHz,
-      inBassCutHz,
-      outVocalMidDb,
-      inVocalMidDb,
-      outHighDb,
-      inHighDb,
-      outEchoSend,
-      inEchoSend: 0,
-    };
-  }
-
-  if (strategy === 'tight_swap') {
-    // Bascule rapide 4 mesures : entrée courte, swap basses vertical, sortie franche
-    const inGain = p < 0.35 ? Number(smoothStep(p / 0.35).toFixed(4)) : 1;
-    const outGain =
-      p <= 0.52
-        ? 1
-        : Number((1 - smoothStep((p - 0.52) / 0.48)).toFixed(4));
-
-    let outBassCutHz = 20;
-    let inBassCutHz = 250;
-    let outVocalMidDb = 0;
-    let inVocalMidDb = -7;
-
-    if (p < 0.35) {
-      outBassCutHz = 20;
-      inBassCutHz = 250;
-      outVocalMidDb = 0;
-      inVocalMidDb = -7;
-    } else if (p <= 0.52) {
-      const swap = smoothStep((p - 0.35) / 0.17);
-      outBassCutHz = Number((20 + swap * 230).toFixed(1));
-      inBassCutHz = Number((250 - swap * 230).toFixed(1));
-      outVocalMidDb = Number((-7 * swap).toFixed(2));
-      inVocalMidDb = Number((-7 * (1 - swap)).toFixed(2));
-    } else {
-      const exitRatio = (p - 0.52) / 0.48;
-      outBassCutHz = Number((250 + exitRatio * 420).toFixed(1));
-      inBassCutHz = 20;
-      outVocalMidDb = -7;
-      inVocalMidDb = 0;
+    if (p <= 0.515) {
+      const swap = (p - 0.485) / 0.03;
+      return {
+        outGain: 1,
+        inGain: 1,
+        outBassCutHz: Number((20 + swap * 260).toFixed(1)),
+        inBassCutHz: Number((260 - swap * 240).toFixed(1)),
+        outVocalMidDb: Number((-2 * swap).toFixed(2)),
+        inVocalMidDb: Number((-4 * (1 - swap)).toFixed(2)),
+        outHighDb: 0,
+        inHighDb: 0,
+        outEchoSend: 0,
+        inEchoSend: 0,
+      };
     }
 
-    const outHighDb = p > 0.6 ? Number((-6 * ((p - 0.6) / 0.4)).toFixed(2)) : 0;
-    const outEchoSend = p >= 0.65 && p <= 0.9 ? 0.28 : 0;
+    if (p <= 0.78) {
+      const rideRatio = (p - 0.515) / (0.78 - 0.515);
+      return {
+        outGain: Number((1 - rideRatio * 0.12).toFixed(4)),
+        inGain: 1,
+        outBassCutHz: 280,
+        inBassCutHz: 20,
+        outVocalMidDb: -2,
+        inVocalMidDb: 0,
+        outHighDb: 0,
+        inHighDb: 0,
+        outEchoSend: 0,
+        inEchoSend: 0,
+      };
+    }
 
+    const r = (p - 0.78) / 0.22;
     return {
-      outGain,
-      inGain,
-      outBassCutHz,
-      inBassCutHz,
-      outVocalMidDb,
-      inVocalMidDb,
-      outHighDb,
+      outGain: Number((0.88 * (1 - smoothStep(r))).toFixed(4)),
+      inGain: 1,
+      outBassCutHz: Number((280 + r * 440).toFixed(1)),
+      inBassCutHz: 20,
+      outVocalMidDb: Number((-2 - r * 5).toFixed(2)),
+      inVocalMidDb: 0,
+      outHighDb: Number((-6 * r).toFixed(2)),
       inHighDb: 0,
-      outEchoSend,
+      outEchoSend: p >= 0.82 && p <= 0.96 ? 0.22 : 0,
       inEchoSend: 0,
     };
   }

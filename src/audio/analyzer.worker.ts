@@ -105,7 +105,13 @@ function computeCuePoints(
   barSec: number
 ): AudioCuePoints {
   if (samples.length === 0 || sampleRate <= 0 || durationSec <= 0) {
-    return { introStartSec: 0, mixInSec: 0, mixOutSec: 0, outroEndSec: 0 };
+    return {
+      introStartSec: 0,
+      mixInSec: 0,
+      dropSec: 0,
+      mixOutSec: 0,
+      outroEndSec: 0,
+    };
   }
 
   const windowSize = Math.max(128, Math.floor(sampleRate * 0.1));
@@ -162,6 +168,7 @@ function computeCuePoints(
     return {
       introStartSec,
       mixInSec: introStartSec,
+      dropSec: introStartSec,
       mixOutSec: Math.min(mixOutFallback, Math.max(0, outroEndSec - 2)),
       outroEndSec,
     };
@@ -236,6 +243,15 @@ function computeCuePoints(
     bodyVocal /= bodyCount;
   }
 
+  const avgWindow = (arr: Float32Array, from: number, to: number): number => {
+    const lo = Math.max(0, from);
+    const hi = Math.min(numBars, to);
+    if (hi <= lo) return 0;
+    let sum = 0;
+    for (let i = lo; i < hi; i++) sum += arr[i] ?? 0;
+    return sum / (hi - lo);
+  };
+
   // Entrée rythmique propre dans [introStartSec, min(24, duration * 0.22)]
   let mixInSec = introStartSec;
   if (durationSec >= 35 && numBars >= 8) {
@@ -263,9 +279,49 @@ function computeCuePoints(
     }
   }
 
-  // Choix musical autonome du point de mixOutSec aligné sur les phrases
+  // Détection du premier vrai Drop (entrée soudaine des basses / log-drums)
+  let dropSec = introStartSec;
+  if (durationSec >= 40 && numBars >= 12) {
+    const maxDropBar = Math.min(
+      numBars - 6,
+      Math.floor(Math.min(75, durationSec * 0.42) / safeBarSec)
+    );
+    let bestDropScore = 0;
+    let bestDropBar = -1;
+
+    for (let b = 2; b <= maxDropBar; b++) {
+      const prevAvgBass = avgWindow(bassRms, Math.max(0, b - 4), b);
+      const nextAvgBass = avgWindow(bassRms, b, b + 4);
+      const nextAvgTotal = avgWindow(totalRms, b, b + 4);
+      const bassJump = (nextAvgBass - prevAvgBass) / Math.max(1e-4, bodyBass);
+
+      if (
+        bassJump >= 0.25 &&
+        nextAvgBass >= bodyBass * 0.72 &&
+        nextAvgTotal >= bodyTotal * 0.65
+      ) {
+        const alignBonus = b % 8 === 0 ? 0.65 : b % 4 === 0 ? 0.4 : 0;
+        const score =
+          bassJump * 2.2 +
+          (nextAvgBass / Math.max(1e-4, bodyBass)) * 0.6 +
+          alignBonus;
+        if (score > bestDropScore) {
+          bestDropScore = score;
+          bestDropBar = b;
+        }
+      }
+    }
+
+    if (bestDropBar >= 2) {
+      dropSec = Number(
+        Math.max(introStartSec, firstBeatSec + bestDropBar * safeBarSec).toFixed(2)
+      );
+    }
+  }
+
+  // Choix musical autonome du point de mixOutSec sur une frontière de phrase 8 mesures encore énergique
   let mixOutSec: number;
-  if (durationSec < 48 || numBars < 16) {
+  if (durationSec < 50 || numBars < 16) {
     const targetT = outroEndSec - Math.max(8, 4 * safeBarSec);
     const stepBars = Math.max(1, Math.round((targetT - firstBeatSec) / (4 * safeBarSec))) * 4;
     const candidate = firstBeatSec + stepBars * safeBarSec;
@@ -273,9 +329,12 @@ function computeCuePoints(
       Math.max(introStartSec + 4, Math.min(outroEndSec - 4, candidate)).toFixed(2)
     );
   } else {
-    const minOutTime = outroEndSec * 0.58;
-    const maxLead = Math.max(12, Math.min(8 * safeBarSec, durationSec * 0.25));
-    const maxOutTime = Math.max(minOutTime + safeBarSec, outroEndSec - maxLead);
+    const maxLead = Math.max(16, Math.min(16 * safeBarSec, durationSec * 0.34));
+    const maxOutTime = Math.max(introStartSec + 6 * safeBarSec, outroEndSec - maxLead);
+    let minOutTime = outroEndSec * 0.54;
+    if (maxOutTime <= minOutTime) {
+      minOutTime = Math.max(introStartSec + 4 * safeBarSec, maxOutTime - 8 * safeBarSec);
+    }
 
     let bestScore = -Infinity;
     let bestBar = Math.max(
@@ -286,15 +345,6 @@ function computeCuePoints(
       )
     );
 
-    const avgWindow = (arr: Float32Array, from: number, to: number): number => {
-      const lo = Math.max(0, from);
-      const hi = Math.min(numBars, to);
-      if (hi <= lo) return 0;
-      let sum = 0;
-      for (let i = lo; i < hi; i++) sum += arr[i] ?? 0;
-      return sum / (hi - lo);
-    };
-
     for (let b = 4; b <= numBars - 2; b++) {
       const t = firstBeatSec + b * safeBarSec;
       if (t < minOutTime || t > maxOutTime) continue;
@@ -302,36 +352,30 @@ function computeCuePoints(
       const prev4Total = avgWindow(totalRms, b - 4, b);
       const next4Total = avgWindow(totalRms, b, b + 4);
       const next4Bass = avgWindow(bassRms, b, b + 4);
+      const next8Total = avgWindow(totalRms, b, b + 8);
+      const next8Bass = avgWindow(bassRms, b, b + 8);
       const prev4Vocal = avgWindow(vocalRms, b - 4, b);
       const next4Vocal = avgWindow(vocalRms, b, b + 4);
 
-      const energyStep = Math.max(
-        0,
-        (prev4Total - next4Total) / Math.max(1e-4, bodyTotal)
-      );
-      const vocalDrop = Math.max(
-        0,
-        (prev4Vocal - next4Vocal) / Math.max(1e-4, bodyVocal)
-      );
-      const vocalClearance =
-        1 - Math.min(1.2, next4Vocal / Math.max(1e-4, bodyVocal));
       const grooveAlive =
-        next4Bass >= bodyBass * 0.35 && next4Total >= bodyTotal * 0.3
-          ? 1.0
-          : -1.5;
+        next8Bass >= bodyBass * 0.48 && next8Total >= bodyTotal * 0.48
+          ? 1.6
+          : next4Bass >= bodyBass * 0.35
+            ? 0.4
+            : -2.0;
+      const sectionBoundary = Math.min(
+        1.2,
+        Math.abs(next4Total - prev4Total) / Math.max(1e-4, bodyTotal) +
+          (Math.max(0, prev4Vocal - next4Vocal) / Math.max(1e-4, bodyVocal)) * 0.7
+      );
       const phraseAlign =
-        b % 8 === 0 ? 1.1 : b % 4 === 0 ? 0.75 : b % 2 === 0 ? 0.2 : -0.4;
+        b % 8 === 0 ? 1.5 : b % 4 === 0 ? 0.85 : b % 2 === 0 ? 0.1 : -0.6;
       const posFrac = t / Math.max(1, outroEndSec);
       const positionPrior =
-        Math.exp(-Math.pow((posFrac - 0.78) / 0.14, 2)) * 0.9;
+        Math.exp(-Math.pow((posFrac - 0.72) / 0.14, 2)) * 1.1;
 
       const score =
-        energyStep * 1.4 +
-        vocalDrop * 1.8 +
-        vocalClearance * 1.2 +
-        grooveAlive * 1.1 +
-        phraseAlign +
-        positionPrior;
+        grooveAlive + sectionBoundary * 1.1 + phraseAlign + positionPrior;
 
       if (score > bestScore) {
         bestScore = score;
@@ -348,6 +392,7 @@ function computeCuePoints(
   return {
     introStartSec,
     mixInSec: Math.min(mixInSec, Math.max(introStartSec, outroEndSec - 8)),
+    dropSec: Math.min(dropSec, Math.max(introStartSec, outroEndSec - 8)),
     mixOutSec,
     outroEndSec,
   };
@@ -652,7 +697,7 @@ self.onmessage = (event: MessageEvent<AnalyzerWorkerRequest>) => {
   const response: AnalyzerWorkerResponse = {
     id,
     analysis: {
-      analysisVersion: 2,
+      analysisVersion: 3,
       bpm,
       confidence,
       firstBeatSec,

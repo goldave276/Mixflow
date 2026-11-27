@@ -148,9 +148,9 @@ export function App() {
         }
         await refreshQuota();
 
-        // Re-analyser silencieusement les fichiers déjà en cache s'ils n'ont pas encore l'analyse v2 (phrases/voix)
+        // Re-analyser silencieusement les fichiers déjà en cache s'ils n'ont pas encore l'analyse v3 (drop + mashup)
         const assetsNeedingUpgrade = loadedAssets.filter(
-          (a) => (a.analysis?.analysisVersion ?? 0) < 2
+          (a) => (a.analysis?.analysisVersion ?? 0) < 3
         );
         if (assetsNeedingUpgrade.length > 0 && !cancelled) {
           const upgraded = [...loadedAssets];
