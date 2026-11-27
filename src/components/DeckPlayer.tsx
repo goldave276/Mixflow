@@ -5,11 +5,13 @@ import {
   resolveFilterFrequencies,
   type DjFxState,
 } from '../audio/djFx';
-import type {
-  CompletedTransitionContext,
-  FeedbackRating,
-  FeedbackTag,
-  TransitionFeedbackRecord,
+import {
+  FEEDBACK_TAG_LABELS,
+  MIN_TRAINING_SAMPLES,
+  type CompletedTransitionContext,
+  type FeedbackRating,
+  type FeedbackTag,
+  type TransitionFeedbackRecord,
 } from '../audio/engine/ai/feedbackDataset';
 import type { EngineState } from '../audio/dualDeckEngine';
 import type { RepeatMode } from '../audio/queueOrder';
@@ -46,6 +48,13 @@ const REPEAT_LABELS: Readonly<Record<RepeatMode, string>> = {
   one: 'Répéter : un titre',
 };
 
+const QUICK_FEEDBACK_TAGS: readonly FeedbackTag[] = [
+  'vocal_clash',
+  'too_fast',
+  'bad_timing',
+  'wrong_strategy',
+];
+
 function formatTime(totalSec: number): string {
   if (!Number.isFinite(totalSec) || totalSec <= 0) return '0:00';
   const rounded = Math.floor(totalSec);
@@ -76,6 +85,7 @@ export function DeckPlayer({
 }: DeckPlayerProps) {
   const [showFx, setShowFx] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [dismissedTransitionId, setDismissedTransitionId] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeDeck = engineState.decks[engineState.activeDeck];
   const nextEntry =
@@ -102,6 +112,22 @@ export function DeckPlayer({
     activeDeck.durationSec > 0
       ? Math.min(1, Math.max(0, activeDeck.currentTimeSec / activeDeck.durationSec))
       : 0;
+
+  const lastTransition = engineState.lastCompletedTransition;
+  const lastTransitionRecord = lastTransition
+    ? (feedbackRecords.find((r) => r.id === lastTransition.transitionId) ?? null)
+    : null;
+  const showQuickFeedback =
+    lastTransition !== null && dismissedTransitionId !== lastTransition.transitionId;
+
+  const handleToggleQuickTag = (tag: FeedbackTag) => {
+    if (!lastTransition) return;
+    const currentTags = lastTransitionRecord?.tags ?? [];
+    const nextTags = currentTags.includes(tag)
+      ? currentTags.filter((t) => t !== tag)
+      : [...currentTags, tag];
+    onRateTransition(lastTransition, 'bad', nextTags);
+  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -199,6 +225,79 @@ export function DeckPlayer({
           </div>
         </div>
       </div>
+
+      {showQuickFeedback && lastTransition && (
+        <div
+          className="quick-feedback-bar"
+          role="region"
+          aria-label="Noter la dernière transition AutoMix"
+        >
+          <div className="quick-feedback-row">
+            <span className="quick-feedback-label">
+              Transition ({lastTransition.decision.strategy}) · {feedbackRecords.length}/
+              {MIN_TRAINING_SAMPLES}
+            </span>
+            <div className="quick-feedback-actions">
+              <button
+                type="button"
+                className={`btn btn-secondary btn-sm mode-toggle ${
+                  lastTransitionRecord?.rating === 'good' ? 'active' : ''
+                }`}
+                aria-pressed={lastTransitionRecord?.rating === 'good'}
+                aria-label="Noter cette transition comme propre"
+                onClick={() => onRateTransition(lastTransition, 'good', [])}
+              >
+                👍
+              </button>
+              <button
+                type="button"
+                className={`btn btn-secondary btn-sm mode-toggle ${
+                  lastTransitionRecord?.rating === 'bad' ? 'active' : ''
+                }`}
+                aria-pressed={lastTransitionRecord?.rating === 'bad'}
+                aria-label="Noter cette transition comme à revoir"
+                onClick={() =>
+                  onRateTransition(
+                    lastTransition,
+                    'bad',
+                    lastTransitionRecord?.tags ?? []
+                  )
+                }
+              >
+                👎
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                aria-label="Masquer la notation"
+                title="Masquer"
+                onClick={() => setDismissedTransitionId(lastTransition.transitionId)}
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+
+          {lastTransitionRecord?.rating === 'bad' && (
+            <div className="diag-formats-grid">
+              {QUICK_FEEDBACK_TAGS.map((tag) => {
+                const active = lastTransitionRecord.tags.includes(tag);
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    className={`btn btn-secondary btn-sm mode-toggle ${active ? 'active' : ''}`}
+                    aria-pressed={active}
+                    onClick={() => handleToggleQuickTag(tag)}
+                  >
+                    {FEEDBACK_TAG_LABELS[tag]}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       <canvas
         ref={canvasRef}

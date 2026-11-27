@@ -194,6 +194,10 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
 - Création de `docs/QA_GAPLESS_LIMITS.md` documentant les limites navigateur (événement `ended`, padding MP3/AAC, compromis RAM mobile `HTMLAudioElement` vs `AudioBuffer`).
 - Case Phase 1 « Valider le gapless / documenter les limites du décodage navigateur » cochée dans `task.md`.
 
+### 27/11/2026 — Barre rapide 👍 / 👎 sur le lecteur principal (Phase 8.1)
+
+- Ajout d’une barre rapide dans `DeckPlayer.tsx` qui apparaît dès qu’une transition AutoMix se termine : notation directe `👍` / `👎`, compteur `N/150`, tags de défaut en 1 clic après `👎` et masquage `✕` (synchronisée avec le panneau `🩺 Diagnostic` et l’export JSONL).
+
 #### Checklist QA manuelle à exécuter (navigateur cible, fichiers réels)
 
 1. Volume : 0 % silencieux, 100 % sans clipping, valeur conservée après rechargement.
