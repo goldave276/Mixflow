@@ -1,0 +1,161 @@
+import type { TrackAnalysis } from '../types/music';
+import type {
+  AnalyzerWorkerRequest,
+  AnalyzerWorkerResponse,
+} from './analyzer.worker';
+
+const TARGET_ANALYSIS_SAMPLE_RATE = 11025;
+
+let sharedWorker: Worker | null = null;
+let jobSeq = 0;
+
+function getAnalyzerWorker(): Worker {
+  if (!sharedWorker) {
+    sharedWorker = new Worker(new URL('./analyzer.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+  }
+  return sharedWorker;
+}
+
+function buildFallbackAnalysis(durationSec: number): TrackAnalysis {
+  const safeDuration = Math.max(1, durationSec);
+  const leadOut = Math.min(12, Math.max(6, safeDuration * 0.3));
+  return {
+    bpm: 120,
+    confidence: 0.25,
+    cues: {
+      introStartSec: 0,
+      mixOutSec: Number(Math.max(2, safeDuration - leadOut).toFixed(2)),
+      outroEndSec: Number(safeDuration.toFixed(2)),
+    },
+    waveformPeaks: new Array<number>(64).fill(0.45),
+  };
+}
+
+function extractDurationFromElement(blob: Blob): Promise<number> {
+  return new Promise<number>((resolve) => {
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio();
+    const cleanup = () => {
+      audio.src = '';
+      URL.revokeObjectURL(url);
+    };
+    audio.preload = 'metadata';
+    audio.onloadedmetadata = () => {
+      const d = Number.isFinite(audio.duration) ? audio.duration : 0;
+      cleanup();
+      resolve(d);
+    };
+    audio.onerror = () => {
+      cleanup();
+      resolve(0);
+    };
+    audio.src = url;
+  });
+}
+
+function downsampleBufferToMono(audioBuffer: AudioBuffer): {
+  readonly samples: Float32Array;
+  readonly sampleRate: number;
+} {
+  const channels = audioBuffer.numberOfChannels;
+  const sourceLength = audioBuffer.length;
+  const sourceRate = audioBuffer.sampleRate;
+  const step = Math.max(1, Math.floor(sourceRate / TARGET_ANALYSIS_SAMPLE_RATE));
+  const outSampleRate = sourceRate / step;
+  const outLength = Math.floor(sourceLength / step);
+  const out = new Float32Array(outLength);
+
+  const channelData: Float32Array[] = [];
+  for (let c = 0; c < channels; c++) {
+    channelData.push(audioBuffer.getChannelData(c));
+  }
+
+  for (let i = 0; i < outLength; i++) {
+    const srcIdx = i * step;
+    let sum = 0;
+    for (let c = 0; c < channels; c++) {
+      sum += channelData[c]?.[srcIdx] ?? 0;
+    }
+    out[i] = sum / Math.max(1, channels);
+  }
+
+  return { samples: out, sampleRate: outSampleRate };
+}
+
+function runWorkerAnalysis(
+  samples: Float32Array,
+  sampleRate: number,
+  durationSec: number
+): Promise<TrackAnalysis> {
+  return new Promise<TrackAnalysis>((resolve, reject) => {
+    const worker = getAnalyzerWorker();
+    const jobId = `job_${++jobSeq}`;
+
+    const onMessage = (event: MessageEvent<AnalyzerWorkerResponse>) => {
+      if (event.data.id !== jobId) return;
+      cleanup();
+      resolve(event.data.analysis);
+    };
+
+    const onError = (err: ErrorEvent) => {
+      cleanup();
+      reject(new Error(err.message || 'Erreur Worker d’analyse audio'));
+    };
+
+    const cleanup = () => {
+      worker.removeEventListener('message', onMessage);
+      worker.removeEventListener('error', onError);
+    };
+
+    worker.addEventListener('message', onMessage);
+    worker.addEventListener('error', onError);
+
+    const payload: AnalyzerWorkerRequest = {
+      id: jobId,
+      samples,
+      sampleRate,
+      durationSec,
+    };
+
+    // Transfère le buffer en zero-copy pour libérer la RAM du thread principal immédiatement
+    worker.postMessage(payload, [samples.buffer]);
+  });
+}
+
+export async function analyzeAudioBlob(blob: Blob): Promise<{
+  readonly durationSec: number;
+  readonly analysis: TrackAnalysis;
+}> {
+  let decodeCtx: AudioContext | null = null;
+  try {
+    const arrayBuffer = await blob.arrayBuffer();
+    const AudioCtx = window.AudioContext;
+    if (!AudioCtx) {
+      const durationSec = await extractDurationFromElement(blob);
+      return { durationSec, analysis: buildFallbackAnalysis(durationSec) };
+    }
+
+    decodeCtx = new AudioCtx();
+    const decoded = await decodeCtx.decodeAudioData(arrayBuffer);
+    const durationSec = Number(decoded.duration.toFixed(2));
+    const { samples, sampleRate } = downsampleBufferToMono(decoded);
+    const analysis = await runWorkerAnalysis(samples, sampleRate, durationSec);
+    return { durationSec, analysis };
+  } catch {
+    const durationSec = await extractDurationFromElement(blob);
+    return {
+      durationSec: Number(durationSec.toFixed(2)),
+      analysis: buildFallbackAnalysis(durationSec),
+    };
+  } finally {
+    if (decodeCtx) {
+      try {
+        await decodeCtx.close();
+      } catch {
+        // Ignorer la fermeture si déjà fermée
+      }
+    }
+  }
+}
