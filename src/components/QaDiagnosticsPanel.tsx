@@ -1,10 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import {
   computeDatasetSummary,
-  FEEDBACK_TAG_LABELS,
-  type CompletedTransitionContext,
-  type FeedbackRating,
-  type FeedbackTag,
   type TransitionFeedbackRecord,
 } from '../audio/engine/ai/feedbackDataset';
 import { browserCanPlayType, probeFormatSupport } from '../audio/formatSupport';
@@ -13,34 +9,18 @@ import type { BotTransitionPlan, DeckSnapshot } from '../types/music';
 export interface QaDiagnosticsPanelProps {
   readonly activeDeck: DeckSnapshot;
   readonly transition: BotTransitionPlan | null;
-  readonly lastCompletedTransition: CompletedTransitionContext | null;
   readonly feedbackRecords: readonly TransitionFeedbackRecord[];
-  readonly onRateTransition: (
-    context: CompletedTransitionContext,
-    rating: FeedbackRating,
-    tags: readonly FeedbackTag[]
-  ) => void;
   readonly onExportDataset: () => void;
   readonly onClearDataset: () => void;
 }
 
-const ALL_TAGS: readonly FeedbackTag[] = [
-  'vocal_clash',
-  'too_fast',
-  'bad_timing',
-  'wrong_strategy',
-];
-
 export function QaDiagnosticsPanel({
   activeDeck,
   transition,
-  lastCompletedTransition,
   feedbackRecords,
-  onRateTransition,
   onExportDataset,
   onClearDataset,
 }: QaDiagnosticsPanelProps) {
-  const [selectedTags, setSelectedTags] = useState<readonly FeedbackTag[]>([]);
   const formatReport = useMemo(
     () => Array.from(probeFormatSupport(browserCanPlayType()).entries()),
     []
@@ -49,19 +29,6 @@ export function QaDiagnosticsPanel({
     () => computeDatasetSummary(feedbackRecords),
     [feedbackRecords]
   );
-  const existingRating = useMemo(() => {
-    if (!lastCompletedTransition) return null;
-    return (
-      feedbackRecords.find((r) => r.id === lastCompletedTransition.transitionId) ??
-      null
-    );
-  }, [feedbackRecords, lastCompletedTransition]);
-
-  const toggleTag = (tag: FeedbackTag) => {
-    setSelectedTags((prev) =>
-      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
-    );
-  };
 
   const pitchShiftPct = transition
     ? `${transition.targetPlaybackRate >= 1 ? '+' : ''}${((transition.targetPlaybackRate - 1) * 100).toFixed(2)} %`
@@ -164,62 +131,9 @@ export function QaDiagnosticsPanel({
           )}
         </div>
 
-        {lastCompletedTransition ? (
-          <div className="diag-feedback-box">
-            <p className="diag-reason">
-              Dernière transition : <strong>{lastCompletedTransition.fromLabel}</strong> →{' '}
-              <strong>{lastCompletedTransition.toLabel}</strong> (
-              {lastCompletedTransition.decision.strategy})
-            </p>
-
-            <div className="diag-formats-grid">
-              {ALL_TAGS.map((tag) => {
-                const active = selectedTags.includes(tag);
-                return (
-                  <button
-                    key={tag}
-                    type="button"
-                    className={`btn btn-secondary btn-sm mode-toggle ${active ? 'active' : ''}`}
-                    aria-pressed={active}
-                    onClick={() => toggleTag(tag)}
-                  >
-                    {FEEDBACK_TAG_LABELS[tag]}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="upload-bar">
-              <button
-                type="button"
-                className={`btn btn-secondary btn-sm mode-toggle ${
-                  existingRating?.rating === 'good' ? 'active' : ''
-                }`}
-                onClick={() => {
-                  onRateTransition(lastCompletedTransition, 'good', []);
-                  setSelectedTags([]);
-                }}
-              >
-                👍 Propre
-              </button>
-              <button
-                type="button"
-                className={`btn btn-secondary btn-sm mode-toggle ${
-                  existingRating?.rating === 'bad' ? 'active' : ''
-                }`}
-                onClick={() =>
-                  onRateTransition(lastCompletedTransition, 'bad', selectedTags)
-                }
-              >
-                👎 À revoir
-              </button>
-            </div>
-          </div>
-        ) : (
-          <p className="diag-empty">
-            Laisse une transition AutoMix se terminer pour la noter (👍 / 👎) et alimenter le dataset d’entraînement.
-          </p>
-        )}
+        <p className="diag-reason">
+          Notation 👍 / 👎 et tags directement dans la barre en haut du lecteur.
+        </p>
 
         <div className="upload-bar">
           <button

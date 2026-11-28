@@ -6,6 +6,7 @@ import {
   type DjFxState,
 } from '../audio/djFx';
 import {
+  ACTIVE_FEEDBACK_TAGS,
   FEEDBACK_TAG_LABELS,
   MIN_TRAINING_SAMPLES,
   type CompletedTransitionContext,
@@ -47,13 +48,6 @@ const REPEAT_LABELS: Readonly<Record<RepeatMode, string>> = {
   all: 'Répéter : tout',
   one: 'Répéter : un titre',
 };
-
-const QUICK_FEEDBACK_TAGS: readonly FeedbackTag[] = [
-  'vocal_clash',
-  'too_fast',
-  'bad_timing',
-  'wrong_strategy',
-];
 
 function formatTime(totalSec: number): string {
   if (!Number.isFinite(totalSec) || totalSec <= 0) return '0:00';
@@ -234,8 +228,7 @@ export function DeckPlayer({
         >
           <div className="quick-feedback-row">
             <span className="quick-feedback-label">
-              Transition ({lastTransition.decision.strategy}) · {feedbackRecords.length}/
-              {MIN_TRAINING_SAMPLES}
+              {lastTransition.decision.strategy} · {feedbackRecords.length}/{MIN_TRAINING_SAMPLES}
             </span>
             <div className="quick-feedback-actions">
               <button
@@ -278,9 +271,17 @@ export function DeckPlayer({
             </div>
           </div>
 
+          <div className="quick-feedback-meta">
+            Fenêtre {lastTransition.decision.durationSec.toFixed(1)} s ({lastTransition.decision.bars} m)
+            {' · '}A {Math.round(lastTransition.decision.triggerFraction * 100)} % (
+            {formatTime(lastTransition.decision.triggerAtSec)})
+            {' · '}B {formatTime(lastTransition.decision.entrySec)}
+            {' · '}Voix {Math.round(lastTransition.features.vocalCollisionProb * 100)} %
+          </div>
+
           {lastTransitionRecord?.rating === 'bad' && (
             <div className="diag-formats-grid">
-              {QUICK_FEEDBACK_TAGS.map((tag) => {
+              {ACTIVE_FEEDBACK_TAGS.map((tag) => {
                 const active = lastTransitionRecord.tags.includes(tag);
                 return (
                   <button
@@ -604,9 +605,7 @@ export function DeckPlayer({
         <QaDiagnosticsPanel
           activeDeck={activeDeck}
           transition={engineState.transition}
-          lastCompletedTransition={engineState.lastCompletedTransition}
           feedbackRecords={feedbackRecords}
-          onRateTransition={onRateTransition}
           onExportDataset={onExportDataset}
           onClearDataset={onClearDataset}
         />

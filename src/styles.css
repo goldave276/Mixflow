@@ -1078,12 +1078,6 @@ button:disabled {
   color: var(--accent-danger);
 }
 
-.diag-feedback-box {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .quick-feedback-bar {
   display: flex;
   flex-direction: column;
@@ -1106,6 +1100,13 @@ button:disabled {
   font-size: 0.78rem;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
+}
+
+.quick-feedback-meta {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
 }
 
 .quick-feedback-actions {

@@ -204,6 +204,18 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
 - `decisionEngine.ts` : seuil `minBpmConf = diffRatio <= 0.03 ? 0.30 : 0.42`, et `reverb_tail` réservé aux morceaux acoustiques (`acousticAvg >= 0.5`) ou très dynamiques peu dansants (`dynamicAvg >= 12 && danceAvg < 0.5`).
 - Test de non-régression ajouté dans `aiDecisionAndGenres.integration.test.ts`.
 
+### 28/11/2026 — Recalibrage AutoMix v7 (41 transitions JSONL) + Notations 5 critères + Nettoyage Diagnostic
+
+- **Analyse des 41 transitions réelles** (`mixflow-ai-dataset-2026-11-27 (1).jsonl` et `mixflow-ai-dataset-2026-11-28.jsonl` : 8 `good` / 33 `bad`, dont ~19 `too_fast`, ~16 `wrong_strategy`, ~14 `vocal_clash`, ~10 `bad_timing`) :
+  - **Collision vocale & Voice Ducking EQ** (`vocalDetector.ts`, `transitionCurves.ts`) : normalisation vocale hors sous-basses (`nonBassRms`), réévaluation de `estimateVocalCollisionProbability` (moyenne 55 % + quartile pic 45 %), abaissement du seuil Voice Ducking (`0.25 → 0.18`, creux `-7.5 dB` appliqué aussi sur `energy_lift` et `energy_drop`).
+  - **Stratégie & Fenêtre** (`decisionEngine.ts`, `mlPredictor.ts`) : plancher `bpmConfidence` à `0.18` sur paires quasi-identiques (`diffRatio <= 0.025`), garde combinée global+local (`effectiveEnergyDelta`) anti faux `energy_drop`, sélection de mesures adaptative (`pickMusicalBars`, plancher `>= 10 s` sur titres `>= 90 s`, `beatmatch_blend` 16 mesures réservé aux paires sans risque vocal `<= 0.18`), et fenêtre `findBestInstrumentalLoopWindow` élargie à `±4` mesures.
+  - **Déclenchement chez A & Début chez B** (`structure.ts`, `mlPredictor.ts`, `decisionEngine.ts`) : sortie `triggerAtSec` bornée à `[60 %, 82 %]` sur titres `>= 90 s` (fini `0.52` et `0.93`), `dropSec` plafonné à `<= 44 s` et `entrySec` borné à `<= 20 s` (`<= 12 s` hors beatmatch) avec contrôle des 6 s suivantes sans voix (fini les sauts à `34–51 s`).
+  - **Version MIR** : `ANALYSIS_VERSION` incrémentée (`6 → 7`) pour réanalyser automatiquement le cache PC & PWA mobile.
+- **UI d'entraînement & Diagnostic** (`feedbackDataset.ts`, `DeckPlayer.tsx`, `QaDiagnosticsPanel.tsx`, `AI_DATASET_AND_METRICS.md`) :
+  - Barre d'en haut enrichie avec les métriques compactes (`Fenêtre`, `A`, `B`, `Voix`) et les 5 tags actifs (`wrong_strategy`, `bad_window`, `bad_trigger_a`, `bad_entry_b`, `vocal_clash`), rétrocompatibles avec les anciens tags `too_fast` / `bad_timing`.
+  - Suppression de la grille de notation en doublon dans `QaDiagnosticsPanel.tsx` (seuls le résumé chiffré et `↓ Export JSONL` / `Vider` restent dans Diagnostic).
+- **Vérification** : `npm run build` (`tsc --noEmit && vite build`) OK ; `npm test` **14 fichiers / 90 tests** verts.
+
 #### Checklist QA manuelle à exécuter (navigateur cible, fichiers réels)
 
 1. Volume : 0 % silencieux, 100 % sans clipping, valeur conservée après rechargement.

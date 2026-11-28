@@ -22,9 +22,11 @@ export function computeDspAutomation(
   const p = clamp(rawProgress, 0, 1);
   const vocalRisk = clamp(vocalCollisionProb, 0, 1);
   // Creux additionnel sur la bande vocale (1.6 kHz) pour la piste en second plan
-  // dès que le risque de collision vocale dépasse 25 % (0 -> -6 dB max).
+  // dès que le risque de collision vocale dépasse 18 % (0 -> -7.5 dB max).
   const vocalDuckDb =
-    vocalRisk > 0.25 ? Number((-6 * clamp((vocalRisk - 0.25) / 0.55, 0, 1)).toFixed(2)) : 0;
+    vocalRisk > 0.18
+      ? Number((-7.5 * clamp((vocalRisk - 0.18) / 0.52, 0, 1)).toFixed(2))
+      : 0;
 
   const applyVoiceDucking = (pt: DspAutomationPoint): DspAutomationPoint => {
     if (vocalDuckDb === 0) return pt;
@@ -34,8 +36,8 @@ export function computeDspAutomation(
     const extraOutMid = vocalDuckDb * swap;
     return {
       ...pt,
-      inMidDb: Number(clamp(pt.inMidDb + extraInMid, -12, 0).toFixed(2)),
-      outMidDb: Number(clamp(pt.outMidDb + extraOutMid, -12, 0).toFixed(2)),
+      inMidDb: Number(clamp(pt.inMidDb + extraInMid, -14, 0).toFixed(2)),
+      outMidDb: Number(clamp(pt.outMidDb + extraOutMid, -14, 0).toFixed(2)),
     };
   };
 
@@ -234,7 +236,7 @@ export function computeDspAutomation(
       // Construction montante équilibrée, puis bascule lissée sur 55..63% vers le drop de B
       if (p < 0.55) {
         const r = smoothStep(p / 0.55);
-        return {
+        return applyVoiceDucking({
           ...flatBase,
           outGain: Number((1 - r * 0.14).toFixed(4)),
           inGain: Number((r * 0.72).toFixed(4)),
@@ -242,11 +244,11 @@ export function computeDspAutomation(
           inHpfHz: 260,
           inMidDb: -4,
           inHighDb: Number((-3 * (1 - r)).toFixed(2)),
-        };
+        });
       }
       if (p <= 0.63) {
         const swap = smoothStep((p - 0.55) / 0.08);
-        return {
+        return applyVoiceDucking({
           ...flatBase,
           outGain: Number((0.86 - 0.26 * swap).toFixed(4)),
           inGain: Number((0.72 + 0.28 * swap).toFixed(4)),
@@ -255,10 +257,10 @@ export function computeDspAutomation(
           outMidDb: Number((-6 * swap).toFixed(2)),
           inMidDb: Number((-4 * (1 - swap)).toFixed(2)),
           outEchoSend: Number((0.2 * swap).toFixed(3)),
-        };
+        });
       }
       const r = smoothStep((p - 0.63) / 0.37);
-      return {
+      return applyVoiceDucking({
         ...flatBase,
         outGain: Number((0.6 * (1 - r)).toFixed(4)),
         inGain: 1,
@@ -266,20 +268,20 @@ export function computeDspAutomation(
         inHpfHz: 20,
         outMidDb: Number((-6 - r * 4).toFixed(2)),
         outEchoSend: Number((0.2 * (1 - r)).toFixed(3)),
-      };
+      });
     }
 
     case 'energy_drop': {
       // Descente fluide via LPF sur A pendant que B s'installe doucement
       const s = smoothStep(p);
-      return {
+      return applyVoiceDucking({
         ...flatBase,
         outGain: Number((1 - s * 0.95).toFixed(4)),
         inGain: Number(s.toFixed(4)),
         outLpfHz: Number((18000 - Math.pow(s, 0.7) * 17200).toFixed(1)),
         inLpfHz: Number((1600 + s * 18400).toFixed(1)),
         outReverbSend: Number((0.35 * Math.sin(p * Math.PI)).toFixed(3)),
-      };
+      });
     }
 
     case 'instant_cut': {

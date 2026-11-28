@@ -477,4 +477,107 @@ describe('AutoMix AI Decision & DSP Integration across 11 Genres/Scenarios', () 
     expect(d.transitionType).not.toBe('reverb_tail');
     expect(d.targetPlaybackRate).toBeCloseTo(74.9 / 75.2, 3);
   });
+
+  it('maintient le beatmatch sur paire Afro/Amapiano 112 -> 113 BPM à faible confiance sans faux energy_drop', () => {
+    const trackA = {
+      ...makeMirProfile({
+        bpm: 112.8,
+        camelotKey: '8A',
+        energy: 0.468,
+        vocalRatio: 0.34,
+        vocalAtEnd: false,
+        danceability: 0.25,
+      }),
+      bpmConfidence: 0.24,
+    };
+    const trackB = {
+      ...makeMirProfile({
+        bpm: 114.5,
+        camelotKey: '9A',
+        energy: 0.401,
+        vocalRatio: 0.32,
+        vocalAtStart: false,
+        danceability: 0.25,
+      }),
+      bpmConfidence: 0.24,
+    };
+
+    const d = decideAutoMixTransition(trackA, trackB, 214, 193);
+    expect(['beatmatch_blend', 'eq_transition', 'filter_sweep']).toContain(
+      d.transitionType
+    );
+    expect(d.transitionType).not.toBe('energy_drop');
+    expect(d.targetPlaybackRate).not.toBe(1);
+    expect(d.durationSec).toBeGreaterThanOrEqual(10);
+  });
+
+  it('élargit la fenêtre >= 10 s à 150 BPM et borne triggerAtSec et entrySec sur cas réels JSONL', () => {
+    const fastA = makeMirProfile({
+      bpm: 150.1,
+      camelotKey: '8A',
+      durationSec: 204,
+      energy: 0.54,
+      vocalRatio: 0.32,
+      vocalAtEnd: false,
+    });
+    const slowB = makeMirProfile({
+      bpm: 115.2,
+      camelotKey: '2A',
+      durationSec: 255,
+      energy: 0.5,
+      vocalRatio: 0.35,
+      vocalAtStart: false,
+      dropSec: 65,
+    });
+
+    const dFast = decideAutoMixTransition(fastA, slowB, 204, 255);
+    expect(dFast.durationSec).toBeGreaterThanOrEqual(10);
+    expect(dFast.triggerAtSec / 204).toBeGreaterThanOrEqual(0.58);
+    expect(dFast.triggerAtSec / 204).toBeLessThanOrEqual(0.83);
+    expect(dFast.entrySec).toBeLessThanOrEqual(20);
+
+    // Piste longue avec mixOutSec extrême et dropSec tardif sur B chanté
+    const longVocalA = {
+      ...makeMirProfile({
+        bpm: 113.5,
+        camelotKey: '8A',
+        durationSec: 390,
+        vocalRatio: 0.4,
+        vocalAtEnd: true,
+        danceability: 0.72,
+      }),
+      cues: {
+        introStartSec: 0,
+        mixInSec: 4,
+        dropSec: 16,
+        mixOutSec: 365,
+        outroEndSec: 389,
+      },
+    };
+    const longVocalB = {
+      ...makeMirProfile({
+        bpm: 112.8,
+        camelotKey: '8B',
+        durationSec: 443,
+        vocalRatio: 0.39,
+        vocalAtStart: true,
+        dropSec: 64,
+        danceability: 0.7,
+      }),
+      cues: {
+        introStartSec: 0,
+        mixInSec: 4,
+        dropSec: 64,
+        mixOutSec: 310,
+        outroEndSec: 442,
+      },
+    };
+
+    const dLong = decideAutoMixTransition(longVocalA, longVocalB, 390, 443);
+    expect(dLong.triggerAtSec / 390).toBeGreaterThanOrEqual(0.59);
+    expect(dLong.triggerAtSec / 390).toBeLessThanOrEqual(0.83);
+    expect(dLong.entrySec).toBeLessThanOrEqual(20);
+    expect(dLong.bars).toBeLessThanOrEqual(12);
+    expect(dLong.vocalCollisionProb).toBeGreaterThanOrEqual(0.3);
+  });
 });

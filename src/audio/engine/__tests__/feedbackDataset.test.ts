@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ANALYSIS_VERSION } from '../../analysisVersion';
 import type { BotTransitionPlan, TrackAnalysis } from '../../../types/music';
 import {
+  ACTIVE_FEEDBACK_TAGS,
   appendFeedbackRecord,
   computeDatasetSummary,
   createFeedbackRecord,
@@ -69,13 +70,45 @@ describe('feedbackDataset — Phase 8.1 collecte & métriques', () => {
     expect(ctx.features.camelotCompat).toBe(0.9);
     expect(ctx.decision.triggerFraction).toBeCloseTo(112 / 180, 2);
 
-    const bad = createFeedbackRecord(ctx, 'bad', ['vocal_clash', 'vocal_clash', 'too_fast']);
-    expect(bad.tags).toEqual(['vocal_clash', 'too_fast']);
+    const bad = createFeedbackRecord(ctx, 'bad', [
+      'vocal_clash',
+      'vocal_clash',
+      'bad_window',
+      'bad_trigger_a',
+      'bad_entry_b',
+      'wrong_strategy',
+    ]);
+    expect(bad.tags).toEqual([
+      'vocal_clash',
+      'bad_window',
+      'bad_trigger_a',
+      'bad_entry_b',
+      'wrong_strategy',
+    ]);
+    expect(ACTIVE_FEEDBACK_TAGS).toEqual([
+      'wrong_strategy',
+      'bad_window',
+      'bad_trigger_a',
+      'bad_entry_b',
+      'vocal_clash',
+    ]);
 
     const jsonl = serializeDatasetToJsonl([bad]);
     const parsedLine = JSON.parse(jsonl) as Record<string, unknown>;
     expect(parsedLine.schema).toBe('mixflow.transition-feedback.v1');
     expect(parsedLine.rating).toBe('bad');
+
+    // Rétrocompatibilité avec anciens enregistrements (tags too_fast / bad_timing)
+    const legacyParsed = parseFeedbackRecords(
+      JSON.stringify([
+        {
+          ...bad,
+          tags: ['too_fast', 'bad_timing'],
+        },
+      ])
+    );
+    expect(legacyParsed).toHaveLength(1);
+    expect(legacyParsed[0]?.tags).toEqual(['too_fast', 'bad_timing']);
   });
 
   it('déduplique par transitionId et calcule readyForTraining selon les seuils Phase 8', () => {

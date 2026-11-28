@@ -18,7 +18,7 @@ Chaque ligne exportée depuis le panneau `🩺 Diagnostic` → **Dataset IA** (`
 | `id` | `string` | Identifiant unique de la transition notée |
 | `recordedAt` | `string` (ISO 8601) | Horodatage de la notation |
 | `rating` | `'good' \| 'bad'` | Étiquette humaine principale |
-| `tags` | `FeedbackTag[]` | Causes optionnelles (`vocal_clash`, `too_fast`, `bad_timing`, `wrong_strategy`) |
+| `tags` | `FeedbackTag[]` | Causes optionnelles actives (`wrong_strategy`, `bad_window`, `bad_trigger_a`, `bad_entry_b`, `vocal_clash`) ; tags legacy v1 (`too_fast`, `bad_timing`) rétrocompatibles |
 | `features` | objet (16 scalaires) | `fromBpm`, `toBpm`, `diffRatio`, `octaveScale`, `camelotCompat`, `fromEnergy`, `toEnergy`, `energyDelta`, `fromVocalRatio`, `toVocalRatio`, `vocalCollisionProb`, `acousticAvg`, `danceAvg`, `dynamicAvg`, `fromDurationSec`, `toDurationSec` |
 | `decision` | objet | `strategy`, `bars`, `durationSec`, `triggerAtSec`, `triggerFraction`, `entrySec`, `targetPlaybackRate`, `heuristicScore`, `heuristicConfidence`, `hasLoop` |
 

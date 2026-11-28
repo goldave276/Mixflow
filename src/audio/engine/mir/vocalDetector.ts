@@ -49,8 +49,12 @@ export function detectTrackVocals(
 
   for (const bar of barFeatures) {
     const safeTotal = Math.max(1e-5, bar.totalRms);
+    const nonBassRms = Math.max(
+      1e-5,
+      Math.sqrt(Math.max(0, safeTotal * safeTotal - 0.65 * bar.bassRms * bar.bassRms))
+    );
     const vocalBandEnergy =
-      (bar.formantLowRms * 0.85 + bar.vocalPresenceRms * 1.15) / safeTotal;
+      (bar.formantLowRms * 0.85 + bar.vocalPresenceRms * 1.15) / nonBassRms;
     const harmonicClarity = 1 - clamp(bar.flatness * 1.3, 0, 1);
     const rawProb = vocalBandEnergy * 1.05 + harmonicClarity * 0.22 - 0.15;
     const vocalProb = Number(clamp(rawProb, 0, 1).toFixed(3));
@@ -167,7 +171,8 @@ export function estimateVocalCollisionProbability(
   overlapSec: number
 ): number {
   const safeOverlap = Math.max(2, overlapSec);
-  const steps = Math.max(4, Math.min(16, Math.round(safeOverlap / 2)));
+  const steps = Math.max(6, Math.min(24, Math.round(safeOverlap / 1.5)));
+  const stepRisks: number[] = [];
   let riskSum = 0;
 
   for (let i = 0; i < steps; i++) {
@@ -175,15 +180,32 @@ export function estimateVocalCollisionProbability(
     const outAct = getVocalActivityAtTime(fromMir.vocals, mixOutSec + offset);
     const inAct = getVocalActivityAtTime(toMir.vocals, entrySec + offset);
 
-    // Deux voix actives simultanément => moyenne géométrique pénalisée (évite de sous-estimer les collisions réelles)
-    const pairRisk =
-      outAct.prob >= 0.38 && inAct.prob >= 0.38
-        ? Math.sqrt(outAct.prob * inAct.prob) * 1.1
-        : outAct.prob * inAct.prob;
+    // Deux voix actives simultanément => moyenne géométrique pénalisée + prise en compte du pic de collision
+    const bothActive = outAct.prob >= 0.24 && inAct.prob >= 0.24;
+    const pairRisk = bothActive
+      ? Math.sqrt(outAct.prob * inAct.prob) *
+        (outAct.prob >= 0.36 && inAct.prob >= 0.36 ? 1.1 : 0.95)
+      : outAct.prob * inAct.prob * 0.85;
     const classMultiplier =
-      outAct.cls !== 'instrumental' && inAct.cls !== 'instrumental' ? 1.15 : 0.75;
-    riskSum += Math.min(1, pairRisk * classMultiplier);
+      outAct.cls !== 'instrumental' && inAct.cls !== 'instrumental'
+        ? 1.15
+        : outAct.cls !== 'instrumental' || inAct.cls !== 'instrumental'
+          ? 0.95
+          : 0.75;
+    const stepRisk = Math.min(1, pairRisk * classMultiplier);
+    stepRisks.push(stepRisk);
+    riskSum += stepRisk;
   }
 
-  return Number(clamp(riskSum / steps, 0, 1).toFixed(3));
+  stepRisks.sort((a, b) => b - a);
+  const topK = Math.max(2, Math.ceil(steps * 0.25));
+  let peakSum = 0;
+  for (let i = 0; i < topK; i++) {
+    peakSum += stepRisks[i] ?? 0;
+  }
+  const avgRisk = riskSum / steps;
+  const peakRisk = peakSum / topK;
+  const combined = avgRisk * 0.55 + peakRisk * 0.45;
+
+  return Number(clamp(combined, 0, 1).toFixed(3));
 }

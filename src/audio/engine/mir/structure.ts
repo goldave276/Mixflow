@@ -339,7 +339,7 @@ export function analyzeTrackStructure(
       Math.min(numBars - 1, Math.floor((introStartSec - firstBeatSec) / safeBarSec))
     );
     const firstFeature = barFeatures[firstBar];
-    const maxMixInTime = Math.min(24, safeDuration * 0.22);
+    const maxMixInTime = Math.min(16, safeDuration * 0.14);
     const startsWithBeat =
       firstFeature !== undefined &&
       firstFeature.bassRms >= bodyBass * 0.45 &&
@@ -361,7 +361,7 @@ export function analyzeTrackStructure(
   if (safeDuration >= 40 && numBars >= 12) {
     const maxDropBar = Math.min(
       numBars - 6,
-      Math.floor(Math.min(75, safeDuration * 0.42) / safeBarSec)
+      Math.floor(Math.min(44, safeDuration * 0.25) / safeBarSec)
     );
     let bestDropScore = 0;
     let bestDropBar = -1;
@@ -411,11 +411,14 @@ export function analyzeTrackStructure(
       safeDuration >= 90 && secondHalfRepetition >= 0.82;
 
     const maxLead = Math.max(16, Math.min(16 * safeBarSec, safeDuration * 0.34));
-    const hardMaxOut = Math.max(introStartSec + 6 * safeBarSec, outroEndSec - maxLead);
-    const maxOutTime = isRepetitiveSecondHalf
-      ? Math.min(hardMaxOut, Math.max(introStartSec + 6 * safeBarSec, outroEndSec * 0.76))
-      : hardMaxOut;
-    let minOutTime = outroEndSec * (isRepetitiveSecondHalf ? 0.56 : 0.62);
+    const maxRatioCap =
+      safeDuration >= 90 ? (isRepetitiveSecondHalf ? 0.72 : 0.8) : 0.84;
+    const hardMaxOut = Math.min(
+      outroEndSec * maxRatioCap,
+      Math.max(introStartSec + 6 * safeBarSec, outroEndSec - maxLead)
+    );
+    const maxOutTime = Math.max(introStartSec + 6 * safeBarSec, hardMaxOut);
+    let minOutTime = outroEndSec * (isRepetitiveSecondHalf ? 0.6 : 0.65);
     if (maxOutTime <= minOutTime) {
       minOutTime = Math.max(
         introStartSec + 4 * safeBarSec,
@@ -423,8 +426,8 @@ export function analyzeTrackStructure(
       );
     }
 
-    const posCenter = isRepetitiveSecondHalf ? 0.6 : 0.74;
-    const posSpread = isRepetitiveSecondHalf ? 0.08 : 0.13;
+    const posCenter = isRepetitiveSecondHalf ? 0.63 : 0.73;
+    const posSpread = isRepetitiveSecondHalf ? 0.06 : 0.09;
 
     let bestScore = -Infinity;
     let bestBar = Math.max(

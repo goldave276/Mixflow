@@ -5,16 +5,30 @@ import type { BotTransitionPlan, TrackAnalysis } from '../../../types/music';
 export type FeedbackRating = 'good' | 'bad';
 
 export type FeedbackTag =
+  | 'wrong_strategy'
+  | 'bad_window'
+  | 'bad_trigger_a'
+  | 'bad_entry_b'
   | 'vocal_clash'
   | 'too_fast'
-  | 'bad_timing'
-  | 'wrong_strategy';
+  | 'bad_timing';
+
+export const ACTIVE_FEEDBACK_TAGS: readonly FeedbackTag[] = [
+  'wrong_strategy',
+  'bad_window',
+  'bad_trigger_a',
+  'bad_entry_b',
+  'vocal_clash',
+];
 
 export const FEEDBACK_TAG_LABELS: Readonly<Record<FeedbackTag, string>> = {
-  vocal_clash: 'Voix mélangées',
+  wrong_strategy: 'Stratégie',
+  bad_window: 'Fenêtre / durée',
+  bad_trigger_a: 'Déclenchement A',
+  bad_entry_b: 'Début B',
+  vocal_clash: 'Collision vocale',
   too_fast: 'Trop rapide / brutal',
   bad_timing: 'Mauvais moment',
-  wrong_strategy: 'Mauvais style',
 };
 
 export interface TransitionFeatureVector {
