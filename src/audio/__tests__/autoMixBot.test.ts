@@ -7,6 +7,7 @@ import {
   computeOctaveFoldedMatch,
   computePhaseLockRate,
   computeTargetPlaybackRate,
+  computeTempoBridgeRates,
   computeTransitionCurves,
   getDeferredIncomingStartProgress,
   sortTracksHarmonically,
@@ -175,11 +176,42 @@ describe('autoMixBot Facade & ±6% Beatmatch Engine', () => {
     expect(echoMid.outGain).toBeGreaterThan(0.5);
     expect(echoMid.inGain).toBeGreaterThan(0.5);
 
-    // Démarrage différé sur echo_out (0.38) et instant_cut (0.5)
+    // Démarrage différé sur stratégies d'impact (wash_out, vinyl_brake, stutter_drop, echo_out, instant_cut)
     expect(getDeferredIncomingStartProgress('echo_out')).toBe(0.38);
+    expect(getDeferredIncomingStartProgress('wash_out')).toBe(0.48);
     expect(getDeferredIncomingStartProgress('instant_cut')).toBe(0.5);
+    expect(getDeferredIncomingStartProgress('vinyl_brake')).toBe(0.62);
+    expect(getDeferredIncomingStartProgress('stutter_drop')).toBe(0.66);
     expect(getDeferredIncomingStartProgress('beatmatch_blend')).toBe(0);
     expect(getDeferredIncomingStartProgress('filter_sweep')).toBe(0);
+
+    // Courbes créatives v8 : Q résonant, vinyl_brake pitch OFF + ralentissement, stutter_drop subdivisions
+    const washPeak = computeTransitionCurves(0.45, 'wash_out');
+    expect(washPeak.outFilterQ).toBeGreaterThan(2.5);
+    expect(washPeak.outEchoSend).toBeGreaterThan(0.5);
+    expect(washPeak.inGain).toBe(0);
+
+    const brakeMid = computeTransitionCurves(0.52, 'vinyl_brake');
+    expect(brakeMid.outPreservesPitch).toBe(false);
+    expect(brakeMid.outRateMultiplier).toBeLessThan(0.75);
+
+    expect(computeTransitionCurves(0.15, 'stutter_drop').stutterDivision).toBe(1);
+    expect(computeTransitionCurves(0.38, 'stutter_drop').stutterDivision).toBe(2);
+    expect(computeTransitionCurves(0.58, 'stutter_drop').stutterDivision).toBe(4);
+    expect(computeTransitionCurves(0.75, 'stutter_drop').stutterDivision).toBe(0);
+
+    const fsRes = computeTransitionCurves(0.5, 'filter_sweep');
+    expect(fsRes.outFilterQ).toBeGreaterThan(2.5);
+
+    // Pont de tempo dual-deck : A glisse vers le médian, B démarre au médian puis revient à 1.0
+    const bridgeStart = computeTempoBridgeRates(0, 1.052);
+    const bridgeMid = computeTempoBridgeRates(0.48, 1.052);
+    const bridgeEnd = computeTempoBridgeRates(1, 1.052);
+    expect(bridgeStart.fromRate).toBe(1);
+    expect(bridgeStart.toRate).toBeCloseTo(1.052, 3);
+    expect(bridgeMid.fromRate).toBeCloseTo(1 / 1.052, 3);
+    expect(bridgeMid.toRate).toBeCloseTo(1.052, 3);
+    expect(bridgeEnd.toRate).toBe(1);
 
     // Séparation basses sur filter_sweep
     const fsBefore = computeTransitionCurves(0.25, 'filter_sweep');

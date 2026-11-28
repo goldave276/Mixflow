@@ -5,6 +5,10 @@ export type TransitionType =
   | 'echo_out'
   | 'reverb_tail'
   | 'loop_transition'
+  | 'wash_out'
+  | 'vinyl_brake'
+  | 'stutter_drop'
+  | 'tempo_bridge'
   | 'crossfade'
   | 'energy_lift'
   | 'energy_drop'
@@ -147,6 +151,8 @@ export interface DspAutomationPoint {
   readonly inHpfHz: number;
   readonly outLpfHz: number;
   readonly inLpfHz: number;
+  readonly outFilterQ: number;
+  readonly inFilterQ: number;
   readonly outLowDb: number;
   readonly inLowDb: number;
   readonly outMidDb: number;
@@ -155,7 +161,11 @@ export interface DspAutomationPoint {
   readonly inHighDb: number;
   readonly outEchoSend: number;
   readonly inEchoSend: number;
+  readonly outEchoFeedback: number;
   readonly outReverbSend: number;
   readonly inReverbSend: number;
+  readonly outRateMultiplier: number;
+  readonly outPreservesPitch: boolean;
   readonly loopActive: boolean;
+  readonly stutterDivision: 0 | 1 | 2 | 4;
 }

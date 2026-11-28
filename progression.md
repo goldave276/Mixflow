@@ -216,6 +216,21 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
   - Suppression de la grille de notation en doublon dans `QaDiagnosticsPanel.tsx` (seuls le résumé chiffré et `↓ Export JSONL` / `Vider` restent dans Diagnostic).
 - **Vérification** : `npm run build` (`tsc --noEmit && vite build`) OK ; `npm test` **14 fichiers / 90 tests** verts.
 
+### 28/11/2026 (Suite) — Moteur DJ Créatif v8 (Signatures Apple Music / Club DJ)
+
+- **Diagnostic sur `mixflow-ai-dataset-2026-11-28 (1).jsonl` (10 transitions)** : `loop_transition` (`hasLoop: true`) immédiatement validé (`good`), mais retombée sur des `crossfade`/`echo_out`/`reverb_tail` classiques sur les écarts de BPM, répétition d’`eq_transition` sur conflits harmoniques et entrées `entrySec = 0` sans punch.
+- **4 nouvelles stratégies DJ natives Web Audio** (`types.ts`, `transitionCurves.ts`, `autoMixBot.ts`, `dualDeckEngine.ts`) :
+  - `wash_out` : Dub Echo Freeze (`feedback → 0.72`) + HPF résonant (`Q → 4.6`) + Reverb Swell → coupure nette de A à `48 %` + entrée propre de B dans le nuage.
+  - `vinyl_brake` : frein platine vinyle (`preservesPitch / webkitPreservesPitch = false`, `playbackRate → 0.24`, LPF résonant) + slam percutant sur le groove entrant de B à `62 %`.
+  - `stutter_drop` : Beat-Roll progressif (`1 mesure → 1/2 → 1/4` clampé `>= 0.24 s`) + montée HPF résonante (`Q → 5.2`) → coupure et drop de B à `66 %`.
+  - `tempo_bridge` : pont de tempo dual-deck façon Apple Music AutoMix pour écarts `6 % < diffRatio <= 12.5 %` (chaque platine reste strictement sous `±6 %`).
+- **DSP résonant, entrées B percutantes & anti-répétition** :
+  - Automation dynamique de `Q` (`0.707..5.2`) et du feedback d’écho (`<= 0.74`) sur `filter_sweep`, `loop_transition`, `echo_out` et les nouvelles stratégies.
+  - Détection `mixInSec` renforcée dans `structure.ts` + mode `'impact'` dans `decisionEngine.ts` pour viser le vrai groove de B (`mixInSec` / pré-drop `<= 24 s`) au lieu d’un `0:00` mou.
+  - Mémoire glissante `recentStrategies` (3 dernières transitions) dans `DualDeckEngine` + `pickCreativeAlternative` pour varier systématiquement le répertoire DJ et éviter les `crossfade` par défaut sur morceaux modernes.
+  - `ANALYSIS_VERSION` passée à `8` pour réanalyser le cache local.
+- **Vérification v8** : `npm run build` (`tsc --noEmit && vite build`) OK ; `npm test` **14 fichiers / 93 tests** verts.
+
 #### Checklist QA manuelle à exécuter (navigateur cible, fichiers réels)
 
 1. Volume : 0 % silencieux, 100 % sans clipping, valeur conservée après rechargement.

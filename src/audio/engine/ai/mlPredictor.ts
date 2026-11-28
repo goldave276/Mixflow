@@ -162,9 +162,40 @@ export function predictBestTransition(
       {
         type: 'loop_transition',
         score:
-          (diffRatio <= 0.06 ? 1.1 : -1.5) +
+          (diffRatio <= 0.06 ? 1.2 : -1.2) +
           vocalCollision * 1.5 +
           (fromMir.vocals.dominantVocalClass === 'rap' ? 1.1 : 0),
+      },
+      {
+        type: 'wash_out',
+        score:
+          vocalCollision * 1.9 +
+          (diffRatio > 0.06 ? 1.8 : 0.7) +
+          (1 - camelotCompat) * 0.7 -
+          acousticAvg * 0.6,
+      },
+      {
+        type: 'vinyl_brake',
+        score:
+          (diffRatio > 0.125 ? 2.2 : diffRatio > 0.06 ? 1.0 : -1.5) +
+          danceAvg * 0.9 -
+          acousticAvg * 1.1,
+      },
+      {
+        type: 'stutter_drop',
+        score:
+          (fromMir.bpmConfidence >= 0.25 ? 1.1 : -1.5) +
+          danceAvg * 1.2 +
+          (energyDelta > 0.12 ? 1.0 : 0.3) -
+          acousticAvg * 1.3,
+      },
+      {
+        type: 'tempo_bridge',
+        score:
+          (diffRatio > 0.06 && diffRatio <= 0.125 ? 2.3 : -2.2) +
+          camelotCompat * 0.8 +
+          danceAvg * 0.9 -
+          vocalCollision * 1.1,
       },
       {
         type: 'crossfade',

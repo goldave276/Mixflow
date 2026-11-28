@@ -6,7 +6,7 @@ Ce document définit le contrat de données, les métriques et les critères d'a
 
 Compléter ou remplacer les poids heuristiques de `src/audio/engine/ai/mlPredictor.ts` pour mieux prédire :
 1. **Qualité perçue d'une transition** (`good` vs `bad`) à partir des features MIR de la paire `(Track A, Track B)` et du plan candidat.
-2. **Choix de la meilleure stratégie** (`beatmatch_blend`, `eq_transition`, `filter_sweep`, `echo_out`, `reverb_tail`, `loop_transition`, `crossfade`, `energy_lift`, `energy_drop`, `intro_skip`, `outro_shorten`) et du **moment de sortie** (`triggerFraction`).
+2. **Choix de la meilleure stratégie** (`beatmatch_blend`, `eq_transition`, `filter_sweep`, `echo_out`, `reverb_tail`, `loop_transition`, `wash_out`, `vinyl_brake`, `stutter_drop`, `tempo_bridge`, `crossfade`, `energy_lift`, `energy_drop`, `intro_skip`, `outro_shorten`) et du **moment de sortie** (`triggerFraction`).
 
 ## 2. Format du Dataset (`mixflow.transition-feedback.v1`, JSONL)
 

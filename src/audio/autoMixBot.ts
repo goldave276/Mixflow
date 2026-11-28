@@ -28,6 +28,7 @@ export interface BuildTransitionPlanParams {
   readonly toDurationSec?: number;
   readonly fromAnalysis?: TrackAnalysis;
   readonly toAnalysis?: TrackAnalysis;
+  readonly recentStrategies?: readonly AutoStrategy[];
 }
 
 export interface BeatAlignedEntryParams {
@@ -145,13 +146,52 @@ export function computeTargetPlaybackRate(
 
 /**
  * Progression à partir de laquelle Deck B doit réellement lancer sa lecture.
- * Pour `echo_out` et `instant_cut`, Deck B reste calé à son point d'entrée
- * jusqu'à la bascule pour ne jamais avaler ses premières secondes en silence.
+ * Pour les transitions d'impact (wash_out, vinyl_brake, stutter_drop, echo_out, instant_cut),
+ * Deck B reste calé à son point d'entrée jusqu'au point de bascule pour zéro temps mort.
  */
 export function getDeferredIncomingStartProgress(strategy: AutoStrategy): number {
   if (strategy === 'echo_out') return 0.38;
+  if (strategy === 'wash_out') return 0.48;
   if (strategy === 'instant_cut') return 0.5;
+  if (strategy === 'vinyl_brake') return 0.62;
+  if (strategy === 'stutter_drop') return 0.66;
   return 0;
+}
+
+/**
+ * Pont de tempo dual-deck (façon Apple Music AutoMix) :
+ * A glisse vers le tempo médian (0..35 %), plateau synchronisé (35..62 %),
+ * puis B revient progressivement vers 1.0 (62..100 %), sans jamais dépasser ±6 % par platine.
+ */
+export function computeTempoBridgeRates(
+  progress: number,
+  toMidRate: number
+): { readonly fromRate: number; readonly toRate: number } {
+  const safeToMid = clamp(toMidRate, 0.944, 1.058);
+  const fromMid = clamp(1 / safeToMid, 0.942, 1.06);
+  const easeInOut = (u: number): number => {
+    const t = clamp(u, 0, 1);
+    return t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t);
+  };
+
+  if (progress < 0.35) {
+    const e = easeInOut(progress / 0.35);
+    return {
+      fromRate: Number((1 + (fromMid - 1) * e).toFixed(4)),
+      toRate: Number(safeToMid.toFixed(4)),
+    };
+  }
+  if (progress <= 0.62) {
+    return {
+      fromRate: Number(fromMid.toFixed(4)),
+      toRate: Number(safeToMid.toFixed(4)),
+    };
+  }
+  const e = easeInOut((progress - 0.62) / 0.38);
+  return {
+    fromRate: Number(fromMid.toFixed(4)),
+    toRate: Number((safeToMid + (1 - safeToMid) * e).toFixed(4)),
+  };
 }
 
 export function computeEchoDelaySec(
@@ -235,6 +275,9 @@ export function computeBeatAlignedEntrySec(params: BeatAlignedEntryParams): numb
 
   if (
     strategy === 'echo_out' ||
+    strategy === 'wash_out' ||
+    strategy === 'vinyl_brake' ||
+    strategy === 'stutter_drop' ||
     strategy === 'reverb_tail' ||
     strategy === 'crossfade' ||
     strategy === 'instant_cut' ||
@@ -287,6 +330,7 @@ export function buildTransitionPlan(
     toDurationSec = 180,
     fromAnalysis,
     toAnalysis,
+    recentStrategies = [],
   } = params;
 
   const fromMir = fromAnalysis?.mir ?? buildFallbackMir(fromAnalysis, fromDurationSec);
@@ -296,7 +340,8 @@ export function buildTransitionPlan(
     fromMir,
     toMir,
     fromDurationSec,
-    toDurationSec
+    toDurationSec,
+    recentStrategies
   );
 
   return {

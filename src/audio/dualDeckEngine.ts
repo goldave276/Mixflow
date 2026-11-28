@@ -1,6 +1,7 @@
 import { readAudioBlob } from '../storage/opfsStore';
 import type {
   AutoMixConfig,
+  AutoStrategy,
   BotTransitionPlan,
   DeckId,
   DeckSnapshot,
@@ -11,6 +12,7 @@ import {
   computeBeatAlignedEntrySec,
   computeEchoDelaySec,
   computePhaseLockRate,
+  computeTempoBridgeRates,
   computeTempoRampRates,
   computeTransitionCurves,
   getDeferredIncomingStartProgress,
@@ -92,9 +94,17 @@ interface InternalDeck {
 
 type EngineListener = (state: EngineState) => void;
 
-function enablePitchPreservation(audio: HTMLAudioElement): void {
+interface AudioWithWebkitPitch extends HTMLAudioElement {
+  webkitPreservesPitch?: boolean;
+}
+
+function setPitchPreservation(audio: HTMLAudioElement, enabled: boolean): void {
   if ('preservesPitch' in audio) {
-    audio.preservesPitch = true;
+    audio.preservesPitch = enabled;
+  }
+  const webkitAudio = audio as AudioWithWebkitPitch;
+  if ('webkitPreservesPitch' in webkitAudio) {
+    webkitAudio.webkitPreservesPitch = enabled;
   }
 }
 
@@ -118,7 +128,7 @@ function createInternalDeck(deckId: DeckId): InternalDeck {
   const audio = new Audio();
   audio.crossOrigin = 'anonymous';
   audio.preload = 'auto';
-  enablePitchPreservation(audio);
+  setPitchPreservation(audio, true);
 
   return {
     deckId,
@@ -173,6 +183,8 @@ export class DualDeckEngine {
   private config: AutoMixConfig;
   private plannedTransition: BotTransitionPlan | null = null;
   private lastCompletedTransition: CompletedTransitionContext | null = null;
+  private recentStrategies: AutoStrategy[] = [];
+  private stutterAnchorSec: number | null = null;
   private transitionSeq = 0;
   private transitionStartCtxTime = 0;
   private transitionPausedAtCtxTime: number | null = null;
@@ -453,9 +465,11 @@ export class DualDeckEngine {
     }
     if (deck.sweepFilter && this.ctx) {
       deck.sweepFilter.frequency.setTargetAtTime(20, now, 0.02);
+      deck.sweepFilter.Q.setTargetAtTime(0.707, now, 0.02);
     }
     if (deck.lpfFilter && this.ctx) {
       deck.lpfFilter.frequency.setTargetAtTime(20000, now, 0.02);
+      deck.lpfFilter.Q.setTargetAtTime(0.707, now, 0.02);
     }
     if (deck.echoSendGain && this.ctx) {
       deck.echoSendGain.gain.setTargetAtTime(0, now, 0.02);
@@ -466,6 +480,7 @@ export class DualDeckEngine {
     if (deck.reverbSendGain && this.ctx) {
       deck.reverbSendGain.gain.setTargetAtTime(0, now, 0.02);
     }
+    setPitchPreservation(deck.audio, true);
     deck.audio.playbackRate = 1;
     if (deck.deckId === this.activeDeckId && targetGain > 0) {
       this.applyUserFxToDeck(deck);
@@ -517,7 +532,7 @@ export class DualDeckEngine {
     const fresh = new Audio();
     fresh.crossOrigin = 'anonymous';
     fresh.preload = 'auto';
-    enablePitchPreservation(fresh);
+    setPitchPreservation(fresh, true);
     deck.audio = fresh;
     this.bindDeckEvents(deck);
   }
@@ -620,6 +635,7 @@ export class DualDeckEngine {
       toDurationSec: nextEntry.asset.durationSec,
       fromAnalysis: activeDeck.entry.asset.analysis,
       toAnalysis: nextEntry.asset.analysis,
+      recentStrategies: this.recentStrategies,
     });
   }
 
@@ -1109,10 +1125,12 @@ export class DualDeckEngine {
 
       fromDeck.delayNode?.delayTime.setValueAtTime(echoDelay, now);
       fromDeck.echoFeedbackGain?.gain.cancelScheduledValues(now);
-      fromDeck.echoFeedbackGain?.gain.setValueAtTime(
-        plan.strategy === 'echo_out' ? 0.48 : 0.42,
-        now
-      );
+      fromDeck.echoFeedbackGain?.gain.setValueAtTime(initialCurves.outEchoFeedback, now);
+      fromDeck.sweepFilter?.Q.cancelScheduledValues(now);
+      fromDeck.sweepFilter?.Q.setValueAtTime(initialCurves.outFilterQ, now);
+      fromDeck.lpfFilter?.Q.cancelScheduledValues(now);
+      fromDeck.lpfFilter?.Q.setValueAtTime(initialCurves.outFilterQ, now);
+      this.stutterAnchorSec = plan.loopWindow?.startSec ?? (fromDeck.audio.currentTime || 0);
 
       toDeck.trimGain?.gain.cancelScheduledValues(now);
       toDeck.trimGain?.gain.setValueAtTime(toTrim, now);
@@ -1126,8 +1144,12 @@ export class DualDeckEngine {
       toDeck.highShelf?.gain.setValueAtTime(initialCurves.inHighDb, now);
       toDeck.sweepFilter?.frequency.cancelScheduledValues(now);
       toDeck.sweepFilter?.frequency.setValueAtTime(initialCurves.inHpfHz, now);
+      toDeck.sweepFilter?.Q.cancelScheduledValues(now);
+      toDeck.sweepFilter?.Q.setValueAtTime(initialCurves.inFilterQ, now);
       toDeck.lpfFilter?.frequency.cancelScheduledValues(now);
       toDeck.lpfFilter?.frequency.setValueAtTime(initialCurves.inLpfHz, now);
+      toDeck.lpfFilter?.Q.cancelScheduledValues(now);
+      toDeck.lpfFilter?.Q.setValueAtTime(initialCurves.inFilterQ, now);
       toDeck.echoSendGain?.gain.cancelScheduledValues(now);
       toDeck.echoSendGain?.gain.setValueAtTime(initialCurves.inEchoSend, now);
       toDeck.reverbSendGain?.gain.cancelScheduledValues(now);
@@ -1230,6 +1252,8 @@ export class DualDeckEngine {
     }
 
     // Basculer activeDeckId avant resetDeckProcessing pour réappliquer userFx sur le nouveau deck actif.
+    this.recentStrategies = [completedPlan.strategy, ...this.recentStrategies].slice(0, 3);
+    this.stutterAnchorSec = null;
     this.activeDeckId = incomingDeck.deckId;
     this.unloadDeck(outgoingDeck);
     this.resetDeckProcessing(outgoingDeck, 0);
@@ -1371,9 +1395,13 @@ export class DualDeckEngine {
 
       fromDeck.sweepFilter?.frequency.setTargetAtTime(curves.outHpfHz, now, 0.025);
       toDeck.sweepFilter?.frequency.setTargetAtTime(curves.inHpfHz, now, 0.025);
+      fromDeck.sweepFilter?.Q.setTargetAtTime(curves.outFilterQ, now, 0.025);
+      toDeck.sweepFilter?.Q.setTargetAtTime(curves.inFilterQ, now, 0.025);
 
       fromDeck.lpfFilter?.frequency.setTargetAtTime(curves.outLpfHz, now, 0.03);
       toDeck.lpfFilter?.frequency.setTargetAtTime(curves.inLpfHz, now, 0.03);
+      fromDeck.lpfFilter?.Q.setTargetAtTime(curves.outFilterQ, now, 0.03);
+      toDeck.lpfFilter?.Q.setTargetAtTime(curves.inFilterQ, now, 0.03);
 
       fromDeck.midPeak?.gain.setTargetAtTime(curves.outMidDb, now, 0.025);
       toDeck.midPeak?.gain.setTargetAtTime(curves.inMidDb, now, 0.025);
@@ -1383,13 +1411,30 @@ export class DualDeckEngine {
 
       fromDeck.echoSendGain?.gain.setTargetAtTime(curves.outEchoSend, now, 0.025);
       toDeck.echoSendGain?.gain.setTargetAtTime(curves.inEchoSend, now, 0.025);
+      fromDeck.echoFeedbackGain?.gain.setTargetAtTime(curves.outEchoFeedback, now, 0.025);
 
       fromDeck.reverbSendGain?.gain.setTargetAtTime(curves.outReverbSend, now, 0.03);
       toDeck.reverbSendGain?.gain.setTargetAtTime(curves.inReverbSend, now, 0.03);
 
-      // Boucle rythmique temps réel pour loop_transition
+      // Frein platine vinyle temps réel (vinyl_brake)
+      if (this.plannedTransition.strategy === 'vinyl_brake') {
+        setPitchPreservation(fromDeck.audio, curves.outPreservesPitch);
+        fromDeck.audio.playbackRate = Math.max(
+          0.22,
+          Math.min(1.15, curves.outRateMultiplier)
+        );
+      }
+
+      // Boucle rythmique temps réel : stutter_drop (1 -> 1/2 -> 1/4) ou loop_transition
       const loopWin = this.plannedTransition.loopWindow;
-      if (
+      if (curves.stutterDivision > 0) {
+        const barSec = fromDeck.entry?.asset.analysis?.barSec ?? 2;
+        const sliceLen = Math.max(0.24, barSec / curves.stutterDivision);
+        const anchor = this.stutterAnchorSec ?? loopWin?.startSec ?? 0;
+        if (fromDeck.audio.currentTime >= anchor + sliceLen) {
+          fromDeck.audio.currentTime = anchor;
+        }
+      } else if (
         curves.loopActive &&
         loopWin &&
         loopWin.endSec > loopWin.startSec + 0.4 &&
@@ -1398,33 +1443,56 @@ export class DualDeckEngine {
         fromDeck.audio.currentTime = loopWin.startSec;
       }
 
-      // Verrouillage de phase PLL jusqu'au Bass-Swap (0% -> 48.5%), puis glissement imperceptible (51.5% -> 100%)
-      const isBeatmatchedStrategy =
-        this.plannedTransition.strategy === 'beatmatch_blend' ||
-        this.plannedTransition.strategy === 'eq_transition' ||
-        this.plannedTransition.strategy === 'filter_sweep' ||
-        this.plannedTransition.strategy === 'intro_skip' ||
-        this.plannedTransition.strategy === 'outro_shorten' ||
-        this.plannedTransition.strategy === 'energy_lift' ||
-        this.plannedTransition.strategy === 'loop_transition';
-
-      if (isBeatmatchedStrategy) {
-        const targetRate = this.plannedTransition.targetPlaybackRate;
-        if (progress < 0.485) {
-          const lockedRate = computePhaseLockRate(
-            targetRate,
+      // Pont de tempo dual-deck (tempo_bridge) ou verrouillage de phase PLL classique
+      const strategy = this.plannedTransition.strategy;
+      if (strategy === 'tempo_bridge') {
+        const { fromRate, toRate } = computeTempoBridgeRates(
+          progress,
+          this.plannedTransition.targetPlaybackRate
+        );
+        fromDeck.audio.playbackRate = fromRate;
+        if (progress >= 0.35 && progress <= 0.58) {
+          const lockedToRate = computePhaseLockRate(
+            toRate,
             fromDeck.audio.currentTime || 0,
             toDeck.audio.currentTime || 0,
             fromDeck.entry?.asset.analysis,
             toDeck.entry?.asset.analysis
           );
-          if (Math.abs(toDeck.audio.playbackRate - lockedRate) > 0.002) {
-            toDeck.audio.playbackRate = lockedRate;
+          if (Math.abs(toDeck.audio.playbackRate - lockedToRate) > 0.002) {
+            toDeck.audio.playbackRate = lockedToRate;
           }
-        } else if (progress >= 0.515 && targetRate !== 1) {
-          const { fromRate, toRate } = computeTempoRampRates(progress, targetRate);
+        } else {
           toDeck.audio.playbackRate = toRate;
-          fromDeck.audio.playbackRate = fromRate;
+        }
+      } else {
+        const isBeatmatchedStrategy =
+          strategy === 'beatmatch_blend' ||
+          strategy === 'eq_transition' ||
+          strategy === 'filter_sweep' ||
+          strategy === 'intro_skip' ||
+          strategy === 'outro_shorten' ||
+          strategy === 'energy_lift' ||
+          strategy === 'loop_transition';
+
+        if (isBeatmatchedStrategy) {
+          const targetRate = this.plannedTransition.targetPlaybackRate;
+          if (progress < 0.485) {
+            const lockedRate = computePhaseLockRate(
+              targetRate,
+              fromDeck.audio.currentTime || 0,
+              toDeck.audio.currentTime || 0,
+              fromDeck.entry?.asset.analysis,
+              toDeck.entry?.asset.analysis
+            );
+            if (Math.abs(toDeck.audio.playbackRate - lockedRate) > 0.002) {
+              toDeck.audio.playbackRate = lockedRate;
+            }
+          } else if (progress >= 0.515 && targetRate !== 1) {
+            const { fromRate, toRate } = computeTempoRampRates(progress, targetRate);
+            toDeck.audio.playbackRate = toRate;
+            fromDeck.audio.playbackRate = fromRate;
+          }
         }
       }
 
@@ -1498,7 +1566,22 @@ export class DualDeckEngine {
       return 'AutoMix désactivé';
     }
     if (this.transitionActive && this.plannedTransition) {
-      return 'Enchaînement en cours…';
+      switch (this.plannedTransition.strategy) {
+        case 'vinyl_brake':
+          return 'Mix · Vinyl Brake';
+        case 'wash_out':
+          return 'Mix · Wash-Out Dub';
+        case 'stutter_drop':
+          return 'Mix · Stutter Drop';
+        case 'tempo_bridge':
+          return 'Mix · Tempo Bridge';
+        case 'loop_transition':
+          return 'Mix · Loop Filter';
+        case 'filter_sweep':
+          return 'Mix · Filter Sweep';
+        default:
+          return `Mix · ${this.plannedTransition.strategy}`;
+      }
     }
     if (this.isPreloadingNext || this.plannedTransition) {
       return 'Prochain titre prêt';

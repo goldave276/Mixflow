@@ -159,9 +159,14 @@ describe('AutoMix AI Decision & DSP Integration across 11 Genres/Scenarios', () 
     });
 
     const d = decideAutoMixTransition(hiphopA, hiphopB, 190, 190);
-    expect(['loop_transition', 'echo_out', 'eq_transition', 'intro_skip']).toContain(
-      d.transitionType
-    );
+    expect([
+      'loop_transition',
+      'wash_out',
+      'stutter_drop',
+      'echo_out',
+      'eq_transition',
+      'intro_skip',
+    ]).toContain(d.transitionType);
     expect(Math.abs(d.targetPlaybackRate - 1)).toBeLessThanOrEqual(
       MAX_BEATMATCH_RATIO + 1e-4
     );
@@ -378,7 +383,7 @@ describe('AutoMix AI Decision & DSP Integration across 11 Genres/Scenarios', () 
     expect(d.score.totalScore).toBeLessThanOrEqual(100);
   });
 
-  it('valide les 14 courbes DSP sans NaN et sans clipping (gains dans [0, 1])', () => {
+  it('valide les 18 courbes DSP sans NaN et sans clipping (gains dans [0, 1], Q et feedback bornés)', () => {
     const allTypes: readonly TransitionType[] = [
       'beatmatch_blend',
       'eq_transition',
@@ -386,6 +391,10 @@ describe('AutoMix AI Decision & DSP Integration across 11 Genres/Scenarios', () 
       'echo_out',
       'reverb_tail',
       'loop_transition',
+      'wash_out',
+      'vinyl_brake',
+      'stutter_drop',
+      'tempo_bridge',
       'crossfade',
       'energy_lift',
       'energy_drop',
@@ -408,6 +417,14 @@ describe('AutoMix AI Decision & DSP Integration across 11 Genres/Scenarios', () 
         expect(pt.inGain).toBeLessThanOrEqual(1);
         expect(pt.outHpfHz).toBeGreaterThanOrEqual(20);
         expect(pt.outLpfHz).toBeLessThanOrEqual(20000);
+        expect(pt.outFilterQ).toBeGreaterThanOrEqual(0.7);
+        expect(pt.outFilterQ).toBeLessThanOrEqual(6);
+        expect(pt.inFilterQ).toBeGreaterThanOrEqual(0.7);
+        expect(pt.inFilterQ).toBeLessThanOrEqual(6);
+        expect(pt.outEchoFeedback).toBeGreaterThanOrEqual(0);
+        expect(pt.outEchoFeedback).toBeLessThanOrEqual(0.76);
+        expect(pt.outRateMultiplier).toBeGreaterThanOrEqual(0.2);
+        expect(pt.outRateMultiplier).toBeLessThanOrEqual(1.15);
         // Jamais deux pistes simultanément plein volume sans creux/filtrage
         const muddyOverlap =
           pt.outGain > 0.8 &&
@@ -579,5 +596,96 @@ describe('AutoMix AI Decision & DSP Integration across 11 Genres/Scenarios', () 
     expect(dLong.entrySec).toBeLessThanOrEqual(20);
     expect(dLong.bars).toBeLessThanOrEqual(12);
     expect(dLong.vocalCollisionProb).toBeGreaterThanOrEqual(0.3);
+  });
+
+  it('v8 Créatif — active tempo_bridge sur écart moyen (75.2 -> 83.4 BPM) dans la limite ±6 %', () => {
+    const a = makeMirProfile({
+      bpm: 75.2,
+      camelotKey: '8A',
+      durationSec: 358,
+      vocalRatio: 0.32,
+      vocalAtEnd: false,
+      acousticness: 0.35,
+      danceability: 0.52,
+    });
+    const b = makeMirProfile({
+      bpm: 83.4,
+      camelotKey: '9A',
+      durationSec: 471,
+      vocalRatio: 0.34,
+      vocalAtStart: false,
+      acousticness: 0.38,
+      danceability: 0.5,
+    });
+
+    const d = decideAutoMixTransition(a, b, 358, 471);
+    expect(d.transitionType).toBe('tempo_bridge');
+    expect(d.targetPlaybackRate).toBeGreaterThanOrEqual(0.944);
+    expect(d.targetPlaybackRate).toBeLessThanOrEqual(1.058);
+  });
+
+  it('v8 Créatif — varie les figures DJ sur gros écarts (150.2 -> 112.3 BPM) et évite crossfade/répétition', () => {
+    const t150 = makeMirProfile({
+      bpm: 150.2,
+      camelotKey: '8A',
+      durationSec: 320,
+      vocalRatio: 0.42,
+      vocalAtEnd: false,
+      acousticness: 0.32,
+      danceability: 0.52,
+    });
+    const t112 = makeMirProfile({
+      bpm: 112.3,
+      camelotKey: '2B',
+      durationSec: 300,
+      vocalRatio: 0.38,
+      vocalAtStart: false,
+      acousticness: 0.32,
+      danceability: 0.55,
+    });
+
+    const first = decideAutoMixTransition(t150, t112, 320, 300, []);
+    expect(['wash_out', 'vinyl_brake', 'stutter_drop', 'filter_sweep']).toContain(
+      first.transitionType
+    );
+    expect(first.transitionType).not.toBe('crossfade');
+
+    const second = decideAutoMixTransition(t150, t112, 320, 300, [
+      first.transitionType,
+    ]);
+    expect(second.transitionType).not.toBe(first.transitionType);
+  });
+
+  it('v8 Créatif — vise le groove percutant de B (mixInSec = 8 s) sur stratégie d impact', () => {
+    const outTrack = makeMirProfile({
+      bpm: 149.8,
+      camelotKey: '8A',
+      durationSec: 280,
+      vocalRatio: 0.45,
+      vocalAtEnd: true,
+      acousticness: 0.3,
+    });
+    const baseIn = makeMirProfile({
+      bpm: 115.2,
+      camelotKey: '3A',
+      durationSec: 260,
+      vocalRatio: 0.35,
+      vocalAtStart: false,
+      acousticness: 0.3,
+    });
+    const inTrackWithSoftIntro = {
+      ...baseIn,
+      cues: {
+        ...baseIn.cues,
+        introStartSec: 0,
+        mixInSec: 8,
+        dropSec: 18,
+      },
+    };
+
+    const d = decideAutoMixTransition(outTrack, inTrackWithSoftIntro, 280, 260, []);
+    expect(['wash_out', 'vinyl_brake', 'stutter_drop']).toContain(d.transitionType);
+    expect(d.entrySec).toBeGreaterThanOrEqual(4);
+    expect(d.entrySec).toBeLessThanOrEqual(20);
   });
 });

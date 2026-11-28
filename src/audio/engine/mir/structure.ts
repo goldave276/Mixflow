@@ -339,17 +339,17 @@ export function analyzeTrackStructure(
       Math.min(numBars - 1, Math.floor((introStartSec - firstBeatSec) / safeBarSec))
     );
     const firstFeature = barFeatures[firstBar];
-    const maxMixInTime = Math.min(16, safeDuration * 0.14);
+    const maxMixInTime = Math.min(18, safeDuration * 0.16);
     const startsWithBeat =
       firstFeature !== undefined &&
-      firstFeature.bassRms >= bodyBass * 0.45 &&
-      firstFeature.totalRms >= bodyTotal * 0.4;
+      firstFeature.bassRms >= bodyBass * 0.55 &&
+      firstFeature.totalRms >= bodyTotal * 0.5;
 
     if (!startsWithBeat) {
       for (let b = firstBar + 1; b < numBars; b++) {
         const bf = barFeatures[b];
         if (!bf || bf.startSec > maxMixInTime) break;
-        if (bf.bassRms >= bodyBass * 0.45 && bf.totalRms >= bodyTotal * 0.4) {
+        if (bf.bassRms >= bodyBass * 0.55 && bf.totalRms >= bodyTotal * 0.5) {
           mixInSec = Number(Math.max(introStartSec, bf.startSec).toFixed(2));
           break;
         }

@@ -14,6 +14,24 @@ import { computeOctaveFoldedMatch, scoreTransition } from './transitionScorer';
 
 /** Limite stricte de variation de tempo sans artefact audible (±6 %) */
 export const MAX_BEATMATCH_RATIO = 0.06;
+/** Écart max pour activer un pont de tempo dual-deck sans dépasser ±6 % par platine */
+export const TEMPO_BRIDGE_MAX_RATIO = 0.125;
+
+function pickCreativeAlternative(
+  candidates: readonly TransitionType[],
+  recentStrategies: readonly TransitionType[]
+): TransitionType {
+  if (candidates.length === 0) return 'wash_out';
+  const last = recentStrategies[0];
+  const prev = recentStrategies[1];
+  for (const cand of candidates) {
+    if (cand !== last && cand !== prev) return cand;
+  }
+  for (const cand of candidates) {
+    if (cand !== last) return cand;
+  }
+  return candidates[0] ?? 'wash_out';
+}
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -122,7 +140,8 @@ function pickOptimalEntryPoint(
   toBarSec: number,
   overlapSec: number,
   preferDropLead: boolean,
-  maxSkipSec: number
+  maxSkipSec: number,
+  entryStyle: 'blend' | 'impact' = 'blend'
 ): { readonly entrySec: number; readonly vocalCollisionProb: number } {
   const maxSafe = Math.max(0, toDurationSec - 4);
   const toIntro = clamp(toMir.cues.introStartSec, 0, maxSafe);
@@ -140,18 +159,22 @@ function pickOptimalEntryPoint(
   if (dropLeadTarget !== null) {
     candidates.add(Number(dropLeadTarget.toFixed(2)));
   }
+  if (entryStyle === 'impact' && toDrop > toIntro + 1.5 && toDrop <= 24 && toDrop <= maxCand) {
+    candidates.add(Number(toDrop.toFixed(2)));
+  }
   const instEntry = findBestInstrumentalEntryWindow(toMir, toDurationSec, maxCand);
   if (instEntry !== null && instEntry >= toIntro && instEntry <= maxCand) {
     candidates.add(instEntry);
   }
 
+  const evalOverlap = entryStyle === 'impact' ? 2 : overlapSec;
   let bestEntry = toIntro;
   let bestRisk = estimateVocalCollisionProbability(
     fromMir,
     toMir,
     mixOutSec,
     toIntro,
-    overlapSec
+    evalOverlap
   );
   let bestRank = -Infinity;
 
@@ -161,13 +184,20 @@ function pickOptimalEntryPoint(
       toMir,
       mixOutSec,
       cand,
-      overlapSec
+      evalOverlap
     );
-    const score = scoreTransition(fromMir, toMir, mixOutSec, cand, overlapSec).totalScore;
+    const score = scoreTransition(fromMir, toMir, mixOutSec, cand, evalOverlap).totalScore;
     const isDropLead =
       dropLeadTarget !== null && Math.abs(cand - dropLeadTarget) < 1.5 && risk < 0.25;
-    const dropBonus = isDropLead ? 11 : 0;
-    const skipPenalty = Math.max(0, cand - toIntro) * 0.3;
+    const isImpactPunch =
+      entryStyle === 'impact' &&
+      cand > toIntro + 0.5 &&
+      risk < 0.35 &&
+      ((toMir.cues.mixInSec > toIntro + 0.5 && Math.abs(cand - toMir.cues.mixInSec) < 1.2) ||
+        (toDrop > toIntro + 1.5 && toDrop <= 24 && Math.abs(cand - toDrop) < 2));
+    const dropBonus = isDropLead ? 11 : isImpactPunch ? 10 : 0;
+    const skipPenalty =
+      Math.max(0, cand - toIntro) * (entryStyle === 'impact' ? 0.15 : 0.3);
     const rank = score - risk * 50 + dropBonus - skipPenalty;
     if (rank > bestRank) {
       bestRank = rank;
@@ -179,11 +209,36 @@ function pickOptimalEntryPoint(
   return { entrySec: bestEntry, vocalCollisionProb: bestRisk };
 }
 
+function resolveBarsForStrategy(
+  strategy: TransitionType,
+  fromBarSec: number,
+  fromDurationSec: number,
+  fallbackBars: number
+): number {
+  const fit = (bars: number): number => {
+    if (bars * fromBarSec <= fromDurationSec * 0.42) return bars;
+    return Math.max(2, Math.floor((fromDurationSec * 0.42) / Math.max(0.5, fromBarSec)));
+  };
+  switch (strategy) {
+    case 'vinyl_brake':
+      return fit(pickMusicalBars(fromBarSec, 5.5, 8.0, [2, 3, 4]));
+    case 'stutter_drop':
+      return fit(pickMusicalBars(fromBarSec, 7.0, 10.5, [4, 6]));
+    case 'wash_out':
+      return fit(pickMusicalBars(fromBarSec, 10.0, 13.5, [4, 6, 8]));
+    case 'tempo_bridge':
+      return fit(pickMusicalBars(fromBarSec, 13.0, 19.0, [6, 8, 12]));
+    default:
+      return fallbackBars;
+  }
+}
+
 export function decideAutoMixTransition(
   fromMir: FullMirProfile,
   toMir: FullMirProfile,
   fromDurationSec: number,
-  toDurationSec: number
+  toDurationSec: number,
+  recentStrategies: readonly TransitionType[] = []
 ): AutoMixDecision {
   const safeFromDuration = Math.max(6, fromDurationSec);
   const safeToDuration = Math.max(6, toDurationSec);
@@ -311,33 +366,62 @@ export function decideAutoMixTransition(
     vocalCollisionProb = optimal.vocalCollisionProb;
 
     if (vocalCollisionProb > 0.34) {
-      // Collision vocale détectée : boucle instrumentale propre sur Deck A, sinon Écho-Out ou EQ avec ducking
+      // Collision vocale détectée : répertoire DJ varié (loop -> wash_out -> stutter_drop -> echo_out)
       const cleanLoop = findBestInstrumentalLoopWindow(
         fromMir,
         ml.bestMixOutSec,
         fromBarSec,
         outroEnd
       );
-      if (
-        cleanLoop &&
-        (fromMir.vocals.dominantVocalClass === 'rap' ||
-          toMir.vocals.dominantVocalClass === 'rap' ||
-          fromMir.danceability >= 0.52 ||
-          vocalCollisionProb > 0.42)
-      ) {
-        transitionType = 'loop_transition';
+      const vocalPool: TransitionType[] = [
+        ...(cleanLoop ? (['loop_transition'] as const) : []),
+        'wash_out',
+        ...(cleanLoop && fromMir.acousticness < 0.45 ? (['stutter_drop'] as const) : []),
+        'echo_out',
+      ];
+      transitionType = pickCreativeAlternative(vocalPool, recentStrategies);
+      if (transitionType === 'loop_transition' && cleanLoop) {
         bars = pickMusicalBars(fromBarSec, 10.5, 14, [4, 6, 8]);
         loopWindow = cleanLoop;
         reason = 'Boucle instrumentale filtrée anti-collision vocale';
-      } else if (vocalCollisionProb > 0.42) {
+      } else if (transitionType === 'wash_out') {
+        bars = resolveBarsForStrategy('wash_out', fromBarSec, safeFromDuration, bars);
+        const impactEntry = pickOptimalEntryPoint(
+          fromMir,
+          toMir,
+          ml.bestMixOutSec,
+          safeToDuration,
+          bars,
+          toBarSec,
+          2,
+          false,
+          maxBeatmatchSkip,
+          'impact'
+        );
+        entrySec = impactEntry.entrySec;
+        reason = 'Wash-Out Dub résonant anti-collision vocale';
+      } else if (transitionType === 'stutter_drop' && cleanLoop) {
+        bars = resolveBarsForStrategy('stutter_drop', fromBarSec, safeFromDuration, bars);
+        loopWindow = cleanLoop;
+        const impactEntry = pickOptimalEntryPoint(
+          fromMir,
+          toMir,
+          ml.bestMixOutSec,
+          safeToDuration,
+          bars,
+          toBarSec,
+          2,
+          false,
+          maxBeatmatchSkip,
+          'impact'
+        );
+        entrySec = impactEntry.entrySec;
+        reason = 'Beat-Roll Stutter Drop avec montée HPF résonante';
+      } else {
         transitionType = 'echo_out';
         bars = pickMusicalBars(fromBarSec, 11, 14.5, [4, 6, 8]);
         entrySec = optimal.entrySec;
         reason = 'Écho-Out progressif sans superposition de voix';
-      } else {
-        transitionType = 'eq_transition';
-        bars = pickMusicalBars(fromBarSec, 11, 16, [4, 6, 8]);
-        reason = 'Échange EQ avec creusement vocal anti-collision';
       }
     } else if (effectiveEnergyDelta >= 0.24 && globalEnergyDelta >= 0.18) {
       transitionType = 'energy_lift';
@@ -352,10 +436,19 @@ export function decideAutoMixTransition(
       camelotCompat >= 0.65 &&
       vocalCollisionProb <= 0.34
     ) {
-      transitionType = 'beatmatch_blend';
-      reason = can16Bars
-        ? 'Mix 16 mesures calé sur le Drop'
-        : 'Mix harmonique calé au tempo (±5 %)';
+      if (
+        recentStrategies[0] === 'beatmatch_blend' &&
+        recentStrategies[1] === 'beatmatch_blend'
+      ) {
+        transitionType = 'filter_sweep';
+        bars = pickMusicalBars(fromBarSec, 11.5, 16, [4, 6, 8]);
+        reason = 'Variation créative Filter Sweep résonant en phase';
+      } else {
+        transitionType = 'beatmatch_blend';
+        reason = can16Bars
+          ? 'Mix 16 mesures calé sur le Drop'
+          : 'Mix harmonique calé au tempo (±5 %)';
+      }
     } else if (fromMir.endingQuality < 0.45) {
       transitionType = 'outro_shorten';
       bars = pickMusicalBars(fromBarSec, 10.5, 14, [4, 6, 8]);
@@ -366,21 +459,29 @@ export function decideAutoMixTransition(
       reason = 'Saut d’intro + entrée instrumentale calée au tempo';
     } else {
       bars = pickMusicalBars(fromBarSec, 11.5, 16, [4, 6, 8]);
-      transitionType =
-        ml.preferredType === 'filter_sweep' ? 'filter_sweep' : 'eq_transition';
-      reason =
-        transitionType === 'filter_sweep'
-          ? 'Balayage filtre passe-haut en phase'
-          : 'Échange basses & médiums sans collision';
+      transitionType = pickCreativeAlternative(
+        ['filter_sweep', 'wash_out', 'eq_transition'],
+        recentStrategies
+      );
+      if (transitionType === 'wash_out') {
+        bars = resolveBarsForStrategy('wash_out', fromBarSec, safeFromDuration, bars);
+        reason = 'Wash-Out Dub pour lisser un conflit harmonique';
+      } else if (transitionType === 'filter_sweep') {
+        reason = 'Balayage filtre passe-haut résonant en phase';
+      } else {
+        reason = 'Échange basses & médiums sans collision';
+      }
     }
-  } else {
-    // 3. Tempos éloignés (> ±6 %) ou confiance rythmique insuffisante :
-    // fenêtre calibrée >= 10.5 s sur titres >= 90 s pour éviter les coupures trop brusques.
-    const danceAvg = (fromMir.danceability + toMir.danceability) / 2;
-    bars =
-      safeFromDuration >= 90
-        ? pickMusicalBars(fromBarSec, 10.5, 14, [4, 6, 8])
-        : 4;
+  } else if (
+    diffRatio > MAX_BEATMATCH_RATIO &&
+    diffRatio <= TEMPO_BRIDGE_MAX_RATIO &&
+    fromMir.bpmConfidence >= 0.22 &&
+    toMir.bpmConfidence >= 0.22 &&
+    acousticAvg < 0.55
+  ) {
+    // 3. Pont de tempo créatif dual-deck (6 % < écart <= 12.5 %) façon Apple Music AutoMix
+    bars = resolveBarsForStrategy('tempo_bridge', fromBarSec, safeFromDuration, 8);
+    const maxBridgeSkip = Math.min(18, safeToDuration * 0.14);
     const optimal = pickOptimalEntryPoint(
       fromMir,
       toMir,
@@ -388,39 +489,162 @@ export function decideAutoMixTransition(
       safeToDuration,
       bars,
       toBarSec,
-      Math.max(8, bars * fromBarSec),
+      bars * fromBarSec,
+      false,
+      maxBridgeSkip
+    );
+    entrySec = optimal.entrySec;
+    vocalCollisionProb = optimal.vocalCollisionProb;
+    const cleanLoop = findBestInstrumentalLoopWindow(
+      fromMir,
+      ml.bestMixOutSec,
+      fromBarSec,
+      outroEnd
+    );
+
+    if (vocalCollisionProb <= 0.38 && recentStrategies[0] !== 'tempo_bridge') {
+      transitionType = 'tempo_bridge';
+      reason = 'Pont de tempo dual-deck (±6 % par platine) avec bass-swap';
+    } else {
+      const bridgeAltPool: TransitionType[] = [
+        'wash_out',
+        'vinyl_brake',
+        ...(cleanLoop ? (['stutter_drop'] as const) : []),
+        'echo_out',
+      ];
+      transitionType = pickCreativeAlternative(bridgeAltPool, recentStrategies);
+      bars = resolveBarsForStrategy(transitionType, fromBarSec, safeFromDuration, 6);
+      if (transitionType === 'stutter_drop' && cleanLoop) {
+        loopWindow = cleanLoop;
+      }
+      const impactEntry = pickOptimalEntryPoint(
+        fromMir,
+        toMir,
+        ml.bestMixOutSec,
+        safeToDuration,
+        bars,
+        toBarSec,
+        2,
+        false,
+        maxBridgeSkip,
+        transitionType === 'echo_out' ? 'blend' : 'impact'
+      );
+      entrySec = impactEntry.entrySec;
+      reason =
+        transitionType === 'vinyl_brake'
+          ? 'Frein platine vinyle + slam sur le groove entrant'
+          : transitionType === 'stutter_drop'
+            ? 'Beat-Roll Stutter Drop créatif sur écart moyen de tempo'
+            : transitionType === 'wash_out'
+              ? 'Wash-Out Dub résonant + entrée nette'
+              : 'Écho-Out progressif anti-collision';
+    }
+  } else {
+    // 4. Tempos éloignés (> 12.5 %) ou faible confiance : signatures DJ percutantes (zéro crossfade fade par défaut)
+    const danceAvg = (fromMir.danceability + toMir.danceability) / 2;
+    const baseBars =
+      safeFromDuration >= 90
+        ? pickMusicalBars(fromBarSec, 10.5, 14, [4, 6, 8])
+        : 4;
+    const maxImpactSkip = Math.min(18, safeToDuration * 0.14);
+    const optimal = pickOptimalEntryPoint(
+      fromMir,
+      toMir,
+      ml.bestMixOutSec,
+      safeToDuration,
+      baseBars,
+      toBarSec,
+      Math.max(8, baseBars * fromBarSec),
       false,
       Math.min(toIntro + 10, 12)
     );
     entrySec = optimal.entrySec;
     vocalCollisionProb = optimal.vocalCollisionProb;
+    const cleanBeatAnchor = findBestInstrumentalLoopWindow(
+      fromMir,
+      ml.bestMixOutSec,
+      fromBarSec,
+      outroEnd
+    );
 
     if (acousticAvg >= 0.5 || (dynamicAvg >= 12 && danceAvg < 0.5)) {
       transitionType = 'reverb_tail';
+      bars = baseBars;
       reason = 'Fondu égal-puissance avec réverbération chaleureuse (tempos indépendants)';
-    } else if (vocalCollisionProb > 0.38) {
-      transitionType = 'echo_out';
-      bars =
-        safeFromDuration >= 90
-          ? pickMusicalBars(fromBarSec, 11, 14.5, [4, 6, 8])
-          : 4;
-      reason = 'Écho-Out progressif pour éviter la collision vocale';
     } else if (effectiveEnergyDelta <= -0.24 && globalEnergyDelta <= -0.18) {
-      transitionType = 'energy_drop';
-      reason = 'Descente filtrée progressive vers ambiance plus calme';
-    } else if (camelotCompat < 0.5 && diffRatio > 0.12) {
-      transitionType = 'echo_out';
-      reason = 'Écho-Out harmonique sur tempos et tonalités éloignés';
-    } else if (danceAvg >= 0.72) {
-      transitionType = 'filter_sweep';
-      reason = 'Balayage filtre doux + échange de basses (tempos indépendants)';
+      transitionType = pickCreativeAlternative(['energy_drop', 'wash_out'], recentStrategies);
+      bars = resolveBarsForStrategy(transitionType, fromBarSec, safeFromDuration, baseBars);
+      reason =
+        transitionType === 'wash_out'
+          ? 'Wash-Out Dub vers ambiance plus calme'
+          : 'Descente filtrée progressive vers ambiance plus calme';
     } else {
-      transitionType = 'crossfade';
-      reason = 'Fondu égal-puissance progressif avec échange de basses';
+      const canStutter = Boolean(cleanBeatAnchor) && fromMir.bpmConfidence >= 0.25;
+      let creativePool: TransitionType[];
+      if (vocalCollisionProb > 0.36) {
+        creativePool = [
+          'wash_out',
+          'vinyl_brake',
+          ...(canStutter ? (['stutter_drop'] as const) : []),
+          'echo_out',
+        ];
+      } else if (effectiveEnergyDelta >= 0.16) {
+        creativePool = [
+          ...(canStutter ? (['stutter_drop'] as const) : []),
+          'vinyl_brake',
+          'wash_out',
+          'filter_sweep',
+        ];
+      } else {
+        creativePool = [
+          'wash_out',
+          'vinyl_brake',
+          ...(canStutter ? (['stutter_drop'] as const) : []),
+          'filter_sweep',
+          'echo_out',
+        ];
+      }
+
+      transitionType = pickCreativeAlternative(creativePool, recentStrategies);
+      bars = resolveBarsForStrategy(transitionType, fromBarSec, safeFromDuration, baseBars);
+      if (transitionType === 'stutter_drop' && cleanBeatAnchor) {
+        loopWindow = cleanBeatAnchor;
+      }
+
+      if (
+        transitionType === 'wash_out' ||
+        transitionType === 'vinyl_brake' ||
+        transitionType === 'stutter_drop'
+      ) {
+        const impactEntry = pickOptimalEntryPoint(
+          fromMir,
+          toMir,
+          ml.bestMixOutSec,
+          safeToDuration,
+          bars,
+          toBarSec,
+          2,
+          false,
+          maxImpactSkip,
+          'impact'
+        );
+        entrySec = impactEntry.entrySec;
+      }
+
+      reason =
+        transitionType === 'vinyl_brake'
+          ? 'Frein platine vinyle + slam percutant sur Deck B'
+          : transitionType === 'stutter_drop'
+            ? 'Beat-Roll Stutter Drop avec montée HPF résonante'
+            : transitionType === 'wash_out'
+              ? 'Wash-Out Dub résonant sans chevauchement'
+              : transitionType === 'filter_sweep'
+                ? 'Balayage filtre résonant en sortie'
+                : 'Écho-Out progressif pour éviter la collision vocale';
     }
   }
 
-  // Durée en secondes bornée pour rester musicale (plancher 10 s sur titres >= 90 s) et tenir avant outroEnd
+  // Durée en secondes bornée par stratégie et avant outroEnd
   const maxAllowedSec = Math.max(1.2, safeFromDuration * 0.45);
   const rawDuration =
     transitionType === 'no_transition'
@@ -431,11 +655,25 @@ export function decideAutoMixTransition(
   const minMusicalSec =
     transitionType === 'no_transition' || transitionType === 'silence_removal'
       ? 0.4
-      : safeFromDuration >= 90
-        ? 10
-        : safeFromDuration >= 60
-          ? 7
-          : 3.5;
+      : transitionType === 'vinyl_brake'
+        ? safeFromDuration >= 60
+          ? 5
+          : 3.5
+        : transitionType === 'stutter_drop'
+          ? safeFromDuration >= 60
+            ? 6.5
+            : 4
+          : transitionType === 'wash_out'
+            ? safeFromDuration >= 90
+              ? 8.5
+              : safeFromDuration >= 60
+                ? 7
+                : 3.5
+            : safeFromDuration >= 90
+              ? 10
+              : safeFromDuration >= 60
+                ? 7
+                : 3.5;
   const durationSec = Number(
     clamp(rawDuration, minMusicalSec, maxAllowedSec).toFixed(2)
   );
@@ -473,13 +711,17 @@ export function decideAutoMixTransition(
     transitionType === 'intro_skip' ||
     transitionType === 'outro_shorten' ||
     transitionType === 'energy_lift' ||
-    transitionType === 'loop_transition';
+    transitionType === 'loop_transition' ||
+    transitionType === 'tempo_bridge';
 
-  const targetPlaybackRate = isBeatmatchedType
-    ? Number(
-        clamp(rawRatio, 1 - MAX_BEATMATCH_RATIO, 1 + MAX_BEATMATCH_RATIO).toFixed(4)
-      )
-    : 1;
+  const targetPlaybackRate =
+    transitionType === 'tempo_bridge'
+      ? Number(clamp(Math.sqrt(rawRatio), 0.944, 1.058).toFixed(4))
+      : isBeatmatchedType
+        ? Number(
+            clamp(rawRatio, 1 - MAX_BEATMATCH_RATIO, 1 + MAX_BEATMATCH_RATIO).toFixed(4)
+          )
+        : 1;
 
   const echoDelaySec = Number(
     clamp((60 / clamp(fromMir.bpm, 64, 172)) * 0.5, 0.15, 0.75).toFixed(4)
@@ -488,12 +730,18 @@ export function decideAutoMixTransition(
   const clampedEntrySec = Number(
     clamp(entrySec, 0, Math.max(0, safeToDuration - 3)).toFixed(3)
   );
+  const isCleanCutImpact =
+    transitionType === 'wash_out' ||
+    transitionType === 'vinyl_brake' ||
+    transitionType === 'stutter_drop';
+  const overlapEvalSec = isCleanCutImpact ? 2 : durationSec;
+  const triggerEvalOffsetSec = isCleanCutImpact ? durationSec * 0.55 : 0;
   vocalCollisionProb = estimateVocalCollisionProbability(
     fromMir,
     toMir,
-    triggerAtSec,
+    triggerAtSec + triggerEvalOffsetSec,
     clampedEntrySec,
-    durationSec
+    overlapEvalSec
   );
 
   const finalScore = scoreTransition(
@@ -501,15 +749,17 @@ export function decideAutoMixTransition(
     toMir,
     triggerAtSec,
     clampedEntrySec,
-    durationSec
+    overlapEvalSec
   );
 
   explanation.push(
     `Score AutoMix ${finalScore.totalScore}/100 (Tempo ${finalScore.tempoCompatibility}, Clé ${fromMir.camelotKey}→${toMir.camelotKey} ${finalScore.keyCompatibility}, Vocal ${finalScore.vocalOverlapScore}).`,
     `Risque de collision vocale estimé à ${Math.round(vocalCollisionProb * 100)} % (${fromMir.vocals.dominantVocalClass} → ${toMir.vocals.dominantVocalClass}).`,
-    bpmBeatmatchCompatible
-      ? `Beatmatch calé à ×${targetPlaybackRate} (échelle ${octaveScale}×, variation max ±6 %).`
-      : `Tempos indépendants (écart ${(diffRatio * 100).toFixed(1)} % > 6 %), préservation complète du pitch natif.`,
+    transitionType === 'tempo_bridge'
+      ? `Pont de tempo dual-deck ±6 % (taux entrant ×${targetPlaybackRate}, sans artefact).`
+      : bpmBeatmatchCompatible
+        ? `Beatmatch calé à ×${targetPlaybackRate} (échelle ${octaveScale}×, variation max ±6 %).`
+        : `Signature DJ créative sans pitch forcé (écart ${(diffRatio * 100).toFixed(1)} %).`,
     `Stratégie retenue : ${transitionType} à ${triggerAtSec}s sur ${durationSec}s (${reason}).`,
     ...(safeFromDuration >= 90 && triggerAtSec <= safeFromDuration * 0.66
       ? [
