@@ -282,8 +282,8 @@ describe('Engine DSP & MIR Units', () => {
       repBars,
       energyCurve
     );
-    // Sur 192 s, 3/5 = 115.2 s (~56 %..66 %)
-    expect(repStruct.cues.mixOutSec).toBeGreaterThanOrEqual(durationSec * 0.54);
-    expect(repStruct.cues.mixOutSec).toBeLessThanOrEqual(durationSec * 0.68);
+    // Sur 192 s, vrai outro fin de parcours (72 %..93 %) tout en sortant au plus tard autant qu'un morceau évolutif
+    expect(repStruct.cues.mixOutSec).toBeGreaterThanOrEqual(durationSec * 0.72);
+    expect(repStruct.cues.mixOutSec).toBeLessThanOrEqual(durationSec * 0.93);
   });
 });

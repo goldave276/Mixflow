@@ -9,11 +9,12 @@ Ce document consigne la grille d’évaluation audio manuelle (§13 de `docs/PLA
 | Lot 1 (`27–28/11`) | 41 | 8 | 33 | Correction de la sous-estimation des collisions vocales, fenêtres trop courtes à 150 BPM, entrées B trop profondes (`51 s`) et `triggerFraction` extrêmes. |
 | Lot 2 (`28/11`) | 10 | 2 | 8 | Validation de `loop_transition`, ajout/affinage des stratégies créatives (`wash_out`, `vinyl_brake`, `stutter_drop`, `tempo_bridge`). |
 | Lot 3 (`28/11`) | 7 | 0 | 7 | Suppression du cyclage sur 3 presets et des entrées systématiques à `0 s` via l’historique LRU à 10 coups, les recettes procédurales `CreativeRecipe` et la détection groove-B (`ANALYSIS_VERSION = 9`). |
-| **Total cumulé** | **58** | **10** | **48** | **58 / 150** annotations collectées. |
+| Lot 4 (`28/11`, post-v9) | 10 | 0 | 10 | Correction déclenchement précoce (`0.60–0.69` → `0.74–0.93` en vrai outro), détection `mixInSec` sur 2 mesures (`<= 36 s`) pour supprimer `entrySec = 0`, gating EDM agressif (`danceAvg < 0.55`), resserrement des fenêtres (`4–10 s`) et `ANALYSIS_VERSION = 10` (17 lignes exportées, 7 pré-v9 + 10 uniques v9). |
+| **Total cumulé** | **68** | **10** | **58** | **68 / 150** annotations réelles uniques collectées. |
 
 ### État de la porte IA / ONNX (Étape 12)
 - **Seuil requis** : `>= 150` transitions réelles annotées (dont `>= 30` `bad`).
-- **État actuel** : **58 / 150** (`10 good`, `48 bad`).
+- **État actuel** : **68 / 150** (`10 good`, `58 bad`).
 - **Décision** : l’entraînement Python/ONNX reste **volontairement bloqué** jusqu’à atteindre au moins 150 retours terrain annotés ; `mlPredictor.ts` demeure uniquement assistif en lecture de profil.
 
 ---

@@ -80,11 +80,14 @@ export function generateOutgoingCandidates(
   const outroEnd = Math.min(safeDur, fromMir.cues.outroEndSec || safeDur);
   const barSec =
     fromMir.barSec > 0.4 ? fromMir.barSec : (60 / clamp(fromMir.bpm, 60, 175)) * 4;
-  const minOut = Math.min(
-    Math.max(4, outroEnd - 6),
-    safeDur >= 45 ? Math.max(6, safeDur * 0.28) : Math.max(2, safeDur * 0.25)
-  );
-  const maxOut = Math.max(minOut, outroEnd - Math.min(8, Math.max(3, barSec * 2)));
+  const maxOut = Math.max(4, outroEnd - Math.min(8, Math.max(3, barSec * 2)));
+  const minOut =
+    safeDur >= 90
+      ? Math.min(maxOut, Math.max(outroEnd * 0.74, outroEnd - 56))
+      : Math.min(
+          maxOut,
+          Math.max(4, safeDur >= 45 ? safeDur * 0.28 : safeDur * 0.25)
+        );
 
   const raw: OutgoingCandidate[] = [];
   const push = (t: number, kind: OutgoingCandidate['kind']) => {
@@ -179,7 +182,10 @@ export function generateIncomingCandidates(
   const toIntro = clamp(toMir.cues.introStartSec, 0, maxAllowed);
   const barSec =
     toMir.barSec > 0.4 ? toMir.barSec : (60 / clamp(toMir.bpm, 60, 175)) * 4;
-  const maxEntryWindow = Math.min(maxAllowed, Math.max(20, safeDur * 0.25));
+  const maxEntryWindow = Math.min(
+    maxAllowed,
+    Math.max(24, Math.min(36, safeDur * 0.22))
+  );
 
   const raw: IncomingCandidate[] = [];
   const push = (t: number, kind: IncomingCandidate['kind']) => {
@@ -191,6 +197,34 @@ export function generateIncomingCandidates(
 
   if (toMir.cues.mixInSec > toIntro + 0.5) {
     push(toMir.cues.mixInSec, 'mix_in');
+  } else {
+    const introSec = toMir.sections[0];
+    if (
+      introSec &&
+      introSec.label === 'intro' &&
+      introSec.endSec > toIntro + 2 &&
+      introSec.endSec <= maxEntryWindow
+    ) {
+      push(introSec.endSec, 'mix_in');
+    } else if (toMir.energyCurve.length >= 6 && barSec > 0.4) {
+      const lo = Math.floor(toMir.energyCurve.length * 0.2);
+      const hi = Math.max(lo + 1, Math.floor(toMir.energyCurve.length * 0.75));
+      let bodySum = 0;
+      for (let i = lo; i < hi; i++) bodySum += toMir.energyCurve[i] ?? 0.5;
+      const bodyAvg = bodySum / Math.max(1, hi - lo);
+      const startAvg =
+        ((toMir.energyCurve[0] ?? bodyAvg) + (toMir.energyCurve[1] ?? bodyAvg)) / 2;
+      if (startAvg < bodyAvg * 0.85) {
+        for (let i = 1; i < toMir.energyCurve.length; i++) {
+          const sec = toMir.firstBeatSec + i * barSec;
+          if (sec > maxEntryWindow) break;
+          if (sec >= toIntro + 2 && (toMir.energyCurve[i] ?? 0) >= bodyAvg * 0.78) {
+            push(sec, 'mix_in');
+            break;
+          }
+        }
+      }
+    }
   }
 
   // Première phrase instrumentale
@@ -248,7 +282,7 @@ export function generateAlignedPairCandidates(
   toMir: FullMirProfile,
   fromDurationSec: number,
   toDurationSec: number,
-  allowedBars: readonly (4 | 8 | 16 | 32)[] = [4, 8, 16, 32]
+  allowedBars: readonly number[] = [4, 8, 16, 32]
 ): readonly AlignedPairCandidate[] {
   const safeFromDur = Math.max(6, fromDurationSec);
   const safeToDur = Math.max(6, toDurationSec);

@@ -561,11 +561,11 @@ describe('AutoMix AI Decision & DSP Integration across 11 Genres/Scenarios', () 
     });
 
     const dFast = decideAutoMixTransition(fastA, slowB, 204, 255);
-    expect(dFast.durationSec).toBeGreaterThanOrEqual(6.5);
+    expect(dFast.durationSec).toBeGreaterThanOrEqual(5);
     expect(dFast.durationSec).toBeLessThanOrEqual(14);
-    expect(dFast.triggerAtSec / 204).toBeGreaterThanOrEqual(0.58);
-    expect(dFast.triggerAtSec / 204).toBeLessThanOrEqual(0.83);
-    expect(dFast.entrySec).toBeLessThanOrEqual(20);
+    expect(dFast.triggerAtSec / 204).toBeGreaterThanOrEqual(0.72);
+    expect(dFast.triggerAtSec / 204).toBeLessThanOrEqual(0.94);
+    expect(dFast.entrySec).toBeLessThanOrEqual(32);
 
     // Piste longue avec mixOutSec extrême et dropSec tardif sur B chanté
     const longVocalA = {
@@ -605,9 +605,9 @@ describe('AutoMix AI Decision & DSP Integration across 11 Genres/Scenarios', () 
     };
 
     const dLong = decideAutoMixTransition(longVocalA, longVocalB, 390, 443);
-    expect(dLong.triggerAtSec / 390).toBeGreaterThanOrEqual(0.59);
-    expect(dLong.triggerAtSec / 390).toBeLessThanOrEqual(0.83);
-    expect(dLong.entrySec).toBeLessThanOrEqual(20);
+    expect(dLong.triggerAtSec / 390).toBeGreaterThanOrEqual(0.72);
+    expect(dLong.triggerAtSec / 390).toBeLessThanOrEqual(0.94);
+    expect(dLong.entrySec).toBeLessThanOrEqual(32);
     expect(dLong.bars).toBeLessThanOrEqual(12);
     expect(dLong.vocalCollisionProb).toBeGreaterThanOrEqual(0.3);
   });
@@ -617,19 +617,19 @@ describe('AutoMix AI Decision & DSP Integration across 11 Genres/Scenarios', () 
       bpm: 75.2,
       camelotKey: '8A',
       durationSec: 358,
-      vocalRatio: 0.32,
+      vocalRatio: 0.2,
       vocalAtEnd: false,
       acousticness: 0.35,
-      danceability: 0.52,
+      danceability: 0.56,
     });
     const b = makeMirProfile({
       bpm: 83.4,
       camelotKey: '9A',
       durationSec: 471,
-      vocalRatio: 0.34,
+      vocalRatio: 0.2,
       vocalAtStart: false,
       acousticness: 0.38,
-      danceability: 0.5,
+      danceability: 0.56,
     });
 
     const d = decideAutoMixTransition(a, b, 358, 471);
@@ -646,7 +646,7 @@ describe('AutoMix AI Decision & DSP Integration across 11 Genres/Scenarios', () 
       vocalRatio: 0.42,
       vocalAtEnd: false,
       acousticness: 0.32,
-      danceability: 0.52,
+      danceability: 0.6,
     });
     const t112 = makeMirProfile({
       bpm: 112.3,
@@ -655,7 +655,7 @@ describe('AutoMix AI Decision & DSP Integration across 11 Genres/Scenarios', () 
       vocalRatio: 0.38,
       vocalAtStart: false,
       acousticness: 0.32,
-      danceability: 0.55,
+      danceability: 0.6,
     });
 
     const first = decideAutoMixTransition(t150, t112, 320, 300, []);
@@ -780,5 +780,63 @@ describe('AutoMix AI Decision & DSP Integration across 11 Genres/Scenarios', () 
     const decision = decideAutoMixTransition(trackA, trackB, 280, 260, []);
     expect(decision.entrySec).toBeGreaterThanOrEqual(6);
     expect(decision.entrySec).toBeLessThanOrEqual(22);
+  });
+
+  it('v10 Lot 4 JSONL — pistes vocales/organiques 5-7 min : déclenchement outro réel (>=74%), groove B (>=4s), fenêtre <=10.5s et sans effets EDM agressifs', () => {
+    const aggressiveTypes: readonly TransitionType[] = [
+      'half_time_drop',
+      'vinyl_brake',
+      'stutter_drop',
+      'rhythmic_gate',
+      'backspin_cut',
+    ];
+    const organicA = makeMirProfile({
+      bpm: 150.4,
+      camelotKey: '8A',
+      durationSec: 380,
+      vocalRatio: 0.46,
+      vocalAtEnd: true,
+      acousticness: 0.32,
+      danceability: 0.32,
+      dynamicRangeDb: 10.6,
+    });
+    const baseOrganicB = makeMirProfile({
+      bpm: 109.2,
+      camelotKey: '8A',
+      durationSec: 402,
+      vocalRatio: 0.45,
+      vocalAtStart: false,
+      acousticness: 0.32,
+      danceability: 0.32,
+      dynamicRangeDb: 10.6,
+    });
+    // Intro molle de 14 s avant entrée du groove sur Deck B
+    const softIntroCurve = baseOrganicB.energyCurve.map((_, idx) =>
+      idx * baseOrganicB.barSec < 14 ? 0.34 : 0.74
+    );
+    const organicB: FullMirProfile = {
+      ...baseOrganicB,
+      energyCurve: softIntroCurve,
+      cues: {
+        ...baseOrganicB.cues,
+        introStartSec: 0,
+        mixInSec: 14,
+        dropSec: 28,
+      },
+    };
+
+    const seen: TransitionType[] = [];
+    for (let i = 0; i < 6; i++) {
+      const d = decideAutoMixTransition(organicA, organicB, 380, 402, seen);
+      expect(seen).not.toContain(d.transitionType);
+      expect(aggressiveTypes).not.toContain(d.transitionType);
+      expect(d.triggerAtSec / 380).toBeGreaterThanOrEqual(0.74);
+      expect(d.triggerAtSec / 380).toBeLessThanOrEqual(0.94);
+      expect(d.entrySec).toBeGreaterThanOrEqual(4);
+      expect(d.entrySec).toBeLessThanOrEqual(32);
+      expect(d.durationSec).toBeLessThanOrEqual(10.5);
+      seen.unshift(d.transitionType);
+    }
+    expect(new Set(seen).size).toBe(6);
   });
 });

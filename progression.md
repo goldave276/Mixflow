@@ -97,6 +97,10 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
   - `docs/QA_DJ_TRANSITIONS.md` : grille QA audio 11 catégories (§13), synthèse des 58 transitions réelles mesurées (`41 + 10 + 7`), et statut de la porte IA/ONNX (`58 / 150`).
   - `docs/AUTOMIX_ENGINE_ARCHITECTURE.md` : mise à jour vers les 24 stratégies et les nouveaux modules (`djCommands.ts`, `transitionCandidates.ts`, `strategyRegistry.ts`, `VocalCollisionReport`, `TransitionPlan`, `DjAction`).
   - Validation finale attendue : `npm run typecheck`, `npm test` (**20 fichiers / 112 tests**), `npm run build` et push `origin/main`.
+- **Correctifs DJ Brain v10 — Lot 4 JSONL (`mixflow-ai-dataset-2026-11-28 (3).jsonl`, +10 uniques → 68/150)** :
+  - `src/audio/analysisVersion.ts` : `ANALYSIS_VERSION = 10` pour réanalyser le cache IndexedDB avec la détection d’entrée et de sortie recalibrée.
+  - `src/audio/engine/mir/structure.ts`, `mlPredictor.ts`, `transitionCandidates.ts` : fin de la coupure précoce à `0.60–0.69` (déplacement vers le vrai outro `0.74–0.93` / `outroEnd - 56 s`), élargissement de `mixInSec` (`<= 36 s`, vérification sur 2 mesures + fallback sur énergie/intro).
+  - `src/audio/engine/ai/strategyRegistry.ts`, `decisionEngine.ts`, `transitionCurves.ts`, `autoMixBot.ts` : gating des effets EDM agressifs (`half_time_drop`, `vinyl_brake`, `stutter_drop`, `rhythmic_gate`, `backspin_cut`) aux profils `danceAvg >= 0.55`, pool créatif musical pour profils vocaux/organiques, resserrement des fenêtres (`4–10 s`) et du `deferredStartProgress`, activation de `selectBestTransitionPlan` dans `autoMixBot.ts`.
 
 ### 27/11/2026 — audit initial
 

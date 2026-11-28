@@ -33,30 +33,18 @@ export function predictBestTransition(
   const outroEnd = fromMir.cues.outroEndSec || fromDurationSec;
   const safeDuration = Math.max(8, outroEnd);
 
-  // Collecter les points candidats sur frontières de phrases + mixOutSec.
-  // Si structure.ts a détecté une sortie anticipée (~3/5 pour 2e partie répétitive),
-  // rester dans le voisinage de mixOutSec ; sur pistes >= 90 s, borner strictement [60 %, 81 %].
-  const earlyExitDetected =
-    safeDuration >= 90 &&
-    fromMir.cues.mixOutSec >= safeDuration * 0.54 &&
-    fromMir.cues.mixOutSec <= safeDuration * 0.68;
+  // Collecter les points candidats sur frontières de phrases + mixOutSec dans le vrai outro.
   const minOut =
     safeDuration >= 90
-      ? Math.max(
-          safeDuration * 0.6,
-          earlyExitDetected ? fromMir.cues.mixOutSec - 10 : safeDuration * 0.64
-        )
-      : Math.max(4, safeDuration * 0.55);
+      ? Math.max(safeDuration * 0.74, outroEnd - 56)
+      : Math.max(4, safeDuration * 0.65);
   const maxOut =
     safeDuration >= 90
       ? Math.max(
           minOut,
-          Math.min(
-            outroEnd - Math.min(14, safeDuration * 0.16),
-            outroEnd * (earlyExitDetected ? 0.72 : 0.81)
-          )
+          Math.min(outroEnd - Math.min(10, safeDuration * 0.12), outroEnd * 0.93)
         )
-      : Math.max(minOut, outroEnd - Math.min(10, safeDuration * 0.2));
+      : Math.max(minOut, outroEnd - Math.min(8, safeDuration * 0.18));
 
   const clampedMixOutCue = Number(
     clamp(fromMir.cues.mixOutSec, minOut, maxOut).toFixed(2)
@@ -71,7 +59,7 @@ export function predictBestTransition(
 
   const maxSafeEntry = Math.max(0, toDurationSec - 6);
   const toIntro = clamp(toMir.cues.introStartSec, 0, maxSafeEntry);
-  const maxEntry = Math.max(toIntro, Math.min(20, toDurationSec * 0.14, maxSafeEntry));
+  const maxEntry = Math.max(toIntro, Math.min(34, toDurationSec * 0.22, maxSafeEntry));
   const baseEntry =
     toMir.cues.dropSec > toIntro + 1.5 && toMir.cues.dropSec <= 44
       ? Math.max(toIntro, toMir.cues.dropSec - 4 * Math.max(1, toMir.barSec))

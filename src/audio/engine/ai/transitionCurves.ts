@@ -31,10 +31,16 @@ function applyRecipeMorph(
   let outGain = pt.outGain;
   let inGain = pt.inGain;
 
-  // Modulation de résonance procédurale selon l'ADN de la transition
+  // Modulation de résonance procédurale selon l'ADN de la transition (plafonnée pour éviter toute stridence)
   if (outFilterQ > 0.75) {
+    const maxQ =
+      transitionType === 'wash_out' ||
+      transitionType === 'filter_sweep' ||
+      transitionType === 'echo_freeze_throw'
+        ? 2.6
+        : 5.8;
     outFilterQ = Number(
-      clamp(0.707 + (outFilterQ - 0.707) * recipe.resonanceIntensity, 0.707, 5.8).toFixed(2)
+      clamp(0.707 + (outFilterQ - 0.707) * recipe.resonanceIntensity, 0.707, maxQ).toFixed(2)
     );
   }
 
@@ -94,10 +100,10 @@ export function computeDspAutomation(
   const p = clamp(rawProgress, 0, 1);
   const vocalRisk = clamp(vocalCollisionProb, 0, 1);
   // Creux additionnel sur la bande vocale (1.6 kHz) pour la piste en second plan
-  // dès que le risque de collision vocale dépasse 18 % (0 -> -7.5 dB max).
+  // dès que le risque de collision vocale dépasse 16 % (0 -> -10 dB max).
   const vocalDuckDb =
-    vocalRisk > 0.18
-      ? Number((-7.5 * clamp((vocalRisk - 0.18) / 0.52, 0, 1)).toFixed(2))
+    vocalRisk > 0.16
+      ? Number((-10 * clamp((vocalRisk - 0.16) / 0.44, 0, 1)).toFixed(2))
       : 0;
 
   const applyVoiceDucking = (pt: DspAutomationPoint): DspAutomationPoint => {
@@ -108,8 +114,8 @@ export function computeDspAutomation(
     const extraOutMid = vocalDuckDb * swap;
     return {
       ...pt,
-      inMidDb: Number(clamp(pt.inMidDb + extraInMid, -14, 0).toFixed(2)),
-      outMidDb: Number(clamp(pt.outMidDb + extraOutMid, -14, 0).toFixed(2)),
+      inMidDb: Number(clamp(pt.inMidDb + extraInMid, -16, 0).toFixed(2)),
+      outMidDb: Number(clamp(pt.outMidDb + extraOutMid, -16, 0).toFixed(2)),
     };
   };
 

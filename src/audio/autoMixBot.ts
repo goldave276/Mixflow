@@ -8,6 +8,7 @@ import type {
 import {
   decideAutoMixTransition,
   MAX_BEATMATCH_RATIO,
+  selectBestTransitionPlan,
 } from './engine/ai/decisionEngine';
 import { computeDspAutomation } from './engine/ai/transitionCurves';
 import { computeOctaveFoldedMatch } from './engine/ai/transitionScorer';
@@ -155,14 +156,19 @@ export function computeTargetPlaybackRate(
  * Deck B reste calé à son point d'entrée jusqu'au point de bascule pour zéro temps mort.
  */
 export function getDeferredIncomingStartProgress(strategy: AutoStrategy): number {
-  if (strategy === 'echo_out') return 0.38;
-  if (strategy === 'wash_out' || strategy === 'echo_freeze_throw') return 0.48;
-  if (strategy === 'instant_cut') return 0.5;
-  if (strategy === 'vinyl_brake') return 0.52;
-  if (strategy === 'riser_drop' || strategy === 'rhythmic_gate') return 0.54;
-  if (strategy === 'backspin_cut') return 0.56;
-  if (strategy === 'half_time_drop') return 0.58;
-  if (strategy === 'stutter_drop') return 0.66;
+  if (strategy === 'echo_out') return 0.32;
+  if (strategy === 'wash_out' || strategy === 'echo_freeze_throw') return 0.38;
+  if (strategy === 'instant_cut') return 0.45;
+  if (
+    strategy === 'vinyl_brake' ||
+    strategy === 'riser_drop' ||
+    strategy === 'rhythmic_gate' ||
+    strategy === 'backspin_cut'
+  ) {
+    return 0.44;
+  }
+  if (strategy === 'half_time_drop') return 0.46;
+  if (strategy === 'stutter_drop') return 0.54;
   return 0;
 }
 
@@ -354,43 +360,61 @@ export function buildTransitionPlan(
   const fromMir = fromAnalysis?.mir ?? buildFallbackMir(fromAnalysis, fromDurationSec);
   const toMir = toAnalysis?.mir ?? buildFallbackMir(toAnalysis, toDurationSec);
 
+  const decisionOptions = {
+    fromTrackId,
+    toTrackId,
+    fromDeck,
+    toDeck,
+    forceSafe,
+    lockedStrategy,
+    seed,
+  } as const;
+
   const decision = decideAutoMixTransition(
     fromMir,
     toMir,
     fromDurationSec,
     toDurationSec,
     recentStrategies,
-    {
-      fromTrackId,
-      toTrackId,
-      fromDeck,
-      toDeck,
-      forceSafe,
-      lockedStrategy,
-      seed,
-    }
+    decisionOptions
   );
+
+  const selectedPlan =
+    forceSafe || lockedStrategy
+      ? decision.plan!
+      : selectBestTransitionPlan({
+          fromMir,
+          toMir,
+          fromDurationSec,
+          toDurationSec,
+          recentStrategies,
+          options: decisionOptions,
+        });
+
+  const resolvedEchoDelaySec =
+    selectedPlan.actions.find((a) => a.type === 'set-echo')?.delaySec ??
+    decision.echoDelaySec;
 
   return {
     fromDeck,
     toDeck,
-    strategy: decision.transitionType,
-    bars: decision.bars,
-    durationSec: decision.durationSec,
-    triggerAtSec: decision.triggerAtSec,
-    entrySec: decision.entrySec,
-    targetPlaybackRate: config.enabled ? decision.targetPlaybackRate : 1,
-    echoDelaySec: decision.echoDelaySec,
+    strategy: selectedPlan.strategy,
+    bars: selectedPlan.bars,
+    durationSec: selectedPlan.durationSec,
+    triggerAtSec: selectedPlan.outgoingStartSec,
+    entrySec: selectedPlan.incomingStartSec,
+    targetPlaybackRate: config.enabled ? selectedPlan.targetPlaybackRate : 1,
+    echoDelaySec: resolvedEchoDelaySec,
     loopWindow: decision.loopWindow,
     recipe: decision.recipe,
-    plan: decision.plan,
-    score: decision.score,
-    confidence: decision.confidence,
-    vocalCollisionProb: decision.vocalCollisionProb,
-    explanation: decision.explanation,
+    plan: selectedPlan,
+    score: selectedPlan.score,
+    confidence: selectedPlan.confidence,
+    vocalCollisionProb: selectedPlan.vocalCollisionProbability,
+    explanation: selectedPlan.explanation,
     isActive: false,
     progress: 0,
-    reason: decision.reason,
+    reason: selectedPlan.reason,
   };
 }
 

@@ -338,12 +338,12 @@ export function analyzeTrackStructure(
       0,
       Math.min(numBars - 1, Math.floor((introStartSec - firstBeatSec) / safeBarSec))
     );
-    const firstFeature = barFeatures[firstBar];
-    const maxMixInTime = Math.min(24, safeDuration * 0.18);
+    const maxMixInTime = Math.min(36, safeDuration * 0.22);
+    const startCheckHi = Math.min(numBars, firstBar + 2);
+    const startBass = avgBarsField(firstBar, startCheckHi, (f) => f.bassRms);
+    const startTotal = avgBarsField(firstBar, startCheckHi, (f) => f.totalRms);
     const startsWithBeat =
-      firstFeature !== undefined &&
-      firstFeature.bassRms >= bodyBass * 0.72 &&
-      firstFeature.totalRms >= bodyTotal * 0.72;
+      startBass >= bodyBass * 0.78 && startTotal >= bodyTotal * 0.78;
 
     if (!startsWithBeat) {
       let bestFallbackBar = -1;
@@ -351,17 +351,23 @@ export function analyzeTrackStructure(
       for (let b = firstBar + 1; b < numBars; b++) {
         const bf = barFeatures[b];
         if (!bf || bf.startSec > maxMixInTime) break;
-        if (bf.bassRms >= bodyBass * 0.68 && bf.totalRms >= bodyTotal * 0.65) {
+        const prev = barFeatures[b - 1];
+        const strongGroove =
+          bf.bassRms >= bodyBass * 0.62 && bf.totalRms >= bodyTotal * 0.6;
+        const clearLift =
+          bf.totalRms >= bodyTotal * 0.72 &&
+          prev !== undefined &&
+          bf.totalRms > prev.totalRms * 1.15;
+        if (strongGroove || clearLift) {
           mixInSec = Number(Math.max(introStartSec, bf.startSec).toFixed(2));
           bestFallbackBar = -1;
           break;
         }
-        const prev = barFeatures[b - 1];
         const jump = prev
           ? (bf.bassRms - prev.bassRms) / Math.max(1e-4, bodyBass) +
             (bf.totalRms - prev.totalRms) / Math.max(1e-4, bodyTotal)
           : 0;
-        if (bf.bassRms >= bodyBass * 0.5 && jump > bestFallbackScore) {
+        if (bf.totalRms >= bodyTotal * 0.55 && jump > bestFallbackScore) {
           bestFallbackScore = jump;
           bestFallbackBar = b;
         }
@@ -378,7 +384,7 @@ export function analyzeTrackStructure(
   if (safeDuration >= 40 && numBars >= 12) {
     const maxDropBar = Math.min(
       numBars - 6,
-      Math.floor(Math.min(44, safeDuration * 0.25) / safeBarSec)
+      Math.floor(Math.min(48, safeDuration * 0.26) / safeBarSec)
     );
     let bestDropScore = 0;
     let bestDropBar = -1;
@@ -390,7 +396,7 @@ export function analyzeTrackStructure(
       const bassJump = (nextAvgBass - prevAvgBass) / Math.max(1e-4, bodyBass);
 
       if (
-        bassJump >= 0.25 &&
+        bassJump >= 0.2 &&
         nextAvgBass >= bodyBass * 0.72 &&
         nextAvgTotal >= bodyTotal * 0.65
       ) {
@@ -427,15 +433,21 @@ export function analyzeTrackStructure(
     const isRepetitiveSecondHalf =
       safeDuration >= 90 && secondHalfRepetition >= 0.82;
 
-    const maxLead = Math.max(16, Math.min(16 * safeBarSec, safeDuration * 0.34));
+    const minLead = Math.max(10, Math.min(8 * safeBarSec, safeDuration * 0.14));
     const maxRatioCap =
-      safeDuration >= 90 ? (isRepetitiveSecondHalf ? 0.72 : 0.8) : 0.84;
+      safeDuration >= 90 ? (isRepetitiveSecondHalf ? 0.88 : 0.93) : 0.92;
     const hardMaxOut = Math.min(
       outroEndSec * maxRatioCap,
-      Math.max(introStartSec + 6 * safeBarSec, outroEndSec - maxLead)
+      Math.max(introStartSec + 6 * safeBarSec, outroEndSec - minLead)
     );
     const maxOutTime = Math.max(introStartSec + 6 * safeBarSec, hardMaxOut);
-    let minOutTime = outroEndSec * (isRepetitiveSecondHalf ? 0.6 : 0.65);
+    let minOutTime = Math.min(
+      maxOutTime,
+      Math.max(
+        outroEndSec * (isRepetitiveSecondHalf ? 0.74 : 0.78),
+        outroEndSec - 56
+      )
+    );
     if (maxOutTime <= minOutTime) {
       minOutTime = Math.max(
         introStartSec + 4 * safeBarSec,
@@ -443,8 +455,8 @@ export function analyzeTrackStructure(
       );
     }
 
-    const posCenter = isRepetitiveSecondHalf ? 0.63 : 0.73;
-    const posSpread = isRepetitiveSecondHalf ? 0.06 : 0.09;
+    const posCenter = isRepetitiveSecondHalf ? 0.8 : 0.86;
+    const posSpread = 0.06;
 
     let bestScore = -Infinity;
     let bestBar = Math.max(
@@ -478,6 +490,7 @@ export function analyzeTrackStructure(
         Math.abs(next4Total - prev4Total) / Math.max(1e-4, bodyTotal) +
           (Math.max(0, prev4Vocal - next4Vocal) / Math.max(1e-4, bodyVocal)) * 0.7
       );
+      const lowVocalBonus = next4Vocal < bodyVocal * 0.75 ? 1.1 : 0;
       const phraseAlign =
         b % 8 === 0 ? 1.5 : b % 4 === 0 ? 0.85 : b % 2 === 0 ? 0.1 : -0.6;
       const posFrac = t / Math.max(1, outroEndSec);
@@ -486,7 +499,11 @@ export function analyzeTrackStructure(
         (isRepetitiveSecondHalf ? 1.8 : 1.1);
 
       const score =
-        grooveAlive + sectionBoundary * 1.1 + phraseAlign + positionPrior;
+        grooveAlive +
+        sectionBoundary * 1.1 +
+        lowVocalBonus +
+        phraseAlign +
+        positionPrior;
 
       if (score > bestScore) {
         bestScore = score;

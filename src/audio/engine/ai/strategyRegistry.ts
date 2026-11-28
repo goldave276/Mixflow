@@ -118,20 +118,21 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     name: 'tempo_bridge',
     family: 'clean',
     label: 'Dual-Deck Tempo Bridge',
-    minBars: 6,
-    maxBars: 12,
-    maxVocalRisk: 0.4,
+    minBars: 4,
+    maxBars: 6,
+    maxVocalRisk: 0.3,
     energyBias: 'neutral',
     safetyScore: 0.85,
     effects: ['gain', 'eq', 'filter', 'rate', 'echo'],
     requiresBeatmatch: true,
     isCleanCut: false,
-    maxBpmDiffRatio: 0.14,
+    maxBpmDiffRatio: 0.12,
     preconditions: (c) =>
       c.diffRatio > 0.06 &&
-      c.diffRatio <= 0.14 &&
-      c.vocalRisk <= 0.4 &&
-      c.acousticAvg < 0.55,
+      c.diffRatio <= 0.12 &&
+      c.vocalRisk <= 0.3 &&
+      c.danceAvg >= 0.45 &&
+      c.acousticAvg < 0.5,
   }),
 
   energy_lift: spec({
@@ -168,8 +169,8 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     name: 'riser_drop',
     family: 'energy',
     label: 'Riser + Sub-Bass Drop',
-    minBars: 4,
-    maxBars: 8,
+    minBars: 3,
+    maxBars: 6,
     maxVocalRisk: 0.9,
     energyBias: 'lift',
     safetyScore: 0.82,
@@ -183,16 +184,20 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     name: 'half_time_drop',
     family: 'energy',
     label: 'Half-Time Slow Dive',
-    minBars: 4,
-    maxBars: 8,
-    maxVocalRisk: 0.88,
+    minBars: 3,
+    maxBars: 4,
+    maxVocalRisk: 0.55,
     energyBias: 'drop',
     safetyScore: 0.78,
     effects: ['gain', 'filter', 'reverb', 'rate'],
     requiresBeatmatch: false,
     isCleanCut: true,
     maxBpmDiffRatio: 1,
-    preconditions: (c) => c.acousticAvg < 0.65 && c.fromDurationSec >= 30,
+    preconditions: (c) =>
+      c.acousticAvg < 0.5 &&
+      c.danceAvg >= 0.58 &&
+      c.vocalRisk <= 0.55 &&
+      c.fromDurationSec >= 30,
   }),
 
   filter_sweep: spec({
@@ -260,39 +265,47 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     name: 'stutter_drop',
     family: 'repetition',
     label: 'Beat-Roll Stutter Drop',
-    minBars: 4,
-    maxBars: 6,
-    maxVocalRisk: 0.9,
+    minBars: 3,
+    maxBars: 4,
+    maxVocalRisk: 0.55,
     energyBias: 'lift',
     safetyScore: 0.76,
     effects: ['gain', 'filter', 'loop', 'echo', 'reverb'],
     requiresBeatmatch: false,
     isCleanCut: true,
     maxBpmDiffRatio: 1,
-    preconditions: (c) => c.acousticAvg < 0.6 && c.fromDurationSec >= 30,
+    preconditions: (c) =>
+      c.acousticAvg < 0.5 &&
+      c.danceAvg >= 0.55 &&
+      c.vocalRisk <= 0.55 &&
+      c.fromDurationSec >= 30,
   }),
   rhythmic_gate: spec({
     name: 'rhythmic_gate',
     family: 'repetition',
     label: 'Beat-Chopper Sidechain Gate',
-    minBars: 4,
-    maxBars: 6,
-    maxVocalRisk: 0.9,
+    minBars: 3,
+    maxBars: 4,
+    maxVocalRisk: 0.5,
     energyBias: 'neutral',
     safetyScore: 0.8,
     effects: ['gain', 'filter', 'echo'],
     requiresBeatmatch: false,
     isCleanCut: true,
     maxBpmDiffRatio: 1,
-    preconditions: (c) => c.acousticAvg < 0.65 && c.fromDurationSec >= 30,
+    preconditions: (c) =>
+      c.acousticAvg < 0.5 &&
+      c.danceAvg >= 0.55 &&
+      c.vocalRisk <= 0.5 &&
+      c.fromDurationSec >= 30,
   }),
 
   echo_out: spec({
     name: 'echo_out',
     family: 'effects',
     label: 'Beat-Synced Echo-Out',
-    minBars: 4,
-    maxBars: 8,
+    minBars: 2,
+    maxBars: 4,
     maxVocalRisk: 0.9,
     energyBias: 'neutral',
     safetyScore: 0.92,
@@ -306,8 +319,8 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     name: 'echo_freeze_throw',
     family: 'effects',
     label: 'Dotted Dub Freeze Throw',
-    minBars: 3,
-    maxBars: 6,
+    minBars: 2,
+    maxBars: 4,
     maxVocalRisk: 0.95,
     energyBias: 'neutral',
     safetyScore: 0.86,
@@ -321,16 +334,17 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     name: 'reverb_tail',
     family: 'effects',
     label: 'Velvet Reverb Tail',
-    minBars: 4,
-    maxBars: 8,
-    maxVocalRisk: 0.65,
+    minBars: 3,
+    maxBars: 4,
+    maxVocalRisk: 0.7,
     energyBias: 'drop',
     safetyScore: 0.92,
     effects: ['gain', 'eq', 'filter', 'reverb'],
     requiresBeatmatch: false,
     isCleanCut: false,
     maxBpmDiffRatio: 1,
-    preconditions: (c) => c.acousticAvg >= 0.45 || c.dynamicAvg >= 11,
+    preconditions: (c) =>
+      c.acousticAvg >= 0.25 || c.dynamicAvg >= 7.5 || c.danceAvg < 0.55,
   }),
 
   instant_cut: spec({
@@ -353,7 +367,7 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     family: 'cut',
     label: 'Turntable Backspin Whip',
     minBars: 2,
-    maxBars: 4,
+    maxBars: 3,
     maxVocalRisk: 0.95,
     energyBias: 'lift',
     safetyScore: 0.74,
@@ -361,14 +375,15 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     requiresBeatmatch: false,
     isCleanCut: true,
     maxBpmDiffRatio: 1,
-    preconditions: (c) => c.acousticAvg < 0.65 && c.fromDurationSec >= 24,
+    preconditions: (c) =>
+      c.acousticAvg < 0.5 && c.danceAvg >= 0.55 && c.fromDurationSec >= 24,
   }),
   vinyl_brake: spec({
     name: 'vinyl_brake',
     family: 'cut',
     label: 'Vinyl Brake Slam',
     minBars: 2,
-    maxBars: 4,
+    maxBars: 3,
     maxVocalRisk: 0.95,
     energyBias: 'drop',
     safetyScore: 0.77,
@@ -376,7 +391,8 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     requiresBeatmatch: false,
     isCleanCut: true,
     maxBpmDiffRatio: 1,
-    preconditions: (c) => c.acousticAvg < 0.68 && c.fromDurationSec >= 24,
+    preconditions: (c) =>
+      c.acousticAvg < 0.5 && c.danceAvg >= 0.55 && c.fromDurationSec >= 24,
   }),
 
   intro_skip: spec({
