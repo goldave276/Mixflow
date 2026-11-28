@@ -12,11 +12,12 @@ Ce document consigne la grille d’évaluation audio manuelle (§13 de `docs/PLA
 | Lot 4 (`28/11`, post-v9) | 10 | 0 | 10 | Correction déclenchement précoce (`0.60–0.69` → `0.74–0.93` en vrai outro), détection `mixInSec` sur 2 mesures (`<= 36 s`) pour supprimer `entrySec = 0`, gating EDM agressif (`danceAvg < 0.55`), resserrement des fenêtres (`4–10 s`) et `ANALYSIS_VERSION = 10` (17 lignes exportées, 7 pré-v9 + 10 uniques v9). |
 | Lot 5 (`28/11`, v10) | 5 | 0 | 5 | Confirmation v10 (`0` `wrong_strategy`, `0` `vocal_clash`, 5 stratégies musicales distinctes) ; ajout des 8 tags directionnels (`A/B trop tôt/tard`, `fenêtre courte/longue`, `début/fin mauvais`) et resserrement de `selectBestTransitionPlan` (plafond outro `88 %`, durée `[4.8..8.8 s]` en impact, priorité groove vs `post_silence`). |
 | Lot 6 (`28/11`, v10.1) | 51 | 9 | 42 | Outro `74–88 %` validé (`0` `trigger_a_early/late`, `0` `window_too_long`) ; correctifs v11 sur les 4 défauts restants : rampe retour `playbackRate -> 1.0` systématique (`bad_bpm_sync_out`), synchronisation exacte du démarrage B sur `inGain` + extinction des queues echo/reverb à `p >= 0.96` (`bad_transition_end`), élargissement fenêtres `>= 8 s` (`window_too_short`), exclusion `crossfade` auto & relief DJ (`too_simple`). |
-| **Total cumulé** | **124** | **19** | **105** | **124 / 150** annotations réelles uniques collectées. |
+| Lot 7 (`28/11`, v11) | 10 | 0 | 10 | Confirmation `0` `vocal_clash`, `0` `trigger_a_early/late`, `0` `entry_b_late`, `0` `window_too_long` ; correctifs DSP v12 : ouverture `echoLpf` `2600 → 6500 Hz` + `echoWetGain = 1.15`, `triggerSubImpact = 0.42`, tau `6 ms` sur `rhythmic_gate`, `vinyl_brake >= 0.52×` (anti-mute Chromium `< 0.5×`), `backspin_cut -> 2.35×`, cap 2–3 mesures à `71.4 BPM`, et beatmatch FX `<= 6 %`. |
+| **Total cumulé** | **134** | **19** | **115** | **134 / 150** annotations réelles uniques collectées. |
 
 ### État de la porte IA / ONNX (Étape 12)
 - **Seuil requis** : `>= 150` transitions réelles annotées (dont `>= 30` `bad`).
-- **État actuel** : **124 / 150** (`19 good`, `105 bad`) — reste **26** transitions avant entraînement.
+- **État actuel** : **134 / 150** (`19 good`, `115 bad`) — reste **16** transitions avant entraînement.
 - **Décision** : l’entraînement Python/ONNX reste **volontairement bloqué** jusqu’à atteindre au moins 150 retours terrain annotés ; `mlPredictor.ts` demeure uniquement assistif en lecture de profil.
 
 ---

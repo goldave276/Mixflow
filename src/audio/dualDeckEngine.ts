@@ -348,7 +348,7 @@ export class DualDeckEngine {
       const riserFilter = this.ctx.createBiquadFilter();
       riserFilter.type = 'bandpass';
       riserFilter.frequency.value = 400;
-      riserFilter.Q.value = 3.2;
+      riserFilter.Q.value = 2.2;
       const riserGain = this.ctx.createGain();
       riserGain.gain.value = 0;
       riserFilter.connect(riserGain);
@@ -428,14 +428,14 @@ export class DualDeckEngine {
 
     const echoLpf = ctx.createBiquadFilter();
     echoLpf.type = 'lowpass';
-    echoLpf.frequency.value = 2600;
+    echoLpf.frequency.value = 6500;
     echoLpf.Q.value = 0.7;
 
     const echoFeedbackGain = ctx.createGain();
     echoFeedbackGain.gain.value = 0.42;
 
     const echoWetGain = ctx.createGain();
-    echoWetGain.gain.value = 0.85;
+    echoWetGain.gain.value = 1.15;
 
     // Bus Send Reverb Tail
     const reverbSendGain = ctx.createGain();
@@ -895,7 +895,7 @@ export class DualDeckEngine {
     osc.frequency.setValueAtTime(95, now);
     osc.frequency.exponentialRampToValueAtTime(42, now + 0.35);
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.22, now + 0.015);
+    gain.gain.linearRampToValueAtTime(0.42, now + 0.015);
     gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.38);
     osc.connect(gain);
     gain.connect(this.masterCompressor);
@@ -1641,7 +1641,9 @@ export class DualDeckEngine {
       const toDeck = this.getDeck(this.plannedTransition.toDeck);
       const now = this.ctx.currentTime;
 
-      fromDeck.gainNode?.gain.setTargetAtTime(curves.outGain, now, 0.025);
+      const outGainTau =
+        this.plannedTransition.strategy === 'rhythmic_gate' ? 0.006 : 0.025;
+      fromDeck.gainNode?.gain.setTargetAtTime(curves.outGain, now, outGainTau);
       toDeck.gainNode?.gain.setTargetAtTime(curves.inGain, now, 0.025);
 
       fromDeck.lowShelf?.gain.setTargetAtTime(curves.outLowDb, now, 0.025);
@@ -1691,8 +1693,8 @@ export class DualDeckEngine {
       ) {
         setPitchPreservation(fromDeck.audio, curves.outPreservesPitch);
         fromDeck.audio.playbackRate = Math.max(
-          0.22,
-          Math.min(1.85, curves.outRateMultiplier)
+          0.52,
+          Math.min(2.45, curves.outRateMultiplier)
         );
       }
 

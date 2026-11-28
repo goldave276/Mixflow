@@ -43,17 +43,13 @@ function getDeferredProgressForPlan(strategy: TransitionType): number {
   return 0;
 }
 
-function isBeatmatchedStrategyType(strategy: TransitionType): boolean {
+function canStrategyFollowTempo(strategy: TransitionType): boolean {
   return (
-    strategy === 'beatmatch_blend' ||
-    strategy === 'eq_transition' ||
-    strategy === 'filter_sweep' ||
-    strategy === 'intro_skip' ||
-    strategy === 'outro_shorten' ||
-    strategy === 'energy_lift' ||
-    strategy === 'loop_transition' ||
-    strategy === 'sub_swap_sculpt' ||
-    strategy === 'tempo_bridge'
+    strategy !== 'vinyl_brake' &&
+    strategy !== 'backspin_cut' &&
+    strategy !== 'half_time_drop' &&
+    strategy !== 'no_transition' &&
+    strategy !== 'silence_removal'
   );
 }
 
@@ -1073,12 +1069,10 @@ export function decideAutoMixTransition(
     clamp(alignedTrigger, minTrigger, maxTrigger).toFixed(2)
   );
 
-  const isBeatmatchedType = isBeatmatchedStrategyType(transitionType);
-
   const targetPlaybackRate =
     transitionType === 'tempo_bridge'
       ? Number(clamp(Math.sqrt(rawRatio), 0.944, 1.058).toFixed(4))
-      : isBeatmatchedType && diffRatio <= MAX_BEATMATCH_RATIO
+      : diffRatio <= MAX_BEATMATCH_RATIO && canStrategyFollowTempo(transitionType)
         ? Number(
             clamp(rawRatio, 1 - MAX_BEATMATCH_RATIO, 1 + MAX_BEATMATCH_RATIO).toFixed(4)
           )
@@ -1228,8 +1222,12 @@ export function selectBestTransitionPlan(params: {
   }
 
   const baseSpec = getStrategySpec(baseDecision.transitionType);
-  const candidateBars = [...new Set([3, 4, 6, 8, 16])]
-    .filter((b) => b >= baseSpec.minBars && b <= baseSpec.maxBars);
+  const fromBarSec =
+    fromMir.barSec > 0.4 ? fromMir.barSec : (60 / clamp(fromMir.bpm, 60, 175)) * 4;
+  const barFilterSet = fromBarSec > 2.5 ? [2, 3, 4, 6, 8, 16] : [3, 4, 6, 8, 16];
+  const candidateBars = [...new Set(barFilterSet)].filter(
+    (b) => (b >= baseSpec.minBars || fromBarSec > 2.5) && b <= baseSpec.maxBars
+  );
   const allPairs = generateAlignedPairCandidates(
     fromMir,
     toMir,
@@ -1266,10 +1264,13 @@ export function selectBestTransitionPlan(params: {
   const durationFilteredPairs = allPairs.filter(
     (p) => p.durationSec >= minPairSec && p.durationSec <= maxPairSec
   );
-  const pairs = (durationFilteredPairs.length > 0 ? durationFilteredPairs : allPairs).slice(
-    0,
-    18
+  const midPairSec = (minPairSec + maxPairSec) / 2;
+  const closestPairs = [...allPairs].sort(
+    (a, b) => Math.abs(a.durationSec - midPairSec) - Math.abs(b.durationSec - midPairSec)
   );
+  const pairs = (
+    durationFilteredPairs.length > 0 ? durationFilteredPairs : closestPairs
+  ).slice(0, 18);
 
   if (pairs.length === 0) {
     return baseDecision.plan!;
@@ -1336,7 +1337,7 @@ export function selectBestTransitionPlan(params: {
 
     const planTargetPlaybackRate =
       strategy === 'tempo_bridge' ||
-      (isBeatmatchedStrategyType(strategy) && diffRatio <= MAX_BEATMATCH_RATIO)
+      (diffRatio <= MAX_BEATMATCH_RATIO && canStrategyFollowTempo(strategy))
         ? pair.targetPlaybackRate
         : 1;
 

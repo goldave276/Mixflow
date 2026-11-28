@@ -437,10 +437,10 @@ describe('AutoMix AI Decision & DSP Integration across 11 Genres/Scenarios', () 
         expect(pt.inFilterQ).toBeLessThanOrEqual(6);
         expect(pt.outEchoFeedback).toBeGreaterThanOrEqual(0);
         expect(pt.outEchoFeedback).toBeLessThanOrEqual(0.76);
-        expect(pt.outRateMultiplier).toBeGreaterThanOrEqual(0.2);
-        expect(pt.outRateMultiplier).toBeLessThanOrEqual(1.9);
+        expect(pt.outRateMultiplier).toBeGreaterThanOrEqual(0.5);
+        expect(pt.outRateMultiplier).toBeLessThanOrEqual(2.5);
         expect(pt.riserGain).toBeGreaterThanOrEqual(0);
-        expect(pt.riserGain).toBeLessThanOrEqual(0.16);
+        expect(pt.riserGain).toBeLessThanOrEqual(0.4);
         // Jamais deux pistes simultanément plein volume sans creux/filtrage
         const muddyOverlap =
           pt.outGain > 0.8 &&
@@ -1008,5 +1008,75 @@ describe('AutoMix AI Decision & DSP Integration across 11 Genres/Scenarios', () 
       }
       recent.unshift(p.strategy);
     }
+  });
+
+  it('v12 Lot 7 JSONL — zéro mute Chromium (<0.5×) sur vinyl_brake, backspin >= 1.8×, cap <= 13.5 s à 71.4 BPM et beatmatch FX <= 6 %', () => {
+    for (let i = 0; i <= 20; i++) {
+      const pt = computeDspAutomation(i / 20, 'vinyl_brake');
+      expect(pt.outRateMultiplier).toBeGreaterThanOrEqual(0.5);
+    }
+    const backspinMid = computeDspAutomation(0.52, 'backspin_cut');
+    expect(backspinMid.outRateMultiplier).toBeGreaterThanOrEqual(1.8);
+
+    const slow71 = makeMirProfile({
+      bpm: 71.4,
+      camelotKey: '8A',
+      durationSec: 219.8,
+      vocalRatio: 0.57,
+      vocalAtEnd: true,
+      acousticness: 0.27,
+      danceability: 0.61,
+      dynamicRangeDb: 5.9,
+    });
+    const fast95 = makeMirProfile({
+      bpm: 95,
+      camelotKey: '8A',
+      durationSec: 163.6,
+      vocalRatio: 0.48,
+      vocalAtStart: false,
+      acousticness: 0.27,
+      danceability: 0.61,
+      dynamicRangeDb: 5.9,
+    });
+    const slowPlan = selectBestTransitionPlan({
+      fromMir: slow71,
+      toMir: fast95,
+      fromDurationSec: 219.8,
+      toDurationSec: 163.6,
+      options: { seed: 2 },
+    });
+    expect(slowPlan.durationSec).toBeLessThanOrEqual(13.5);
+
+    const a95 = makeMirProfile({
+      bpm: 95,
+      camelotKey: '8A',
+      durationSec: 163.6,
+      vocalRatio: 0.48,
+      vocalAtEnd: true,
+      acousticness: 0.24,
+      danceability: 0.79,
+      dynamicRangeDb: 5.4,
+    });
+    const b97 = makeMirProfile({
+      bpm: 97.8,
+      camelotKey: '9A',
+      durationSec: 211.1,
+      vocalRatio: 0.54,
+      vocalAtStart: false,
+      acousticness: 0.24,
+      danceability: 0.79,
+      dynamicRangeDb: 5.4,
+    });
+    const fxBeatmatchPlan = selectBestTransitionPlan({
+      fromMir: a95,
+      toMir: b97,
+      fromDurationSec: 163.6,
+      toDurationSec: 211.1,
+      recentStrategies: ['beatmatch_blend'],
+      options: { seed: 1 },
+    });
+    expect(fxBeatmatchPlan.targetPlaybackRate).not.toBe(1);
+    expect(fxBeatmatchPlan.targetPlaybackRate).toBeGreaterThanOrEqual(0.94);
+    expect(fxBeatmatchPlan.targetPlaybackRate).toBeLessThanOrEqual(1.06);
   });
 });

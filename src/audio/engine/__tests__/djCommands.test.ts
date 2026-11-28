@@ -86,6 +86,9 @@ describe('Safe DJ Command Layer (Étape 3)', () => {
   });
 
   it('génère des actions d arrêt d urgence réinitialisant gains, EQ, filtres et vitesses', () => {
+    expect(DJ_COMMAND_LIMITS.creativeRateMin).toBe(0.5);
+    expect(DJ_COMMAND_LIMITS.creativeRateMax).toBe(2.5);
+
     const reset = buildEmergencyResetActions('A', 'B', 114.5);
     expect(reset[0]).toEqual({ type: 'cut-deck', deck: 'B', atSec: 114.5 });
     const rates = reset.filter((a) => a.type === 'set-playback-rate');

@@ -67,12 +67,13 @@ function applyRecipeMorph(
     recipe.riserIntensity > 0 &&
     (transitionType === 'wash_out' ||
       transitionType === 'stutter_drop' ||
-      transitionType === 'energy_lift') &&
+      transitionType === 'energy_lift' ||
+      transitionType === 'sub_swap_sculpt') &&
     p >= 0.12 &&
     p < 0.56
   ) {
     const r = smoothStep((p - 0.12) / 0.44);
-    riserGain = Number(clamp(0.11 * recipe.riserIntensity * r, 0, 0.15).toFixed(4));
+    riserGain = Number(clamp(0.28 * recipe.riserIntensity * r, 0, 0.28).toFixed(4));
     riserFreqHz = Number((420 + r * 5400).toFixed(1));
   }
 
@@ -195,7 +196,7 @@ export function computeDspAutomation(
 
     case 'eq_transition':
     case 'outro_shorten': {
-      // Échange progressif 3 bandes : B plafonné à 0.68 avant 35%, bascule lissée sur 35..65%, A à 0.56 -> 0
+      // Échange 3 bandes musclé : B coupé à -14 dB, bascule basse verticale centrée, sweep HPF 1400 Hz & écho sortie
       if (p < 0.35) {
         return applyVoiceDucking({
           ...flatBase,
@@ -203,22 +204,25 @@ export function computeDspAutomation(
           inGain: Number((0.68 * smoothStep(p / 0.35)).toFixed(4)),
           inHpfHz: 320,
           inMidDb: -9,
-          inLowDb: -10,
+          inLowDb: -14,
         });
       }
       if (p <= 0.65) {
         const s = smoothStep((p - 0.35) / 0.3);
+        const bassSwap = p < 0.45 ? 0 : p > 0.55 ? 1 : smoothStep((p - 0.45) / 0.1);
         return applyVoiceDucking({
           ...flatBase,
           outGain: Number((1 - 0.44 * s).toFixed(4)),
           inGain: Number((0.68 + 0.32 * s).toFixed(4)),
-          outHpfHz: Number((20 + s * 320).toFixed(1)),
+          outHpfHz: Number((20 + s * 680).toFixed(1)),
           inHpfHz: Number((320 - s * 300).toFixed(1)),
-          outFilterQ: Number((0.707 + 0.8 * s).toFixed(2)),
+          outFilterQ: Number((0.707 + 1.693 * s).toFixed(2)),
           outMidDb: Number((-10 * s).toFixed(2)),
           inMidDb: Number((-9 * (1 - s)).toFixed(2)),
-          outLowDb: Number((-10 * s).toFixed(2)),
-          inLowDb: Number((-10 * (1 - s)).toFixed(2)),
+          outLowDb: Number((-14 * bassSwap).toFixed(2)),
+          inLowDb: Number((-14 * (1 - bassSwap)).toFixed(2)),
+          outEchoSend: Number((0.24 * s).toFixed(3)),
+          outEchoFeedback: 0.52,
         });
       }
       const r = (p - 0.65) / 0.35;
@@ -226,13 +230,13 @@ export function computeDspAutomation(
         ...flatBase,
         outGain: Number((0.56 * (1 - smoothStep(r))).toFixed(4)),
         inGain: 1,
-        outHpfHz: Number((340 + r * 480).toFixed(1)),
-        outFilterQ: Number((1.5 - 0.7 * r).toFixed(2)),
+        outHpfHz: Number((700 + r * 700).toFixed(1)),
+        outFilterQ: Number((2.4 - 1.2 * r).toFixed(2)),
         outMidDb: -10,
-        outLowDb: -10,
-        outEchoSend: p <= 0.9 ? Number((0.22 * (1 - r)).toFixed(3)) : 0,
-        outEchoFeedback: 0.42,
-        outReverbSend: p >= 0.72 ? Number((0.18 * (1 - r)).toFixed(3)) : 0,
+        outLowDb: -14,
+        outEchoSend: p <= 0.9 ? Number((0.36 * (1 - r)).toFixed(3)) : 0,
+        outEchoFeedback: 0.52,
+        outReverbSend: p >= 0.72 ? Number((0.2 * (1 - r)).toFixed(3)) : 0,
       });
     }
 
@@ -414,14 +418,15 @@ export function computeDspAutomation(
         const slam = p >= 0.52 ? smoothStep((p - 0.52) / 0.06) : 0;
         return {
           ...flatBase,
-          outGain: Number((1 - 0.88 * Math.pow(r, 1.5)).toFixed(4)),
+          outGain: Number((1 - 0.85 * Math.pow(r, 1.5)).toFixed(4)),
           inGain: Number(slam.toFixed(4)),
           inHpfHz: Number((140 - 120 * slam).toFixed(1)),
-          outLpfHz: Number((11000 - r * 9800).toFixed(1)),
-          outFilterQ: Number((1.6 + r * 1.6).toFixed(2)),
+          outLpfHz: Number((11000 - r * 10620).toFixed(1)),
+          outFilterQ: Number((1.8 + r * 1.7).toFixed(2)),
           outReverbSend: Number((0.22 + 0.3 * Math.sin(r * Math.PI)).toFixed(3)),
-          outRateMultiplier: Number(clamp(1 - 0.76 * Math.pow(r, 1.25), 0.24, 1).toFixed(4)),
+          outRateMultiplier: Number(clamp(1 - 0.48 * Math.pow(r, 1.2), 0.52, 1).toFixed(4)),
           outPreservesPitch: false,
+          subImpactTrigger: p >= 0.52 && p <= 0.56,
         };
       }
       const slam = p < 0.58 ? smoothStep((p - 0.52) / 0.06) : 1;
@@ -431,10 +436,11 @@ export function computeDspAutomation(
         outGain: 0,
         inGain: Number(slam.toFixed(4)),
         inHpfHz: Number((20 + (1 - slam) * 120).toFixed(1)),
-        outLpfHz: 1200,
+        outLpfHz: 380,
         outReverbSend: Number((0.14 * (1 - tail)).toFixed(3)),
         outRateMultiplier: 1,
         outPreservesPitch: true,
+        subImpactTrigger: p <= 0.58,
       };
     }
 
@@ -452,8 +458,8 @@ export function computeDspAutomation(
           outEchoSend: Number((0.65 * r).toFixed(3)),
           outEchoFeedback: 0.62,
           outReverbSend: Number((0.65 * r).toFixed(3)),
-          riserGain: Number((0.15 * Math.pow(r, 1.3)).toFixed(4)),
-          riserFreqHz: Number((350 + r * 6850).toFixed(1)),
+          riserGain: Number((0.36 * Math.pow(r, 1.25)).toFixed(4)),
+          riserFreqHz: Number((300 + r * 7900).toFixed(1)),
         };
       }
       if (p < 0.54) {
@@ -495,10 +501,10 @@ export function computeDspAutomation(
         const u = p / 0.54;
         const r = smoothStep(u);
         const gateMod = 0.5 + 0.5 * Math.cos(u * gateCycles * 2 * Math.PI);
-        const depth = 0.35 + 0.55 * r;
+        const depth = 0.45 + 0.52 * r;
         return {
           ...flatBase,
-          outGain: Number(clamp(1 - depth * (1 - gateMod), 0.1, 1).toFixed(4)),
+          outGain: Number(clamp(1 - depth * (1 - gateMod), 0.03, 1).toFixed(4)),
           inGain: 0,
           outHpfHz: Number((20 + r * 1880).toFixed(1)),
           outFilterQ: Number((0.707 + r * 3.7).toFixed(2)),
@@ -601,7 +607,7 @@ export function computeDspAutomation(
           outFilterQ: 4.5,
           outEchoSend: 0.68,
           outEchoFeedback: 0.66,
-          outRateMultiplier: Number(clamp(1 + 0.82 * Math.pow(r, 1.15), 1, 1.82).toFixed(4)),
+          outRateMultiplier: Number(clamp(1 + 1.35 * Math.pow(r, 1.15), 1, 2.35).toFixed(4)),
           outPreservesPitch: false,
         };
       }
@@ -616,6 +622,7 @@ export function computeDspAutomation(
           outEchoFeedback: 0.48,
           outRateMultiplier: 1,
           outPreservesPitch: true,
+          subImpactTrigger: true,
         };
       }
       return {
@@ -643,6 +650,8 @@ export function computeDspAutomation(
           inFilterQ: 2.4,
           inLowDb: -12,
           inMidDb: -6,
+          riserGain: Number((0.22 * Math.pow(r, 1.2)).toFixed(4)),
+          riserFreqHz: Number((420 + r * 5200).toFixed(1)),
         });
       }
       if (p <= 0.54) {
@@ -890,15 +899,19 @@ export function computeDspAutomation(
     }
 
     case 'energy_drop': {
-      // Descente fluide via LPF sur A pendant que B s'installe doucement
+      // Dive LPF résonant profond avec queue écho + réverbe et bloom HPF sur B
       const s = smoothStep(p);
       return applyVoiceDucking({
         ...flatBase,
         outGain: Number((1 - s * 0.95).toFixed(4)),
         inGain: Number(s.toFixed(4)),
-        outLpfHz: Number((18000 - Math.pow(s, 0.7) * 17200).toFixed(1)),
-        inLpfHz: Number((1600 + s * 18400).toFixed(1)),
-        outReverbSend: Number((0.35 * Math.sin(p * Math.PI)).toFixed(3)),
+        outLpfHz: Number((20000 - Math.pow(s, 0.7) * 19520).toFixed(1)),
+        inLpfHz: Number((1400 + s * 18600).toFixed(1)),
+        inHpfHz: Number((320 - s * 300).toFixed(1)),
+        outFilterQ: Number((0.707 + 2.493 * Math.sin(p * Math.PI)).toFixed(2)),
+        outEchoSend: Number((0.52 * Math.sin(p * Math.PI)).toFixed(3)),
+        outEchoFeedback: 0.56,
+        outReverbSend: Number((0.55 * Math.sin(p * Math.PI)).toFixed(3)),
       });
     }
 

@@ -112,6 +112,10 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
   - `src/audio/dualDeckEngine.ts` : rampe de retour fluide de `toDeck.audio.playbackRate` vers `1.0` sur `p = [0.55..0.94]` même quand `targetRate === 1` après PLL (zéro snap BPM à la sortie).
   - `src/audio/engine/ai/decisionEngine.ts`, `autoMixBot.ts`, `strategyRegistry.ts` : alignement exact de `getDeferredProgressForPlan` / `getDeferredIncomingStartProgress` sur `inGain`, `targetPlaybackRate = 1` hors stratégies beatmatch (`<= 6 %` ou `tempo_bridge`), exclusion du fallback `crossfade` auto, et élargissement des fenêtres (`>= 8 s` impact / `10–17.5 s` blend).
   - `src/audio/engine/ai/transitionCurves.ts` : extinction complète des queues écho/réverbération à `p >= 0.96`, `maxQ = 3.4` sur filtres créatifs et sculpture EQ/filtre enrichie sur `reverb_tail`, `echo_out`, `beatmatch_blend`, `eq_transition`.
+- **Correctifs v12 — Lot 7 JSONL (`mixflow-ai-dataset-2026-11-28 (6).jsonl`, +10 uniques → 134/150)** :
+  - `src/audio/dualDeckEngine.ts` : ouverture `echoLpf` (`2600 → 6500 Hz`) et `echoWetGain` (`0.85 → 1.15`), `riserFilter.Q = 2.2`, `triggerSubImpact` doublé (`0.42`), tau `0.006` sur `rhythmic_gate`, et `playbackRate` borné `[0.52..2.45]` (anti-mute Chromium `< 0.5×`).
+  - `src/audio/engine/ai/transitionCurves.ts` & `djCommands.ts` : `vinyl_brake` `>= 0.52` + LPF dive `380 Hz` + `subImpact`, `backspin_cut` jusqu'à `2.35×` + `subImpact`, `riserGain` jusqu'à `0.36` / `0.28`, `rhythmic_gate` profondeur `0.03`, `energy_drop` dive LPF résonant + echo/reverb, `eq_transition` bass-swap `-14 dB` + HPF 1400 Hz, `sub_swap_sculpt` avec riser.
+  - `src/audio/engine/ai/decisionEngine.ts` : autorisation 2–3 mesures sur BPM lent (`fromBarSec > 2.5 s`, fin des fenêtres à `20.17 s`), et beatmatch étendu aux stratégies FX lorsque `diffRatio <= 6 %`.
 
 ### 27/11/2026 — audit initial
 
