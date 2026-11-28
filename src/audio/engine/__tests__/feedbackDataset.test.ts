@@ -73,6 +73,7 @@ describe('feedbackDataset — Phase 8.1 collecte & métriques', () => {
     const bad = createFeedbackRecord(ctx, 'bad', [
       'vocal_clash',
       'vocal_clash',
+      'bad_bpm_sync_out',
       'trigger_a_early',
       'trigger_a_late',
       'entry_b_early',
@@ -85,6 +86,7 @@ describe('feedbackDataset — Phase 8.1 collecte & métriques', () => {
     ]);
     expect(bad.tags).toEqual([
       'vocal_clash',
+      'bad_bpm_sync_out',
       'trigger_a_early',
       'trigger_a_late',
       'entry_b_early',
@@ -98,6 +100,7 @@ describe('feedbackDataset — Phase 8.1 collecte & métriques', () => {
     expect(ACTIVE_FEEDBACK_TAGS).toEqual([
       'wrong_strategy',
       'vocal_clash',
+      'bad_bpm_sync_out',
       'trigger_a_early',
       'trigger_a_late',
       'entry_b_early',
