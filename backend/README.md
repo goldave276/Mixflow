@@ -59,19 +59,21 @@ exemples des deux classes : le service ne fabrique pas de vérité artificielle.
 Le premier renderer Python produit un aperçu audible à partir de deux fichiers
 réels. Il ne choisit pas un nom de transition dans un registre : il explore 32
 vecteurs continus de paramètres dérivés des deux fenêtres audio (crossover,
-forme du fondu, bass swap, ducking médiums, écho, poche d'air, filtre spectral
-et micro-loop rythmique), les simule et garde le meilleur score de
-collision/niveau. Les gestes ne sont pas des noms de presets : leurs intensités,
-durées et points d'action sont tirés du signal de la paire puis évalués. Ce
-n'est pas encore le modèle appris sur tes annotations, mais ce n'est déjà plus
-un crossfade unique.
+forme du fondu, bass swap, ducking médiums, écho, poche d'air, filtre spectral,
+micro-loop, gate rythmique et courbes d'automation indépendantes A/B), les
+simule et garde le meilleur score de collision/niveau. La transition par défaut
+se déroule sur 16 mesures, avec des paliers et rampes différents pour la sortie
+de A et l'entrée de B. Les gestes ne sont pas des noms de presets : leurs
+intensités, durées, points d'action et courbes sont tirés du signal de la paire
+puis évalués. Ce n'est pas encore le modèle appris sur tes annotations, mais ce
+n'est déjà plus un crossfade unique.
 
 ```powershell
 cd backend
 .venv\Scripts\python.exe -m scripts.mix_preview `
   "C:\chemin\sortant.mp3" `
   "C:\chemin\entrant.mp3" `
-  --bars 8 `
+  --bars 16 `
   --output "data\previews\preview.wav"
 ```
 

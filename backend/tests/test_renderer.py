@@ -37,6 +37,9 @@ class RendererTests(unittest.TestCase):
             rendered, sample_rate = sf.read(output, always_2d=True)
 
         self.assertEqual(report.bars, 4)
+        self.assertEqual(report.candidates_evaluated, 32)
+        self.assertIn("lanes=", report.selected_profile)
+        self.assertIn("gate=", report.selected_profile)
         self.assertGreater(report.transition_sec, 4)
         self.assertEqual(rendered.shape[1], 2)
         self.assertEqual(sample_rate, 44100)

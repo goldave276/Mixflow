@@ -357,3 +357,9 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 - **Nouvelles dimensions continues** : ajout d'un filtre de sortie/entrée animé (high-pass de A, low-pass de B), d'une poche d'air plus expressive et d'un micro-loop de A calé sur `1/4` à `1` beat autour du point de bascule. Chaque candidat reçoit des valeurs différentes et est retenu uniquement après simulation/scoring sur cette paire.
 - **Sélection observable** : le rapport expose maintenant `filter` et `loop` en plus du crossover, de l'écho, du swap et de la poche d'air, pour vérifier qu'une preview ne retombe pas silencieusement sur une recette de crossfade.
 - **Preview v3** : `Asake - Active → Tiakola - PSYCHOLOGIQUE`, 32 candidats, profil sélectionné avec écho et gestes spectraux/rythmiques évalués par le moteur.
+
+### 28/11/2026 (Suite 6) — Automation multi-courbes inspirée des références Apple Music
+
+- **Analyse des archives WhatsApp fournies** : 18 vidéos, dont plusieurs doublons, montrent des transitions visualisées sur **16 mesures**. Les decks A et B ne suivent pas une seule courbe de fondu : plusieurs rampes, paliers et creux sont automatisés indépendamment autour du point de phrase.
+- **Renderer v4** : passage par défaut de 8 à 16 mesures, ajout de deux lanes d'automation continues A/B (9 points interpolés par candidat), d'un gate rythmique localisé et d'un score qui évalue la forme de ces courbes avec le conflit spectral, le niveau et les transitoires.
+- **Preview v4** : `Asake - Active → Tiakola - PSYCHOLOGIQUE`, `34.18 s`, profil sélectionné avec `loop=0.51`, `gate=0.30`, `midDuck=0.15` et 16 mesures. Le renderer reste procédural et auditionne 32 variantes ; il ne rejoue pas une recette nommée.

@@ -52,6 +52,11 @@ class TransitionCandidate:
     in_lowpass_hz: float
     loop_mix: float
     loop_beats: float
+    lane_a: tuple[float, ...]
+    lane_b: tuple[float, ...]
+    gate_amount: float
+    gate_beats: float
+    gate_phase: float
 
 
 def decode_stereo(path: Path, sample_rate: int) -> np.ndarray:
@@ -168,6 +173,11 @@ def _smoothstep(value: np.ndarray) -> np.ndarray:
     return clipped * clipped * (3.0 - 2.0 * clipped)
 
 
+def _automation_lane(points: tuple[float, ...], progress: np.ndarray) -> np.ndarray:
+    positions = np.linspace(0.0, 1.0, len(points), dtype=np.float32)
+    return np.interp(progress, positions, np.asarray(points, dtype=np.float32)).astype(np.float32)
+
+
 def _echo_tail(
     signal: np.ndarray,
     sample_rate: int,
@@ -233,10 +243,25 @@ def _build_candidates(
             in_lowpass_hz=2200,
             loop_mix=0.0,
             loop_beats=0.5,
+            lane_a=(1.0, 1.0, 0.96, 0.82, 0.62, 0.42, 0.25, 0.12, 0.0),
+            lane_b=(0.0, 0.06, 0.14, 0.3, 0.52, 0.72, 0.86, 0.96, 1.0),
+            gate_amount=0.0,
+            gate_beats=0.5,
+            gate_phase=0.0,
         )
     ]
     for _ in range(max(0, candidate_count - 1)):
         effect_need = np.clip(0.2 + spectral_need * 0.55 + vocal_need * 0.3, 0, 1)
+        lane_positions = np.linspace(0.0, 1.0, 9, dtype=np.float32)
+        lane_a_base = np.linspace(1.0, 0.04, 9, dtype=np.float32)
+        lane_b_base = np.linspace(0.0, 1.0, 9, dtype=np.float32)
+        lane_bend = np.exp(-((lane_positions - rng.uniform(0.34, 0.68)) / 0.22) ** 2)
+        lane_a_values = lane_a_base - rng.uniform(0.0, 0.24) * lane_bend
+        lane_a_values += rng.normal(0.0, 0.1, 9)
+        lane_b_values = lane_b_base + rng.uniform(0.0, 0.24) * lane_bend
+        lane_b_values += rng.normal(0.0, 0.1, 9)
+        lane_a_values[0], lane_a_values[-1] = 1.0, 0.0
+        lane_b_values[0], lane_b_values[-1] = 0.0, 1.0
         candidates.append(
             TransitionCandidate(
                 crossover_hz=float(np.clip(rng.normal(crossover_hz, 22), 120, 240)),
@@ -252,6 +277,11 @@ def _build_candidates(
                 in_lowpass_hz=float(rng.uniform(1000, 5200)),
                 loop_mix=float(np.clip(rng.random() * 0.8 * effect_need, 0, 0.8)),
                 loop_beats=float(np.clip(rng.normal(0.5, 0.18), 0.25, 1.0)),
+                lane_a=tuple(np.clip(lane_a_values, 0.0, 1.0).tolist()),
+                lane_b=tuple(np.clip(lane_b_values, 0.0, 1.0).tolist()),
+                gate_amount=float(np.clip(rng.random() * 0.62 * effect_need, 0, 0.62)),
+                gate_beats=float(np.clip(rng.normal(0.5, 0.18), 0.25, 1.0)),
+                gate_phase=float(rng.uniform(0.0, 2.0 * np.pi)),
             )
         )
     return candidates
@@ -267,6 +297,8 @@ def _render_candidate(
     low_a, non_low_a = _split_low(window_a, sample_rate, candidate.crossover_hz)
     low_b, non_low_b = _split_low(window_b, sample_rate, candidate.crossover_hz)
     progress = np.linspace(0.0, 1.0, window_a.shape[1], endpoint=False, dtype=np.float32)
+    lane_a = _automation_lane(candidate.lane_a, progress)
+    lane_b = _automation_lane(candidate.lane_b, progress)
     fade_a = np.cos(progress * np.pi / 2.0) ** candidate.fade_shape
     fade_b = np.sin(progress * np.pi / 2.0) ** (2.0 - candidate.fade_shape)
     bass_swap = _smoothstep(
@@ -298,21 +330,30 @@ def _render_candidate(
     )
     mid_a, air_a = _split_band(shaped_a, sample_rate, 250, 4200)
     mid_b, air_b = _split_band(shaped_b, sample_rate, 250, 4200)
-    mid_duck_a = 1.0 - candidate.mid_duck * fade_b
-    mid_duck_b = 1.0 - candidate.mid_duck * fade_a
+    sample_positions = np.arange(window_a.shape[1], dtype=np.float32)
+    gate_period = max(1.0, candidate.gate_beats * beat_period_sec * sample_rate)
+    gate_wave = 0.5 + 0.5 * np.cos(
+        2.0 * np.pi * sample_positions / gate_period + candidate.gate_phase
+    )
+    gate_shape = np.exp(-((progress - candidate.swap_center) / 0.24) ** 2)
+    a_gate = 1.0 - candidate.gate_amount * gate_shape * (1.0 - gate_wave)
+    gain_a = fade_a * lane_a * a_gate
+    gain_b = fade_b * lane_b
+    mid_duck_a = 1.0 - candidate.mid_duck * gain_b
+    mid_duck_b = 1.0 - candidate.mid_duck * gain_a
     air_shape = 1.0 - candidate.air_pocket * np.exp(
         -((progress - candidate.swap_center) / 0.055) ** 2
     )
     out = (
-        air_a * fade_a
-        + air_b * fade_b
-        + mid_a * fade_a * mid_duck_a
-        + mid_b * fade_b * mid_duck_b
-        + low_a * (1.0 - bass_swap) * fade_a
-        + low_b * bass_swap * fade_b
+        air_a * gain_a
+        + air_b * gain_b
+        + mid_a * gain_a * mid_duck_a
+        + mid_b * gain_b * mid_duck_b
+        + low_a * (1.0 - bass_swap) * gain_a
+        + low_b * bass_swap * gain_b
     ).astype(np.float32)
     out += _echo_tail(
-        non_low_a * fade_a,
+        non_low_a * gain_a,
         sample_rate,
         candidate.echo_delay_beats,
         beat_period_sec,
@@ -358,12 +399,18 @@ def _score_candidate(
         + candidate.mid_duck
         + candidate.filter_amount
         + candidate.loop_mix
+        + candidate.gate_amount
     ) * min(source_level * 12, 1)
+    lane_activity = float(
+        np.mean(np.abs(np.diff(candidate.lane_a)))
+        + np.mean(np.abs(np.diff(candidate.lane_b)))
+    )
     overprocessing = (
         candidate.echo_send * candidate.echo_send
         + candidate.air_pocket * 0.45
         + candidate.filter_amount * 0.08
         + candidate.loop_mix * 0.12
+        + candidate.gate_amount * 0.16
     )
     return float(
         100
@@ -372,6 +419,7 @@ def _score_candidate(
         - max(0.0, metrics["peak"] - 0.9) * 100
         - loudness_jumps * 2.4
         + creative_fit * 14
+        + lane_activity * 2.5
         - overprocessing * 5
     )
 
@@ -380,7 +428,7 @@ def render_preview(
     path_a: Path,
     path_b: Path,
     output_path: Path,
-    bars: int = 8,
+    bars: int = 16,
     sample_rate: int = 44100,
     max_stretch: float = 0.08,
     crossover_hz: float = 170.0,
@@ -445,6 +493,9 @@ def render_preview(
             f"echo={selected.echo_send:.2f}@{selected.echo_delay_beats:.2f}beat; "
             f"air={selected.air_pocket:.2f}; filter={selected.filter_amount:.2f} "
             f"({selected.out_highpass_hz:.0f}Hz→{selected.in_lowpass_hz:.0f}Hz); "
-            f"loop={selected.loop_mix:.2f}@{selected.loop_beats:.2f}beat"
+            f"loop={selected.loop_mix:.2f}@{selected.loop_beats:.2f}beat; "
+            f"gate={selected.gate_amount:.2f}@{selected.gate_beats:.2f}beat; "
+            f"lanes={selected.lane_a[0]:.2f}→{selected.lane_a[-1]:.2f}/"
+            f"{selected.lane_b[0]:.2f}→{selected.lane_b[-1]:.2f}"
         ),
     )

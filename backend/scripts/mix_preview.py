@@ -12,7 +12,7 @@ def main() -> int:
     parser.add_argument("track_a", type=Path, help="morceau sortant A")
     parser.add_argument("track_b", type=Path, help="morceau entrant B")
     parser.add_argument("-o", "--output", type=Path, default=Path("backend/data/previews/preview.wav"))
-    parser.add_argument("--bars", type=int, default=8)
+    parser.add_argument("--bars", type=int, default=16)
     parser.add_argument("--max-stretch", type=float, default=0.08)
     args = parser.parse_args()
 
