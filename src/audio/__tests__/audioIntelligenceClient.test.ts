@@ -41,6 +41,23 @@ function analyzePayload() {
   };
 }
 
+function previewPayload() {
+  return {
+    preview_id: 'preview-123',
+    preview_url: '/v1/previews/preview-123',
+    output_path: 'backend/data/previews/preview-123.wav',
+    bpm_a: 112.3,
+    bpm_b: 117.4,
+    stretch_rate_b: 0.9565,
+    transition_sec: 34.1,
+    bars: 16,
+    start_a_sec: 138.4,
+    start_b_sec: 19.4,
+    candidates_evaluated: 32,
+    selected_profile: 'loopSrc=0.73; gate=0.37',
+  };
+}
+
 describe('AudioIntelligenceClient', () => {
   it('envoie le waveform au backend et normalise le contrat snake_case', async () => {
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
@@ -78,5 +95,28 @@ describe('AudioIntelligenceClient', () => {
         message: 'Fichier trop volumineux',
       })
     );
+  });
+
+  it('demande un preview AutoMix de deux fichiers et résout son URL audio', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      expect(String(input)).toBe(
+        'http://127.0.0.1:8000/v1/render-preview?bars=16&max_stretch=0.08'
+      );
+      expect(init?.method).toBe('POST');
+      expect(init?.body).toBeInstanceOf(FormData);
+      return new Response(JSON.stringify(previewPayload()), { status: 200 });
+    });
+    const client = new AudioIntelligenceClient('http://127.0.0.1:8000', fetchMock);
+
+    const result = await client.renderPreview(
+      new Blob(['a'], { type: 'audio/mpeg' }),
+      new Blob(['b'], { type: 'audio/mpeg' }),
+      { fileNameA: 'a.mp3', fileNameB: 'b.mp3' }
+    );
+
+    expect(result.previewId).toBe('preview-123');
+    expect(result.previewUrl).toBe('http://127.0.0.1:8000/v1/previews/preview-123');
+    expect(result.bars).toBe(16);
+    expect(result.selectedProfile).toContain('loopSrc=0.73');
   });
 });

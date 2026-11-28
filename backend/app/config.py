@@ -18,6 +18,7 @@ class Settings:
         os.getenv("MIXFLOW_MAX_UPLOAD_BYTES", str(500 * 1024 * 1024))
     )
     examples_dir: Path = BACKEND_ROOT / "data" / "examples"
+    previews_dir: Path = BACKEND_ROOT / "data" / "previews"
 
 
 settings = Settings()

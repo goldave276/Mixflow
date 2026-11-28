@@ -81,3 +81,15 @@ Le fichier contient les dernières mesures de A et les premières mesures de B,
 avec un étirement borné par défaut à ±8 %. Le rapport affiche les BPM estimés,
 la durée et le taux appliqué. Le fichier `preview.wav` peut ensuite être
 importé manuellement dans le lecteur MixFlow.
+
+Le même moteur est exposé par `POST /v1/render-preview` avec deux champs
+multipart `track_a` et `track_b`. Il renvoie un `preview_url` WAV streamable et
+le profil réellement sélectionné. Le client TS `AudioIntelligenceClient`
+expose `renderPreview(blobA, blobB)` pour brancher ce résultat au lecteur sans
+coupler le mode offline au backend.
+
+Le choix local suit maintenant une phrase musicale : B est calé sur une entrée
+forte après son intro, et A fournit une fenêtre instrumentale ou riche en phrase
+choisie dans la fenêtre de sortie. Le renderer peut ainsi combiner transfert de
+basse, duck de voix, boucle locale, gate rythmique, filtre, écho et automation
+multi-courbes selon le signal de la paire.

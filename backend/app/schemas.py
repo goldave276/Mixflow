@@ -41,6 +41,21 @@ class AnalyzeResponse(BaseModel):
     segments: list[SegmentFeatures]
 
 
+class RenderPreviewResponse(BaseModel):
+    preview_id: str
+    preview_url: str
+    output_path: str
+    bpm_a: float
+    bpm_b: float
+    stretch_rate_b: float
+    transition_sec: float
+    bars: int
+    start_a_sec: float
+    start_b_sec: float
+    candidates_evaluated: int
+    selected_profile: str
+
+
 class HealthResponse(BaseModel):
     service: Literal["ok"]
     model_id: str

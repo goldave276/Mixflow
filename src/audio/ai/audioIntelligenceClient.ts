@@ -43,6 +43,29 @@ export interface AudioIntelligenceAnalyzeOptions {
   readonly fileName?: string;
 }
 
+export interface AudioIntelligencePreview {
+  readonly previewId: string;
+  readonly previewUrl: string;
+  readonly outputPath: string;
+  readonly bpmA: number;
+  readonly bpmB: number;
+  readonly stretchRateB: number;
+  readonly transitionSec: number;
+  readonly bars: number;
+  readonly startASec: number;
+  readonly startBSec: number;
+  readonly candidatesEvaluated: number;
+  readonly selectedProfile: string;
+}
+
+export interface AudioIntelligencePreviewOptions {
+  readonly bars?: number;
+  readonly maxStretch?: number;
+  readonly fileNameA?: string;
+  readonly fileNameB?: string;
+  readonly signal?: AbortSignal;
+}
+
 export class AudioIntelligenceError extends Error {
   readonly status: number;
 
@@ -134,6 +157,24 @@ function parseAnalyzeResponse(value: unknown): AudioIntelligenceResult {
   };
 }
 
+function parsePreviewResponse(value: unknown): AudioIntelligencePreview {
+  if (!isRecord(value)) throw new Error('Réponse IA invalide : preview');
+  return {
+    previewId: requiredString(value.preview_id, 'preview_id'),
+    previewUrl: requiredString(value.preview_url, 'preview_url'),
+    outputPath: requiredString(value.output_path, 'output_path'),
+    bpmA: requiredNumber(value.bpm_a, 'bpm_a'),
+    bpmB: requiredNumber(value.bpm_b, 'bpm_b'),
+    stretchRateB: requiredNumber(value.stretch_rate_b, 'stretch_rate_b'),
+    transitionSec: requiredNumber(value.transition_sec, 'transition_sec'),
+    bars: requiredNumber(value.bars, 'bars'),
+    startASec: requiredNumber(value.start_a_sec, 'start_a_sec'),
+    startBSec: requiredNumber(value.start_b_sec, 'start_b_sec'),
+    candidatesEvaluated: requiredNumber(value.candidates_evaluated, 'candidates_evaluated'),
+    selectedProfile: requiredString(value.selected_profile, 'selected_profile'),
+  };
+}
+
 function parseHealthResponse(value: unknown): AudioIntelligenceHealth {
   if (!isRecord(value)) throw new Error('Réponse IA invalide : health');
   const modelStatus = value.model_status;
@@ -190,6 +231,33 @@ export class AudioIntelligenceClient {
     return this.parseResponse(response, parseAnalyzeResponse);
   }
 
+  async renderPreview(
+    trackA: Blob,
+    trackB: Blob,
+    options: AudioIntelligencePreviewOptions = {}
+  ): Promise<AudioIntelligencePreview> {
+    const form = new FormData();
+    form.append('track_a', trackA, options.fileNameA ?? 'track-a.audio');
+    form.append('track_b', trackB, options.fileNameB ?? 'track-b.audio');
+    const query = new URLSearchParams({
+      bars: String(options.bars ?? 16),
+      max_stretch: String(options.maxStretch ?? 0.08),
+    });
+    const response = await this.fetchImpl(
+      `${this.baseUrl}/v1/render-preview?${query.toString()}`,
+      {
+        method: 'POST',
+        body: form,
+        signal: options.signal,
+      }
+    );
+    const preview = await this.parseResponse(response, parsePreviewResponse);
+    return {
+      ...preview,
+      previewUrl: this.resolveUrl(preview.previewUrl),
+    };
+  }
+
   private async parseResponse<T>(
     response: Response,
     parser: (value: unknown) => T
@@ -214,5 +282,10 @@ export class AudioIntelligenceClient {
         response.status
       );
     }
+  }
+
+  private resolveUrl(path: string): string {
+    if (/^https?:\/\//i.test(path)) return path;
+    return `${this.baseUrl}${path.startsWith('/') ? '' : '/'}${path}`;
   }
 }

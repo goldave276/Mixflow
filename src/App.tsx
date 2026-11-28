@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { analyzeAudioBlob } from './audio/audioAnalyzer';
+import {
+  AudioIntelligenceClient,
+  type AudioIntelligencePreview,
+} from './audio/ai/audioIntelligenceClient';
 import { sortTracksHarmonically } from './audio/autoMixBot';
 import { generateDemoPack } from './audio/demoSynth';
 import {
@@ -144,6 +148,7 @@ export function App() {
     );
   }
   const engine = engineRef.current;
+  const audioIntelligenceClient = useMemo(() => new AudioIntelligenceClient(), []);
 
   const [engineState, setEngineState] = useState<EngineState>(() => engine.getState());
   const [config, setConfig] = useState<AutoMixConfig>(DEFAULT_AUTOMIX_CONFIG);
@@ -162,6 +167,8 @@ export function App() {
   const [feedbackRecords, setFeedbackRecords] = useState<
     readonly TransitionFeedbackRecord[]
   >(() => loadFeedbackRecords());
+  const [aiPreview, setAiPreview] = useState<AudioIntelligencePreview | null>(null);
+  const [isGeneratingAiPreview, setIsGeneratingAiPreview] = useState(false);
 
   const refreshQuota = useCallback(async () => {
     const quota = await getStorageQuota();
@@ -298,6 +305,41 @@ export function App() {
     engine.setConfig(next);
     void saveAutoMixConfig(next);
   };
+
+  const handleGenerateAiPreview = useCallback(async () => {
+    const currentEntry =
+      engineState.currentIndex >= 0 ? queueEntries[engineState.currentIndex] : undefined;
+    const nextEntry =
+      engineState.nextIndex >= 0 ? queueEntries[engineState.nextIndex] : undefined;
+    if (!currentEntry || !nextEntry) {
+      setGlobalError('Il faut un morceau actif et un morceau suivant pour générer le preview IA.');
+      return;
+    }
+    setIsGeneratingAiPreview(true);
+    setGlobalError(null);
+    try {
+      const [blobA, blobB] = await Promise.all([
+        readAudioBlob(currentEntry.asset.opfsPath),
+        readAudioBlob(nextEntry.asset.opfsPath),
+      ]);
+      if (!blobA || !blobB) {
+        throw new Error('Les fichiers audio locaux ne sont plus disponibles.');
+      }
+      const preview = await audioIntelligenceClient.renderPreview(blobA, blobB, {
+        fileNameA: currentEntry.asset.fileName,
+        fileNameB: nextEntry.asset.fileName,
+      });
+      setAiPreview(preview);
+    } catch (error) {
+      setGlobalError(
+        error instanceof Error
+          ? `Preview IA indisponible : ${error.message}`
+          : 'Preview IA indisponible.'
+      );
+    } finally {
+      setIsGeneratingAiPreview(false);
+    }
+  }, [audioIntelligenceClient, engineState.currentIndex, engineState.nextIndex, queueEntries]);
 
   const ingestLocalFiles = useCallback(
     async (files: readonly File[]) => {
@@ -841,6 +883,9 @@ export function App() {
           onPrev={() => void engine.skipPrevious()}
           onNext={() => void engine.skipNext()}
           onJumpToTransition={() => engine.jumpToPlannedTransition(5)}
+          onGenerateAiPreview={() => void handleGenerateAiPreview()}
+          aiPreview={aiPreview}
+          isGeneratingAiPreview={isGeneratingAiPreview}
           onSeek={(t) => engine.seekActive(t)}
           onVolumeChange={handleVolumeChange}
           onToggleShuffle={handleToggleShuffle}

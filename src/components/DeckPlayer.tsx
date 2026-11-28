@@ -15,6 +15,7 @@ import {
   type TransitionFeedbackRecord,
 } from '../audio/engine/ai/feedbackDataset';
 import type { EngineState } from '../audio/dualDeckEngine';
+import type { AudioIntelligencePreview } from '../audio/ai/audioIntelligenceClient';
 import type { RepeatMode } from '../audio/queueOrder';
 import type { AutoStrategy } from '../types/music';
 import { QaDiagnosticsPanel } from './QaDiagnosticsPanel';
@@ -28,6 +29,9 @@ export interface DeckPlayerProps {
   readonly onPrev: () => void;
   readonly onNext: () => void;
   readonly onJumpToTransition: () => Promise<void> | void;
+  readonly onGenerateAiPreview: () => Promise<void> | void;
+  readonly aiPreview: AudioIntelligencePreview | null;
+  readonly isGeneratingAiPreview: boolean;
   readonly onSeek: (timeSec: number) => void;
   readonly onVolumeChange: (volume: number) => void;
   readonly onToggleShuffle: () => void;
@@ -70,6 +74,9 @@ export function DeckPlayer({
   onPrev,
   onNext,
   onJumpToTransition,
+  onGenerateAiPreview,
+  aiPreview,
+  isGeneratingAiPreview,
   onSeek,
   onVolumeChange,
   onToggleShuffle,
@@ -225,25 +232,50 @@ export function DeckPlayer({
               </span>
             )}
             {autoMixEnabled && engineState.transition && !isMixing && (
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                disabled={isJumpingToTransition}
-                aria-label="Écouter directement la transition choisie"
-                title="Sauter 5 s avant la transition choisie"
-                onClick={() => {
-                  setIsJumpingToTransition(true);
-                  Promise.resolve(onJumpToTransition()).finally(() => {
-                    setIsJumpingToTransition(false);
-                  });
-                }}
-              >
-                {isJumpingToTransition ? '⏳ Préparation…' : '⚡ Écouter transition'}
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={isJumpingToTransition}
+                  aria-label="Écouter directement la transition choisie"
+                  title="Sauter 5 s avant la transition choisie"
+                  onClick={() => {
+                    setIsJumpingToTransition(true);
+                    Promise.resolve(onJumpToTransition()).finally(() => {
+                      setIsJumpingToTransition(false);
+                    });
+                  }}
+                >
+                  {isJumpingToTransition ? '⏳ Préparation…' : '⚡ Écouter transition'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={isGeneratingAiPreview}
+                  aria-label="Générer un preview avec le moteur IA Python"
+                  title="Auditionner le renderer IA FastAPI sur A et B"
+                  onClick={() => void onGenerateAiPreview()}
+                >
+                  {isGeneratingAiPreview ? '⏳ IA…' : '🧠 Preview IA'}
+                </button>
+              </>
             )}
           </div>
         </div>
       </div>
+
+      {aiPreview && (
+        <div className="ai-preview-panel" role="region" aria-label="Preview IA AutoMix">
+          <div>
+            <strong>Preview IA · {aiPreview.bars} mesures</strong>
+            <span>
+              {' '}· entrée B {formatTime(aiPreview.startBSec)} · {aiPreview.candidatesEvaluated} variantes
+            </span>
+          </div>
+          <audio controls preload="none" src={aiPreview.previewUrl} />
+          <small>{aiPreview.selectedProfile}</small>
+        </div>
+      )}
 
       {showQuickFeedback && lastTransition && (
         <div

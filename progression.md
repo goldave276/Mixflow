@@ -363,3 +363,17 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 - **Analyse des archives WhatsApp fournies** : 18 vidéos, dont plusieurs doublons, montrent des transitions visualisées sur **16 mesures**. Les decks A et B ne suivent pas une seule courbe de fondu : plusieurs rampes, paliers et creux sont automatisés indépendamment autour du point de phrase.
 - **Renderer v4** : passage par défaut de 8 à 16 mesures, ajout de deux lanes d'automation continues A/B (9 points interpolés par candidat), d'un gate rythmique localisé et d'un score qui évalue la forme de ces courbes avec le conflit spectral, le niveau et les transitoires.
 - **Preview v4** : `Asake - Active → Tiakola - PSYCHOLOGIQUE`, `34.18 s`, profil sélectionné avec `loop=0.51`, `gate=0.30`, `midDuck=0.15` et 16 mesures. Le renderer reste procédural et auditionne 32 variantes ; il ne rejoue pas une recette nommée.
+
+### 28/11/2026 (Suite 7) — Phrases locales et branchement FastAPI ↔ lecteur
+
+- **Entrée musicale** : ajout de `_find_entry_start` pour chercher une attaque forte après l'intro de B et la recaler sur la grille, au lieu d'entrer systématiquement à `first_beat`. Sur `Asake - Amapiano → Rema - FUN`, l'entrée sélectionnée est `19.48 s`.
+- **Sources de loop** : ajout de `_find_loop_anchors` qui compare des fenêtres instrumentales et riches en phrase dans A (onsets, énergie basse, énergie médium, stabilité), puis injecte une source locale choisie par candidat (`loopSrc`) au lieu de boucler obligatoirement la fin de A.
+- **API d'Automix** : `POST /v1/render-preview` reçoit deux fichiers, produit un WAV persistant dans le cache de previews et renvoie son URL streamable ainsi que le profil sélectionné. `GET /v1/previews/{id}` sert le WAV ; CORS local est activé pour le lecteur.
+- **Pont TypeScript** : `AudioIntelligenceClient.renderPreview(blobA, blobB)` normalise le contrat et résout l'URL du WAV. Le lecteur existant garde son mode offline ; le backend devient une capacité d'audition IA activable.
+- **Vérification** : backend `5/5`, frontend `22 fichiers / 123 tests`, typecheck et build production OK.
+
+### 28/11/2026 (Suite 8) — Preview IA disponible depuis le lecteur
+
+- **Intégration UI** : ajout du bouton `🧠 Preview IA` dans `DeckPlayer`. Il envoie le morceau actif et le suivant au renderer Python via `AudioIntelligenceClient.renderPreview`, puis affiche le WAV streamé et le profil choisi directement sous le lecteur.
+- **Mode dégradé conservé** : l'AutoMix Web Audio offline continue de fonctionner si FastAPI n'est pas lancé ; le preview IA signale simplement l'indisponibilité du backend.
+- **Vérification finale** : backend `5/5`, frontend `22 fichiers / 123 tests`, typecheck et build production OK.

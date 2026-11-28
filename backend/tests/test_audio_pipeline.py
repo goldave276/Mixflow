@@ -73,6 +73,35 @@ class AudioPipelineTests(unittest.TestCase):
         good, bad = model.predict([1, 0], [1, 0])
         self.assertGreater(good, bad)
 
+    def test_render_preview_endpoint_returns_a_streamable_automix_file(self) -> None:
+        sample_rate = 44_100
+        time = np.arange(sample_rate * 8, dtype=np.float32) / sample_rate
+        left = 0.25 * np.sin(2 * np.pi * 110 * time)
+        right = 0.2 * np.sin(2 * np.pi * 220 * time)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            track_a = root / "a.wav"
+            track_b = root / "b.wav"
+            sf.write(track_a, left, sample_rate)
+            sf.write(track_b, right, sample_rate)
+            client = TestClient(app)
+            response = client.post(
+                "/v1/render-preview?bars=2",
+                files={
+                    "track_a": ("a.wav", track_a.read_bytes(), "audio/wav"),
+                    "track_b": ("b.wav", track_b.read_bytes(), "audio/wav"),
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["bars"], 2)
+        self.assertIn("loopSrc=", payload["selected_profile"])
+        preview = client.get(payload["preview_url"])
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.headers["content-type"], "audio/wav")
+        Path(payload["output_path"]).unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     unittest.main()

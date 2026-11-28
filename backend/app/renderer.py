@@ -57,6 +57,7 @@ class TransitionCandidate:
     gate_amount: float
     gate_beats: float
     gate_phase: float
+    loop_anchor: float
 
 
 def decode_stereo(path: Path, sample_rate: int) -> np.ndarray:
@@ -178,6 +179,97 @@ def _automation_lane(points: tuple[float, ...], progress: np.ndarray) -> np.ndar
     return np.interp(progress, positions, np.asarray(points, dtype=np.float32)).astype(np.float32)
 
 
+def _unit_interval(values: np.ndarray) -> np.ndarray:
+    low = float(np.percentile(values, 10))
+    high = float(np.percentile(values, 90))
+    if high - low < 1e-8:
+        return np.full_like(values, 0.5, dtype=np.float32)
+    return np.clip((values - low) / (high - low), 0.0, 1.0).astype(np.float32)
+
+
+def _find_entry_start(
+    audio: np.ndarray,
+    sample_rate: int,
+    timing: TrackTiming,
+    max_search_sec: float = 24.0,
+) -> float:
+    """Find a musical entry after the intro instead of always using beat one."""
+    mono = np.mean(audio, axis=0).astype(np.float32)
+    hop_length = 512
+    onset = librosa.onset.onset_strength(y=mono, sr=sample_rate, hop_length=hop_length)
+    rms = librosa.feature.rms(y=mono, frame_length=2048, hop_length=hop_length)[0]
+    count = min(len(onset), len(rms))
+    if count < 4:
+        return timing.first_beat_sec
+    times = librosa.frames_to_time(np.arange(count), sr=sample_rate, hop_length=hop_length)
+    start_sec = timing.first_beat_sec + timing.beat_period_sec * 0.5
+    end_sec = min(timing.duration_sec - timing.beat_period_sec * 2.0, start_sec + max_search_sec)
+    eligible = (times >= start_sec) & (times <= max(start_sec, end_sec))
+    if not np.any(eligible):
+        return timing.first_beat_sec
+    score = _unit_interval(onset[:count]) * 0.65 + _unit_interval(rms[:count]) * 0.35
+    score[~eligible] = -1.0
+    best_frame = int(np.argmax(score))
+    candidate_sec = float(times[best_frame])
+    beat_index = round((candidate_sec - timing.first_beat_sec) / timing.beat_period_sec)
+    snapped = timing.first_beat_sec + max(0, beat_index) * timing.beat_period_sec
+    return float(np.clip(snapped, timing.first_beat_sec, max(timing.first_beat_sec, end_sec)))
+
+
+def _find_loop_anchors(
+    audio: np.ndarray,
+    sample_rate: int,
+    beat_period_sec: float,
+    loop_beats: float = 1.0,
+) -> tuple[float, float]:
+    """Return instrumental and phrase-rich local source positions for a loop."""
+    total_samples = audio.shape[1]
+    duration_sec = total_samples / sample_rate
+    loop_sec = max(beat_period_sec * loop_beats, 0.2)
+    if duration_sec <= loop_sec * 1.5:
+        return 0.72, 0.72
+    mono = np.mean(audio, axis=0).astype(np.float32)
+    hop_length = 512
+    onset = librosa.onset.onset_strength(y=mono, sr=sample_rate, hop_length=hop_length)
+    rms = librosa.feature.rms(y=mono, frame_length=2048, hop_length=hop_length)[0]
+    low, non_low = _split_low(audio, sample_rate, 170.0)
+    mid, _ = _split_band(non_low, sample_rate, 250, 4200)
+    low_energy = np.mean(low**2, axis=0)
+    mid_energy = np.mean(mid**2, axis=0)
+    starts = np.arange(duration_sec * 0.16, duration_sec * 0.76, beat_period_sec)
+    records: list[tuple[float, float, float, float, float]] = []
+    for start_sec in starts:
+        start = max(0, int(round(start_sec * sample_rate)))
+        end = min(total_samples, start + int(round(loop_sec * sample_rate)))
+        if end - start < sample_rate * 0.15:
+            continue
+        frame_start = min(len(onset), max(0, int(round(start / hop_length))))
+        frame_end = min(len(onset), max(frame_start + 1, int(round(end / hop_length))))
+        segment_rms = rms[frame_start:min(frame_end, len(rms))]
+        records.append(
+            (
+                float(start_sec / duration_sec),
+                float(np.mean(onset[frame_start:frame_end])),
+                float(np.mean(low_energy[start:end])),
+                float(np.mean(mid_energy[start:end])),
+                float(np.std(segment_rms) / (np.mean(segment_rms) + 1e-6)),
+            )
+        )
+    if not records:
+        return 0.72, 0.72
+    values = np.asarray([record[1:] for record in records], dtype=np.float32)
+    onset_score = _unit_interval(values[:, 0])
+    low_score = _unit_interval(values[:, 1])
+    mid_score = _unit_interval(values[:, 2])
+    instability = _unit_interval(values[:, 3])
+    instrumental_score = onset_score * 0.5 + low_score * 0.35 - mid_score * 0.35 - instability * 0.15
+    phrase_score = onset_score * 0.5 + mid_score * 0.35 + low_score * 0.2 - instability * 0.15
+    return (
+        float(records[int(np.argmax(instrumental_score))][0]),
+        float(records[int(np.argmax(phrase_score))][0]),
+    )
+
+
 def _echo_tail(
     signal: np.ndarray,
     sample_rate: int,
@@ -208,6 +300,7 @@ def _build_candidates(
     window_b: np.ndarray,
     sample_rate: int,
     crossover_hz: float,
+    loop_anchors: tuple[float, float],
     candidate_count: int = 32,
 ) -> list[TransitionCandidate]:
     """Explore continuous gestures around this pair instead of named presets."""
@@ -248,6 +341,7 @@ def _build_candidates(
             gate_amount=0.0,
             gate_beats=0.5,
             gate_phase=0.0,
+            loop_anchor=float(loop_anchors[0]),
         )
     ]
     for _ in range(max(0, candidate_count - 1)):
@@ -276,12 +370,19 @@ def _build_candidates(
                 out_highpass_hz=float(rng.uniform(1400, 5200)),
                 in_lowpass_hz=float(rng.uniform(1000, 5200)),
                 loop_mix=float(np.clip(rng.random() * 0.8 * effect_need, 0, 0.8)),
-                loop_beats=float(np.clip(rng.normal(0.5, 0.18), 0.25, 1.0)),
+                loop_beats=float(np.clip(rng.normal(0.75, 0.35), 0.25, 2.0)),
                 lane_a=tuple(np.clip(lane_a_values, 0.0, 1.0).tolist()),
                 lane_b=tuple(np.clip(lane_b_values, 0.0, 1.0).tolist()),
                 gate_amount=float(np.clip(rng.random() * 0.62 * effect_need, 0, 0.62)),
                 gate_beats=float(np.clip(rng.normal(0.5, 0.18), 0.25, 1.0)),
                 gate_phase=float(rng.uniform(0.0, 2.0 * np.pi)),
+                loop_anchor=float(
+                    np.clip(
+                        rng.choice(loop_anchors) + rng.normal(0.0, 0.06),
+                        0.12,
+                        0.84,
+                    )
+                ),
             )
         )
     return candidates
@@ -363,8 +464,14 @@ def _render_candidate(
     out *= air_shape
     loop_samples = max(1, int(round(candidate.loop_beats * beat_period_sec * sample_rate)))
     loop_samples = min(loop_samples, window_a.shape[1])
-    loop_source = window_a[:, -loop_samples:]
-    loop_start = int(candidate.swap_center * window_a.shape[1] - loop_samples / 2)
+    loop_start = int(
+        np.clip(
+            candidate.loop_anchor * window_a.shape[1] - loop_samples / 2,
+            0,
+            max(0, window_a.shape[1] - loop_samples),
+        )
+    )
+    loop_source = window_a[:, loop_start : loop_start + loop_samples]
     loop_audio = np.zeros_like(out)
     for index in range(window_a.shape[1]):
         if 0 <= index - loop_start < window_a.shape[1] * 0.34:
@@ -446,13 +553,14 @@ def render_preview(
     source_b_sec = transition_sec * stretch_rate
 
     start_a = max(0.0, timing_a.duration_sec - transition_sec)
-    start_b = timing_b.first_beat_sec
+    start_b = _find_entry_start(audio_b, sample_rate, timing_b)
     window_a = _slice_or_pad(audio_a, start_a, transition_sec, sample_rate)
     source_b = _slice_or_pad(audio_b, start_b, source_b_sec, sample_rate)
     window_b = _stretch_stereo(source_b, stretch_rate)
     window_b = _slice_or_pad(window_b, 0, transition_sec, sample_rate)
 
-    candidates = _build_candidates(window_a, window_b, sample_rate, crossover_hz)
+    loop_anchors = _find_loop_anchors(window_a, sample_rate, timing_a.beat_period_sec)
+    candidates = _build_candidates(window_a, window_b, sample_rate, crossover_hz, loop_anchors)
     evaluated: list[tuple[float, TransitionCandidate, np.ndarray]] = []
     for candidate in candidates:
         candidate_output, metrics = _render_candidate(
@@ -494,6 +602,7 @@ def render_preview(
             f"air={selected.air_pocket:.2f}; filter={selected.filter_amount:.2f} "
             f"({selected.out_highpass_hz:.0f}Hz→{selected.in_lowpass_hz:.0f}Hz); "
             f"loop={selected.loop_mix:.2f}@{selected.loop_beats:.2f}beat; "
+            f"loopSrc={selected.loop_anchor:.2f}; "
             f"gate={selected.gate_amount:.2f}@{selected.gate_beats:.2f}beat; "
             f"lanes={selected.lane_a[0]:.2f}→{selected.lane_a[-1]:.2f}/"
             f"{selected.lane_b[0]:.2f}→{selected.lane_b[-1]:.2f}"
