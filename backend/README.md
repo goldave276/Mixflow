@@ -26,6 +26,20 @@ contenu audio, le timbre, la texture, la dynamique et le contexte temporel.
 backend\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload --port 18080
 ```
 
+Mode recommandé depuis la racine du projet :
+
+```powershell
+npm run engine:local
+```
+
+Le script lie FastAPI à `127.0.0.1`, utilise un seul worker et désactive CLAP.
+Le moteur local traite les previews et l'entraînement sans consommer la mémoire
+d'un service Render. Si la PWA est ouverte depuis Vercel, autorise son origine :
+
+```powershell
+npm run engine:local -- -FrontendOrigin https://ton-projet.vercel.app
+```
+
 Puis ouvrir `http://127.0.0.1:18080/docs`.
 
 `POST /v1/analyze` accepte MP3, WAV, FLAC, OGG, M4A, AAC et Opus via FFmpeg.
@@ -57,13 +71,18 @@ produit élément par élément. `POST /v1/preferences/predict` renvoie alors un
 probabilité de préférence. Aucun résultat ne sera produit avant d'avoir des
 exemples des deux classes : le service ne fabrique pas de vérité artificielle.
 
-Le lecteur possède aussi une action « Entraîner le backend ». Elle envoie les
-enregistrements `mixflow.transition-feedback.v1` réellement notés dans `src`
-à `POST /v1/feedback/train`. Ce modèle utilise les paramètres MIR et la
-décision effectivement jouée (stratégie, durée, déclenchement, boucle, rate,
-etc.), pas une liste de transitions préconstruites. Quand les morceaux notés
-sont encore présents dans la bibliothèque locale, le même bouton analyse aussi
-leurs embeddings CLAP et alimente `POST /v1/preferences/train`.
+Le lecteur possède aussi une action « Entraîner le backend ». En mode
+local-first, elle envoie uniquement les enregistrements
+`mixflow.transition-feedback.v1` réellement notés dans `src` à l'instance
+FastAPI locale via `POST /v1/feedback/train`. Ce modèle utilise les paramètres
+MIR et la décision effectivement jouée (stratégie, durée, déclenchement,
+boucle, rate, etc.), pas une liste de transitions préconstruites. Aucun son et
+aucun modèle CLAP ne sont chargés pendant cette action.
+
+CLAP reste une fonction optionnelle d'analyse offline. Elle est désactivée par
+défaut avec `MIXFLOW_ENABLE_CLAP=0` et ne doit être activée que sur une machine
+locale suffisamment dotée en mémoire, jamais comme étape automatique d'un clic
+de feedback.
 
 Lors du prochain preview, `src` demande la probabilité `good` à
 `POST /v1/feedback/predict`. Le renderer explore toujours des candidats audio
@@ -109,14 +128,17 @@ le profil réellement sélectionné. Le client TS `AudioIntelligenceClient`
 expose `renderPreview(blobA, blobB)` pour brancher ce résultat au lecteur sans
 coupler le mode offline au backend.
 
-## Déploiement Vercel
+## Architecture local-first
 
-Le `vercel.json` actuel déploie la PWA Vite uniquement. Après un push sur
-`main`, Vercel reconstruit donc le frontend automatiquement. Le service
-FastAPI, le modèle CLAP et les previews WAV doivent être déployés séparément
-(Render, Railway, Fly.io, Cloud Run, ou équivalent), puis son URL doit être
-définie dans le projet Vercel avec `VITE_AUDIO_AI_URL`. Sur le backend, ajouter
-le domaine Vercel à `MIXFLOW_ALLOWED_ORIGINS`.
+Le `vercel.json` actuel déploie la PWA Vite uniquement. Pour l'usage personnel
+recommandé, Vercel sert l'interface et FastAPI local sert l'analyse, le renderer
+et l'apprentissage. Ouvre la PWA avec `?engine=local` pour forcer
+`http://127.0.0.1:18080`, même si `VITE_AUDIO_AI_URL` pointe encore vers Render.
+
+Render ne doit plus être dans le chemin des fichiers audio lourds. Un futur
+mode public pourra déplacer le renderer vers un worker avec une file de jobs et
+une mémoire dédiée ; ce n'est pas le rôle d'une petite instance web
+synchronisée.
 
 Le choix local suit maintenant une phrase musicale : B est calé sur une entrée
 forte après son intro, et A fournit une fenêtre instrumentale ou riche en phrase

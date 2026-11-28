@@ -255,6 +255,14 @@ function parseHealthResponse(value: unknown): AudioIntelligenceHealth {
 }
 
 function defaultBaseUrl(): string {
+  // Une build Vercel peut forcer le moteur local sans être reconstruite :
+  // https://.../?engine=local
+  if (
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('engine') === 'local'
+  ) {
+    return 'http://127.0.0.1:18080';
+  }
   const configured = import.meta.env.VITE_AUDIO_AI_URL;
   return configured?.trim() || 'http://127.0.0.1:18080';
 }
