@@ -258,7 +258,10 @@ export class AudioIntelligenceClient {
   private readonly baseUrl: string;
   private readonly fetchImpl: FetchFunction;
 
-  constructor(baseUrl = defaultBaseUrl(), fetchImpl: FetchFunction = fetch) {
+  constructor(
+    baseUrl = defaultBaseUrl(),
+    fetchImpl: FetchFunction = globalThis.fetch.bind(globalThis)
+  ) {
     this.baseUrl = baseUrl.replace(/\/$/, '');
     this.fetchImpl = fetchImpl;
   }

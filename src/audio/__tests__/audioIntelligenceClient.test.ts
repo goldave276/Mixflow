@@ -97,6 +97,27 @@ describe('AudioIntelligenceClient', () => {
     );
   });
 
+  it('lie fetch au contexte global quand le client est utilisé sans mock', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({
+        service: 'ok',
+        model_id: 'test-model',
+        model_status: 'ready',
+      }), { status: 200 })
+    );
+    try {
+      const client = new AudioIntelligenceClient('https://api.example.test');
+      const health = await client.health();
+      expect(health.modelId).toBe('test-model');
+      expect(fetchSpy).toHaveBeenCalledWith(
+        'https://api.example.test/health',
+        { signal: undefined }
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('demande un preview AutoMix de deux fichiers et résout son URL audio', async () => {
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       expect(String(input)).toBe(
