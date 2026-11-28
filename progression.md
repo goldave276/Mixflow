@@ -101,6 +101,9 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
   - `src/audio/analysisVersion.ts` : `ANALYSIS_VERSION = 10` pour réanalyser le cache IndexedDB avec la détection d’entrée et de sortie recalibrée.
   - `src/audio/engine/mir/structure.ts`, `mlPredictor.ts`, `transitionCandidates.ts` : fin de la coupure précoce à `0.60–0.69` (déplacement vers le vrai outro `0.74–0.93` / `outroEnd - 56 s`), élargissement de `mixInSec` (`<= 36 s`, vérification sur 2 mesures + fallback sur énergie/intro).
   - `src/audio/engine/ai/strategyRegistry.ts`, `decisionEngine.ts`, `transitionCurves.ts`, `autoMixBot.ts` : gating des effets EDM agressifs (`half_time_drop`, `vinyl_brake`, `stutter_drop`, `rhythmic_gate`, `backspin_cut`) aux profils `danceAvg >= 0.55`, pool créatif musical pour profils vocaux/organiques, resserrement des fenêtres (`4–10 s`) et du `deferredStartProgress`, activation de `selectBestTransitionPlan` dans `autoMixBot.ts`.
+- **Variation réelle de l’aléatoire (Shuffle + seed DJ Brain)** :
+  - `src/audio/queueOrder.ts` : ajout de `generateRandomSeed(previousSeed?)` via `crypto.getRandomValues` (entier non nul distinct).
+  - `src/audio/dualDeckEngine.ts` & `src/App.tsx` : graine renouvelée au rechargement si Shuffle actif, au démarrage depuis l’état vide, sur sélection manuelle de piste (`playTrackAt(idx, true)`), en fin de cycle `repeat: 'all'`, et passage d’une graine de session évolutive vers `buildTransitionPlan`.
 
 ### 27/11/2026 — audit initial
 

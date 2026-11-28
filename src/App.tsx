@@ -57,7 +57,12 @@ import {
   serializePlaylistToJson,
 } from './utils/playlistPortability';
 import { pruneDeletedAssets } from './utils/libraryDeletion';
-import { mergeOrderedByKey, moveItem, nextRepeatMode } from './audio/queueOrder';
+import {
+  generateRandomSeed,
+  mergeOrderedByKey,
+  moveItem,
+  nextRepeatMode,
+} from './audio/queueOrder';
 import { needsReanalysis } from './audio/analysisVersion';
 import { browserCanPlayType, fileSupport } from './audio/formatSupport';
 import {
@@ -120,7 +125,13 @@ function findLocalLibrary(playlists: readonly MixPlaylist[]): MixPlaylist | unde
 export function App() {
   const playbackPrefsRef = useRef<PlaybackPrefs | null>(null);
   if (!playbackPrefsRef.current) {
-    playbackPrefsRef.current = loadPlaybackPrefs();
+    const loaded = loadPlaybackPrefs();
+    playbackPrefsRef.current = loaded.shuffle
+      ? { ...loaded, shuffleSeed: generateRandomSeed(loaded.shuffleSeed) }
+      : loaded;
+    if (loaded.shuffle) {
+      savePlaybackPrefs(playbackPrefsRef.current);
+    }
   }
   const lastNonZeroVolumeRef = useRef<number>(
     playbackPrefsRef.current.volume > 0.01 ? playbackPrefsRef.current.volume : 0.85
@@ -545,7 +556,7 @@ export function App() {
   const handlePlayItem = (item: PlaylistTrackItem) => {
     const queueIdx = queueEntries.findIndex((q) => q.itemId === item.itemId);
     if (queueIdx !== -1) {
-      void engine.playTrackAt(queueIdx);
+      void engine.playTrackAt(queueIdx, true);
     }
   };
 
@@ -654,8 +665,10 @@ export function App() {
     const enabling = !engineState.shuffle;
     const next = updatePlaybackPrefs({
       shuffle: enabling,
-      // Nouvelle graine à chaque activation, persistée → ordre reproductible au rechargement.
-      ...(enabling ? { shuffleSeed: (Date.now() ^ (Math.random() * 0xffffffff)) >>> 0 } : {}),
+      // Nouvelle graine cryptographique à chaque activation pour varier réellement l'ordre.
+      ...(enabling
+        ? { shuffleSeed: generateRandomSeed(playbackPrefsRef.current?.shuffleSeed) }
+        : {}),
     });
     engine.setPlaybackMode(next);
   };

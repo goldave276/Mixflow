@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildPlaybackOrder,
   createSeededRng,
+  generateRandomSeed,
   mergeOrderedByKey,
   moveItem,
   nextRepeatMode,
@@ -105,5 +106,19 @@ describe('queueOrder — réordonnancement', () => {
     const reference = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
     const merged = mergeOrderedByKey(existing, reference, (x) => x.id);
     expect(merged.map((x) => x.id)).toEqual(['c', 'a', 'b']);
+  });
+
+  it('generateRandomSeed produit des graines distinctes non nulles et des permutations variées', () => {
+    const s1 = generateRandomSeed(42);
+    const s2 = generateRandomSeed(s1);
+    expect(Number.isInteger(s1)).toBe(true);
+    expect(s1).toBeGreaterThan(0);
+    expect(s1).not.toBe(42);
+    expect(s2).toBeGreaterThan(0);
+    expect(s2).not.toBe(s1);
+
+    const o1 = buildPlaybackOrder(12, true, s1, 0);
+    const o2 = buildPlaybackOrder(12, true, s2, 0);
+    expect(o1).not.toEqual(o2);
   });
 });

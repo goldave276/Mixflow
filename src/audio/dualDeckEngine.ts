@@ -20,6 +20,7 @@ import {
 import { createStudioReverbBuffer } from './engine/dsp/reverbIr';
 import {
   buildPlaybackOrder,
+  generateRandomSeed,
   resolveNextIndex,
   resolvePreviousIndex,
   type RepeatMode,
@@ -172,6 +173,7 @@ export class DualDeckEngine {
   private shuffle: boolean;
   private repeat: RepeatMode;
   private shuffleSeed: number;
+  private sessionSeed: number = generateRandomSeed();
   private playbackOrder: readonly number[] = [];
   private transitionToIndex = -1;
   /** Incrémenté à chaque stop/lecture forcée pour invalider les transitions en vol. */
@@ -676,6 +678,7 @@ export class DualDeckEngine {
       toTrackId: nextEntry.asset.assetId,
       forceSafe: this.nextForceSafe,
       lockedStrategy: this.nextLockedStrategy,
+      seed: (this.sessionSeed + this.transitionSeq + this.shuffleSeed) >>> 0,
     });
   }
 
@@ -784,6 +787,15 @@ export class DualDeckEngine {
       this.shuffleSeed,
       anchorIndex
     );
+  }
+
+  private reshuffleOnCycleEndIfNeeded(): void {
+    if (!this.shuffle || this.repeat !== 'all' || this.queue.length < 2) return;
+    const pos = this.playbackOrder.indexOf(this.currentIndex);
+    if (pos >= 0 && pos === this.playbackOrder.length - 1) {
+      this.shuffleSeed = generateRandomSeed(this.shuffleSeed);
+      this.rebuildPlaybackOrder(this.currentIndex);
+    }
   }
 
   private getNextIndex(manual: boolean): number {
@@ -925,9 +937,14 @@ export class DualDeckEngine {
     this.emitState(true);
   }
 
-  public async playTrackAt(index: number): Promise<void> {
+  public async playTrackAt(index: number, reshuffle = false): Promise<void> {
     const entry = this.queue[index];
     if (!entry) return;
+
+    if (reshuffle && this.shuffle && this.queue.length > 1) {
+      this.shuffleSeed = generateRandomSeed(this.shuffleSeed);
+      this.rebuildPlaybackOrder(index);
+    }
 
     this.playbackEpoch++;
     this.errorMsg = null;
@@ -987,6 +1004,10 @@ export class DualDeckEngine {
     const currentDeck = this.getDeck(this.activeDeckId);
     if (!currentDeck.entry || currentDeck.state === 'empty') {
       if (this.queue.length === 0) return;
+      if (this.currentIndex < 0 && this.shuffle && this.queue.length > 1) {
+        this.shuffleSeed = generateRandomSeed(this.shuffleSeed);
+        this.rebuildPlaybackOrder(-1);
+      }
       const startIndex =
         this.currentIndex >= 0 ? this.currentIndex : (this.playbackOrder[0] ?? 0);
       await this.playTrackAt(startIndex);
@@ -1407,6 +1428,7 @@ export class DualDeckEngine {
 
     this.currentIndex =
       this.transitionToIndex >= 0 ? this.transitionToIndex : this.currentIndex + 1;
+    this.reshuffleOnCycleEndIfNeeded();
     this.transitionToIndex = -1;
     this.preloadedNextIndex = -1;
     this.preloadPromise = null;
@@ -1424,6 +1446,11 @@ export class DualDeckEngine {
 
   private async handleTrackEnded(): Promise<void> {
     const epoch = this.playbackEpoch;
+    const isWrappingCycle =
+      this.shuffle &&
+      this.repeat === 'all' &&
+      this.queue.length > 1 &&
+      this.playbackOrder.indexOf(this.currentIndex) === this.playbackOrder.length - 1;
     const nextIndex = this.getNextIndex(false);
     if (nextIndex < 0) {
       // Fin de queue sans repeat : état stop cohérent (position remise à 0).
@@ -1473,6 +1500,7 @@ export class DualDeckEngine {
         this.unloadDeck(activeDeck);
         this.resetDeckProcessing(activeDeck, 0);
         this.currentIndex = nextIndex;
+        this.reshuffleOnCycleEndIfNeeded();
         this.preloadedNextIndex = -1;
         this.preloadPromise = null;
         this.updateMediaSessionMetadata(nextEntry);
@@ -1485,7 +1513,7 @@ export class DualDeckEngine {
       }
     }
 
-    await this.playTrackAt(nextIndex);
+    await this.playTrackAt(nextIndex, isWrappingCycle);
   }
 
   private tick = (): void => {

@@ -29,6 +29,32 @@ export function createSeededRng(seed: number): () => number {
 }
 
 /**
+ * Génère une graine 32 bits non nulle et différente de `previousSeed`
+ * via `crypto.getRandomValues` (ou entropie temporelle/Math.random en repli).
+ */
+export function generateRandomSeed(previousSeed?: number): number {
+  let seed = 0;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (
+      typeof globalThis.crypto !== 'undefined' &&
+      typeof globalThis.crypto.getRandomValues === 'function'
+    ) {
+      const buf = new Uint32Array(1);
+      globalThis.crypto.getRandomValues(buf);
+      seed = (buf[0] ?? 0) >>> 0;
+    } else {
+      seed = (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
+    }
+    if (seed === 0) seed = 1;
+    if (previousSeed === undefined || seed !== (previousSeed >>> 0)) {
+      return seed;
+    }
+  }
+  const fallback = ((previousSeed ?? 0) + 0x9e3779b9) >>> 0;
+  return fallback === 0 ? 1 : fallback;
+}
+
+/**
  * Ordre de lecture (permutation des index de la queue).
  * En shuffle, `anchorIndex` (piste en cours) est placé en tête pour que
  * toutes les autres pistes restent jouables après elle.
