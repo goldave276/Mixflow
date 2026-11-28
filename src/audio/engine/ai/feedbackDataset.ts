@@ -6,6 +6,7 @@ export type FeedbackRating = 'good' | 'bad';
 
 export type FeedbackTag =
   | 'wrong_strategy'
+  | 'too_simple'
   | 'vocal_clash'
   | 'bad_bpm_sync_out'
   | 'trigger_a_early'
@@ -24,6 +25,7 @@ export type FeedbackTag =
 
 export const ACTIVE_FEEDBACK_TAGS: readonly FeedbackTag[] = [
   'wrong_strategy',
+  'too_simple',
   'vocal_clash',
   'bad_bpm_sync_out',
   'trigger_a_early',
@@ -38,6 +40,7 @@ export const ACTIVE_FEEDBACK_TAGS: readonly FeedbackTag[] = [
 
 export const FEEDBACK_TAG_LABELS: Readonly<Record<FeedbackTag, string>> = {
   wrong_strategy: 'Stratégie',
+  too_simple: 'Transition trop simple',
   vocal_clash: 'Collision vocale',
   bad_bpm_sync_out: 'Mauvaise synchro BPM sortie',
   trigger_a_early: 'A trop tôt',
