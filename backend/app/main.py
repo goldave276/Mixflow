@@ -133,7 +133,7 @@ async def render_preview_endpoint(
             temp_b,
             output_path,
             bars,
-            settings.sample_rate,
+            settings.render_sample_rate,
             max_stretch,
             preference_good_probability=preference_good_probability,
         )

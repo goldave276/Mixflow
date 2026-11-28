@@ -597,7 +597,7 @@ def render_preview(
 
     loop_anchors = _find_loop_anchors(window_a, sample_rate, timing_a.beat_period_sec)
     candidates = _build_candidates(window_a, window_b, sample_rate, crossover_hz, loop_anchors)
-    evaluated: list[tuple[float, TransitionCandidate, np.ndarray]] = []
+    best_evaluation: tuple[float, TransitionCandidate, np.ndarray] | None = None
     for candidate in candidates:
         candidate_output, metrics = _render_candidate(
             window_a,
@@ -606,22 +606,22 @@ def render_preview(
             sample_rate,
             timing_a.beat_period_sec,
         )
-        evaluated.append(
-            (
-                _score_candidate(
-                    candidate_output,
-                    metrics,
-                    candidate,
-                    window_a,
-                    window_b,
-                    sample_rate,
-                    preference_good_probability,
-                ),
-                candidate,
-                candidate_output,
-            )
+        candidate_score = _score_candidate(
+            candidate_output,
+            metrics,
+            candidate,
+            window_a,
+            window_b,
+            sample_rate,
+            preference_good_probability,
         )
-    score, selected, out = max(evaluated, key=lambda item: item[0])
+        if best_evaluation is None or candidate_score > best_evaluation[0]:
+            # Ne garder qu'un rendu en mémoire évite d'accumuler 32 fenêtres
+            # stéréo complètes sur les petites instances Render.
+            best_evaluation = (candidate_score, candidate, candidate_output)
+    if best_evaluation is None:
+        raise RenderError("Aucun candidat de transition n'a pu être rendu")
+    score, selected, out = best_evaluation
 
     peak = float(np.max(np.abs(out)))
     if peak > 0.89:
