@@ -119,4 +119,51 @@ describe('AudioIntelligenceClient', () => {
     expect(result.bars).toBe(16);
     expect(result.selectedProfile).toContain('loopSrc=0.73');
   });
+
+  it('transmet la préférence apprise au renderer et entraîne le modèle feedback', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      expect(init?.method).toBe('POST');
+      if (url.includes('/v1/feedback/train')) {
+        expect(init?.headers).toEqual({ 'Content-Type': 'application/json' });
+        expect(JSON.parse(String(init?.body))).toEqual({ records: [{ rating: 'good' }] });
+        return new Response(
+          JSON.stringify({
+            status: 'ready',
+            records: 4,
+            good_records: 2,
+            bad_records: 2,
+            feature_dimension: 46,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/v1/feedback/predict')) {
+        expect(init?.headers).toEqual({ 'Content-Type': 'application/json' });
+        expect(JSON.parse(String(init?.body))).toEqual({
+          features: { fromBpm: 110 },
+          decision: { strategy: 'echo_out' },
+        });
+        return new Response(
+          JSON.stringify({ ready: true, good_probability: 0.83, bad_probability: 0.17 }),
+          { status: 200 }
+        );
+      }
+      expect(url).toContain('preference_good_probability=0.83');
+      return new Response(JSON.stringify(previewPayload()), { status: 200 });
+    });
+    const client = new AudioIntelligenceClient('http://127.0.0.1:18080', fetchMock);
+
+    const trained = await client.trainTransitionFeedback([{ rating: 'good' }]);
+    expect(trained.goodRecords).toBe(2);
+    const prediction = await client.predictTransitionFeedback(
+      { fromBpm: 110 },
+      { strategy: 'echo_out' }
+    );
+    expect(prediction.goodProbability).toBe(0.83);
+    await client.renderPreview(new Blob(['a']), new Blob(['b']), {
+      preferenceGoodProbability: prediction.goodProbability ?? undefined,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
 });

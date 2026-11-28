@@ -38,6 +38,50 @@ class AudioPipelineTests(unittest.TestCase):
         self.assertEqual(prediction.status_code, 200)
         self.assertGreater(prediction.json()["good_probability"], prediction.json()["bad_probability"])
 
+        feedback_records = [
+            {
+                "schema": "mixflow.transition-feedback.v1",
+                "id": "good-1",
+                "rating": "good",
+                "features": {"fromBpm": 110, "toBpm": 112, "camelotCompat": 1},
+                "decision": {"strategy": "echo_out", "bars": 16, "durationSec": 32},
+            },
+            {
+                "schema": "mixflow.transition-feedback.v1",
+                "id": "good-2",
+                "rating": "good",
+                "features": {"fromBpm": 111, "toBpm": 113, "camelotCompat": 1},
+                "decision": {"strategy": "echo_out", "bars": 16, "durationSec": 32},
+            },
+            {
+                "schema": "mixflow.transition-feedback.v1",
+                "id": "bad-1",
+                "rating": "bad",
+                "features": {"fromBpm": 150, "toBpm": 90, "camelotCompat": 0},
+                "decision": {"strategy": "crossfade", "bars": 4, "durationSec": 8},
+            },
+            {
+                "schema": "mixflow.transition-feedback.v1",
+                "id": "bad-2",
+                "rating": "bad",
+                "features": {"fromBpm": 145, "toBpm": 88, "camelotCompat": 0},
+                "decision": {"strategy": "crossfade", "bars": 4, "durationSec": 8},
+            },
+        ]
+        feedback_train = client.post("/v1/feedback/train", json={"records": feedback_records})
+        self.assertEqual(feedback_train.status_code, 200)
+        self.assertEqual(feedback_train.json()["good_records"], 2)
+        feedback_prediction = client.post(
+            "/v1/feedback/predict",
+            json={"features": feedback_records[0]["features"], "decision": feedback_records[0]["decision"]},
+        )
+        self.assertEqual(feedback_prediction.status_code, 200)
+        self.assertTrue(feedback_prediction.json()["ready"])
+        self.assertGreater(
+            feedback_prediction.json()["good_probability"],
+            feedback_prediction.json()["bad_probability"],
+        )
+
     def test_decodes_waveform_and_extracts_learned_model_input_features(self) -> None:
         sample_rate = 48_000
         time = np.arange(sample_rate * 3, dtype=np.float32) / sample_rate
@@ -86,7 +130,7 @@ class AudioPipelineTests(unittest.TestCase):
             sf.write(track_b, right, sample_rate)
             client = TestClient(app)
             response = client.post(
-                "/v1/render-preview?bars=2",
+                "/v1/render-preview?bars=2&preference_good_probability=0.83",
                 files={
                     "track_a": ("a.wav", track_a.read_bytes(), "audio/wav"),
                     "track_b": ("b.wav", track_b.read_bytes(), "audio/wav"),
@@ -97,6 +141,7 @@ class AudioPipelineTests(unittest.TestCase):
         payload = response.json()
         self.assertEqual(payload["bars"], 2)
         self.assertIn("loopSrc=", payload["selected_profile"])
+        self.assertIn("learnedPreference=0.83", payload["selected_profile"])
         preview = client.get(payload["preview_url"])
         self.assertEqual(preview.status_code, 200)
         self.assertEqual(preview.headers["content-type"], "audio/wav")

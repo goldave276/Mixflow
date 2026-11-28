@@ -95,3 +95,26 @@ class PreferencePredictRequest(BaseModel):
 class PreferencePredictResponse(BaseModel):
     good_probability: float
     bad_probability: float
+
+
+class FeedbackTrainRequest(BaseModel):
+    records: list[dict] = Field(min_length=4)
+
+
+class FeedbackTrainResponse(BaseModel):
+    status: Literal["ready"]
+    records: int
+    good_records: int
+    bad_records: int
+    feature_dimension: int
+
+
+class FeedbackPredictRequest(BaseModel):
+    features: dict
+    decision: dict
+
+
+class FeedbackPredictResponse(BaseModel):
+    ready: bool
+    good_probability: float | None = None
+    bad_probability: float | None = None

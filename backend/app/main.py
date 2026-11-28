@@ -15,6 +15,7 @@ from .dataset import ExampleStore
 from .embedding import AudioEmbeddingModel
 from .learning import PairPreferenceModel
 from .renderer import RenderError, render_preview
+from .transition_learning import TransitionPreferenceModel
 from .schemas import (
     AnalyzeResponse,
     ExampleResponse,
@@ -24,6 +25,10 @@ from .schemas import (
     PreferenceTrainRequest,
     PreferenceTrainResponse,
     RenderPreviewResponse,
+    FeedbackPredictRequest,
+    FeedbackPredictResponse,
+    FeedbackTrainRequest,
+    FeedbackTrainResponse,
 )
 
 
@@ -37,7 +42,7 @@ app = FastAPI(
 )
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=list(settings.allowed_origins),
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
@@ -47,6 +52,7 @@ embedding_model = AudioEmbeddingModel(
 )
 example_store = ExampleStore(settings.examples_dir)
 preference_model = PairPreferenceModel()
+transition_preference_model = TransitionPreferenceModel(settings.transition_model_path)
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -112,6 +118,7 @@ async def render_preview_endpoint(
     track_b: UploadFile = File(...),
     bars: int = Query(16, ge=2, le=32),
     max_stretch: float = Query(0.08, ge=0.0, le=0.2),
+    preference_good_probability: float | None = Query(None, ge=0.0, le=1.0),
 ) -> RenderPreviewResponse:
     temp_a: Path | None = None
     temp_b: Path | None = None
@@ -128,6 +135,7 @@ async def render_preview_endpoint(
             bars,
             settings.sample_rate,
             max_stretch,
+            preference_good_probability=preference_good_probability,
         )
     except (AudioDecodeError, OSError, RenderError, ValueError) as error:
         output_path.unlink(missing_ok=True)
@@ -150,6 +158,41 @@ async def render_preview_endpoint(
         start_b_sec=report.start_b_sec,
         candidates_evaluated=report.candidates_evaluated,
         selected_profile=report.selected_profile,
+    )
+
+
+@app.post("/v1/feedback/train", response_model=FeedbackTrainResponse)
+async def train_transition_feedback(payload: FeedbackTrainRequest) -> FeedbackTrainResponse:
+    try:
+        good, bad = await run_in_threadpool(
+            transition_preference_model.fit,
+            payload.records,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return FeedbackTrainResponse(
+        status="ready",
+        records=len(payload.records),
+        good_records=good,
+        bad_records=bad,
+        feature_dimension=transition_preference_model.dimension,
+    )
+
+
+@app.post("/v1/feedback/predict", response_model=FeedbackPredictResponse)
+def predict_transition_feedback(
+    payload: FeedbackPredictRequest,
+) -> FeedbackPredictResponse:
+    if not transition_preference_model.ready:
+        return FeedbackPredictResponse(ready=False)
+    try:
+        good, bad = transition_preference_model.predict(payload.features, payload.decision)
+    except (RuntimeError, ValueError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return FeedbackPredictResponse(
+        ready=True,
+        good_probability=good,
+        bad_probability=bad,
     )
 
 

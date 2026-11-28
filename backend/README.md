@@ -12,6 +12,9 @@ réelles et produit :
 - un premier modèle entraînable `PairPreferenceModel` qui apprend la
   préférence `good`/`bad` entre deux embeddings ; il est séparé de toute
   recette de transition.
+- un modèle `TransitionPreferenceModel` qui apprend directement les feedbacks
+  JSONL émis par `src` et réinjecte sa préférence dans le classement des
+  candidats du renderer Python.
 
 Le BPM et le beat ne sont pas utilisés comme décision principale ici. Ils
 pourront devenir des signaux auxiliaires, mais le modèle d'écoute repose sur le
@@ -54,6 +57,24 @@ produit élément par élément. `POST /v1/preferences/predict` renvoie alors un
 probabilité de préférence. Aucun résultat ne sera produit avant d'avoir des
 exemples des deux classes : le service ne fabrique pas de vérité artificielle.
 
+Le lecteur possède aussi une action « Entraîner le backend ». Elle envoie les
+enregistrements `mixflow.transition-feedback.v1` réellement notés dans `src`
+à `POST /v1/feedback/train`. Ce modèle utilise les paramètres MIR et la
+décision effectivement jouée (stratégie, durée, déclenchement, boucle, rate,
+etc.), pas une liste de transitions préconstruites. Quand les morceaux notés
+sont encore présents dans la bibliothèque locale, le même bouton analyse aussi
+leurs embeddings CLAP et alimente `POST /v1/preferences/train`.
+
+Lors du prochain preview, `src` demande la probabilité `good` à
+`POST /v1/feedback/predict`. Le renderer explore toujours des candidats audio
+continus et réellement simulés ; la préférence apprise module seulement le
+classement, elle ne remplace pas les contrôles de collisions, de niveau et de
+cohérence temporelle.
+
+Les modèles entraînés sont conservés dans `backend/data/models/`, ignoré par
+Git. Pour partager un modèle entre redémarrages du service, ce dossier doit
+être monté sur un volume persistant côté hébergeur.
+
 ## Produire un vrai preview audio
 
 Le premier renderer Python produit un aperçu audible à partir de deux fichiers
@@ -65,8 +86,8 @@ simule et garde le meilleur score de collision/niveau. La transition par défaut
 se déroule sur 16 mesures, avec des paliers et rampes différents pour la sortie
 de A et l'entrée de B. Les gestes ne sont pas des noms de presets : leurs
 intensités, durées, points d'action et courbes sont tirés du signal de la paire
-puis évalués. Ce n'est pas encore le modèle appris sur tes annotations, mais ce
-n'est déjà plus un crossfade unique.
+puis évalués. Quand un modèle de feedback est entraîné, sa préférence intervient
+en plus dans ce classement ; ce n'est déjà plus un crossfade unique.
 
 ```powershell
 cd backend
@@ -87,6 +108,15 @@ multipart `track_a` et `track_b`. Il renvoie un `preview_url` WAV streamable et
 le profil réellement sélectionné. Le client TS `AudioIntelligenceClient`
 expose `renderPreview(blobA, blobB)` pour brancher ce résultat au lecteur sans
 coupler le mode offline au backend.
+
+## Déploiement Vercel
+
+Le `vercel.json` actuel déploie la PWA Vite uniquement. Après un push sur
+`main`, Vercel reconstruit donc le frontend automatiquement. Le service
+FastAPI, le modèle CLAP et les previews WAV doivent être déployés séparément
+(Render, Railway, Fly.io, Cloud Run, ou équivalent), puis son URL doit être
+définie dans le projet Vercel avec `VITE_AUDIO_AI_URL`. Sur le backend, ajouter
+le domaine Vercel à `MIXFLOW_ALLOWED_ORIGINS`.
 
 Le choix local suit maintenant une phrase musicale : B est calé sur une entrée
 forte après son intro, et A fournit une fenêtre instrumentale ou riche en phrase

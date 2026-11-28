@@ -492,6 +492,7 @@ def _score_candidate(
     candidate: TransitionCandidate,
     window_a: np.ndarray,
     window_b: np.ndarray,
+    preference_good_probability: float | None = None,
 ) -> float:
     rms = np.sqrt(np.mean(output**2, axis=0) + 1e-8)
     block = max(1, output.shape[1] // 16)
@@ -519,6 +520,22 @@ def _score_candidate(
         + candidate.loop_mix * 0.12
         + candidate.gate_amount * 0.16
     )
+    learned_preference = float(np.clip(
+        0.5 if preference_good_probability is None else preference_good_probability,
+        0.0,
+        1.0,
+    ))
+    gesture_amount = (
+        candidate.echo_send
+        + candidate.air_pocket
+        + candidate.mid_duck
+        + candidate.filter_amount
+        + candidate.loop_mix
+        + candidate.gate_amount
+    )
+    # Le modèle appris ne remplace pas l'audition DSP : il module seulement
+    # l'appétit pour les gestes créatifs selon les retours good/bad de src.
+    learned_gesture_bias = (learned_preference - 0.5) * gesture_amount * 12.0
     return float(
         100
         - metrics["bass_overlap"] * 300
@@ -528,6 +545,7 @@ def _score_candidate(
         + creative_fit * 14
         + lane_activity * 2.5
         - overprocessing * 5
+        + learned_gesture_bias
     )
 
 
@@ -539,6 +557,7 @@ def render_preview(
     sample_rate: int = 44100,
     max_stretch: float = 0.08,
     crossover_hz: float = 170.0,
+    preference_good_probability: float | None = None,
 ) -> PreviewReport:
     if bars < 2:
         raise RenderError("Le preview doit durer au moins 2 mesures")
@@ -572,7 +591,14 @@ def render_preview(
         )
         evaluated.append(
             (
-                _score_candidate(candidate_output, metrics, candidate, window_a, window_b),
+                _score_candidate(
+                    candidate_output,
+                    metrics,
+                    candidate,
+                    window_a,
+                    window_b,
+                    preference_good_probability,
+                ),
                 candidate,
                 candidate_output,
             )
@@ -605,6 +631,7 @@ def render_preview(
             f"loopSrc={selected.loop_anchor:.2f}; "
             f"gate={selected.gate_amount:.2f}@{selected.gate_beats:.2f}beat; "
             f"lanes={selected.lane_a[0]:.2f}→{selected.lane_a[-1]:.2f}/"
-            f"{selected.lane_b[0]:.2f}→{selected.lane_b[-1]:.2f}"
+            f"{selected.lane_b[0]:.2f}→{selected.lane_b[-1]:.2f}; "
+            f"learnedPreference={('n/a' if preference_good_probability is None else f'{preference_good_probability:.2f}')}"
         ),
     )

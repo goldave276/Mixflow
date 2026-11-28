@@ -48,6 +48,10 @@ export interface DeckPlayerProps {
   ) => void;
   readonly onExportDataset: () => void;
   readonly onClearDataset: () => void;
+  readonly onTrainBackend: () => Promise<void> | void;
+  readonly isTrainingBackend: boolean;
+  readonly backendTrainingStatus: string | null;
+  readonly backendModelReady: boolean;
   readonly getFrequencyData: (target: Uint8Array<ArrayBuffer>) => boolean;
 }
 
@@ -89,6 +93,10 @@ export function DeckPlayer({
   onRateTransition,
   onExportDataset,
   onClearDataset,
+  onTrainBackend,
+  isTrainingBackend,
+  backendTrainingStatus,
+  backendModelReady,
   getFrequencyData,
 }: DeckPlayerProps) {
   const [showFx, setShowFx] = useState(false);
@@ -670,6 +678,10 @@ export function DeckPlayer({
           onSkipNext={onNext}
           onExportDataset={onExportDataset}
           onClearDataset={onClearDataset}
+          onTrainBackend={onTrainBackend}
+          isTrainingBackend={isTrainingBackend}
+          backendTrainingStatus={backendTrainingStatus}
+          backendModelReady={backendModelReady}
         />
       )}
     </section>

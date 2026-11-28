@@ -4,10 +4,13 @@ backend/.venv/
 backend/.cache/
 backend/data/examples/audio/
 backend/data/previews/
+backend/data/models/
 __pycache__/
 *.py[cod]
 .env
 .env.*
+!.env.example
+!backend/.env.example
 *.log
 .DS_Store
 Thumbs.db

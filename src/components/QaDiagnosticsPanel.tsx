@@ -18,6 +18,10 @@ export interface QaDiagnosticsPanelProps {
   readonly onSkipNext: () => void;
   readonly onExportDataset: () => void;
   readonly onClearDataset: () => void;
+  readonly onTrainBackend: () => Promise<void> | void;
+  readonly isTrainingBackend: boolean;
+  readonly backendTrainingStatus: string | null;
+  readonly backendModelReady: boolean;
 }
 
 export function QaDiagnosticsPanel({
@@ -31,6 +35,10 @@ export function QaDiagnosticsPanel({
   onSkipNext,
   onExportDataset,
   onClearDataset,
+  onTrainBackend,
+  isTrainingBackend,
+  backendTrainingStatus,
+  backendModelReady,
 }: QaDiagnosticsPanelProps) {
   const formatReport = useMemo(
     () => Array.from(probeFormatSupport(browserCanPlayType()).entries()),
@@ -213,10 +221,29 @@ export function QaDiagnosticsPanel({
               Vider
             </button>
           )}
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={
+              isTrainingBackend ||
+              datasetSummary.total < 4 ||
+              datasetSummary.goodCount === 0 ||
+              datasetSummary.badCount === 0
+            }
+            onClick={() => void onTrainBackend()}
+          >
+            {isTrainingBackend ? '🧠 Entraînement…' : '🧠 Entraîner le backend'}
+          </button>
           {datasetSummary.readyForTraining && (
             <span className="badge badge-exact">Prêt pour entraînement Python</span>
           )}
+          {backendModelReady && (
+            <span className="badge badge-exact">Modèle backend actif</span>
+          )}
         </div>
+        {backendTrainingStatus && (
+          <p className="diag-reason">{backendTrainingStatus}</p>
+        )}
       </div>
 
       <div className="diag-section">

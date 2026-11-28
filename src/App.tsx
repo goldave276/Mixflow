@@ -3,6 +3,7 @@ import { analyzeAudioBlob } from './audio/audioAnalyzer';
 import {
   AudioIntelligenceClient,
   type AudioIntelligencePreview,
+  type PairPreferenceExample,
 } from './audio/ai/audioIntelligenceClient';
 import { sortTracksHarmonically } from './audio/autoMixBot';
 import { generateDemoPack } from './audio/demoSynth';
@@ -17,6 +18,7 @@ import {
   loadFeedbackRecords,
   saveFeedbackRecords,
   serializeDatasetToJsonl,
+  extractTransitionContext,
   type CompletedTransitionContext,
   type FeedbackRating,
   type FeedbackTag,
@@ -126,6 +128,23 @@ function findLocalLibrary(playlists: readonly MixPlaylist[]): MixPlaylist | unde
   return playlists.find((p) => p.id === LOCAL_LIBRARY_PLAYLIST_ID);
 }
 
+function normalizeTrackLabel(value: unknown): string {
+  return typeof value === 'string'
+    ? value.trim().toLocaleLowerCase().replace(/\s+/g, ' ')
+    : '';
+}
+
+function findQueueEntryByLabel(
+  label: unknown,
+  entries: readonly QueueEntry[]
+): QueueEntry | undefined {
+  if (typeof label !== 'string' || label.length === 0) return undefined;
+  const exact = entries.find((entry) => entry.title === label);
+  if (exact) return exact;
+  const normalized = normalizeTrackLabel(label);
+  return entries.find((entry) => normalizeTrackLabel(entry.title) === normalized);
+}
+
 export function App() {
   const playbackPrefsRef = useRef<PlaybackPrefs | null>(null);
   if (!playbackPrefsRef.current) {
@@ -169,6 +188,9 @@ export function App() {
   >(() => loadFeedbackRecords());
   const [aiPreview, setAiPreview] = useState<AudioIntelligencePreview | null>(null);
   const [isGeneratingAiPreview, setIsGeneratingAiPreview] = useState(false);
+  const [isTrainingBackend, setIsTrainingBackend] = useState(false);
+  const [backendModelReady, setBackendModelReady] = useState(false);
+  const [backendTrainingStatus, setBackendTrainingStatus] = useState<string | null>(null);
 
   const refreshQuota = useCallback(async () => {
     const quota = await getStorageQuota();
@@ -325,9 +347,44 @@ export function App() {
       if (!blobA || !blobB) {
         throw new Error('Les fichiers audio locaux ne sont plus disponibles.');
       }
+      let preferenceGoodProbability: number | undefined;
+      const feedbackContext = [...feedbackRecords]
+        .reverse()
+        .find(
+          (record) =>
+            normalizeTrackLabel(record.fromLabel) === normalizeTrackLabel(currentEntry.title) &&
+            normalizeTrackLabel(record.toLabel) === normalizeTrackLabel(nextEntry.title)
+        );
+      const currentDecisionContext = engineState.transition
+        ? extractTransitionContext({
+            transitionId: `preview_${currentEntry.itemId}_${nextEntry.itemId}`,
+            fromLabel: currentEntry.title,
+            toLabel: nextEntry.title,
+            fromDurationSec: currentEntry.asset.durationSec,
+            toDurationSec: nextEntry.asset.durationSec,
+            fromAnalysis: currentEntry.asset.analysis,
+            toAnalysis: nextEntry.asset.analysis,
+            plan: engineState.transition,
+          })
+        : null;
+      const predictionContext = currentDecisionContext ?? feedbackContext;
+      if (backendModelReady && predictionContext) {
+        try {
+          const prediction = await audioIntelligenceClient.predictTransitionFeedback(
+            predictionContext.features,
+            predictionContext.decision
+          );
+          if (prediction.ready && prediction.goodProbability !== null) {
+            preferenceGoodProbability = prediction.goodProbability;
+          }
+        } catch {
+          // Le renderer garde son audition DSP si le modèle appris est indisponible.
+        }
+      }
       const preview = await audioIntelligenceClient.renderPreview(blobA, blobB, {
         fileNameA: currentEntry.asset.fileName,
         fileNameB: nextEntry.asset.fileName,
+        preferenceGoodProbability,
       });
       setAiPreview(preview);
     } catch (error) {
@@ -339,7 +396,85 @@ export function App() {
     } finally {
       setIsGeneratingAiPreview(false);
     }
-  }, [audioIntelligenceClient, engineState.currentIndex, engineState.nextIndex, queueEntries]);
+  }, [
+    audioIntelligenceClient,
+    backendModelReady,
+    engineState.currentIndex,
+    engineState.nextIndex,
+    feedbackRecords,
+    queueEntries,
+  ]);
+
+  const handleTrainBackend = useCallback(async () => {
+    const goodCount = feedbackRecords.filter((record) => record.rating === 'good').length;
+    const badCount = feedbackRecords.length - goodCount;
+    if (feedbackRecords.length < 4 || goodCount === 0 || badCount === 0) {
+      setBackendTrainingStatus('Il faut au moins 4 notes avec au moins un good et un bad.');
+      return;
+    }
+
+    setIsTrainingBackend(true);
+    setBackendTrainingStatus('Envoi des feedbacks src au backend…');
+    setGlobalError(null);
+    try {
+      const directResult = await audioIntelligenceClient.trainTransitionFeedback(feedbackRecords);
+      const embeddingCache = new Map<string, Promise<readonly number[] | null>>();
+      const loadEmbedding = (entry: QueueEntry): Promise<readonly number[] | null> => {
+        const key = entry.asset.assetId;
+        const cached = embeddingCache.get(key);
+        if (cached) return cached;
+        const pending = readAudioBlob(entry.asset.opfsPath)
+          .then((blob) => {
+            if (!blob) return null;
+            return audioIntelligenceClient.analyzeBlob(blob, {
+              includeEmbedding: true,
+              fileName: entry.asset.fileName,
+            });
+          })
+          .then((result) => result?.embedding ?? null)
+          .catch(() => null);
+        embeddingCache.set(key, pending);
+        return pending;
+      };
+
+      const pairExamples: PairPreferenceExample[] = [];
+      for (const record of feedbackRecords) {
+        const from = findQueueEntryByLabel(record.fromLabel, queueEntries);
+        const to = findQueueEntryByLabel(record.toLabel, queueEntries);
+        if (!from || !to) continue;
+        const [leftEmbedding, rightEmbedding] = await Promise.all([
+          loadEmbedding(from),
+          loadEmbedding(to),
+        ]);
+        if (!leftEmbedding || !rightEmbedding) continue;
+        pairExamples.push({ leftEmbedding, rightEmbedding, label: record.rating });
+      }
+
+      let audioModelMessage = 'modèle audio non entraîné (paires audio insuffisantes)';
+      if (
+        pairExamples.length >= 4 &&
+        pairExamples.some((example) => example.label === 'good') &&
+        pairExamples.some((example) => example.label === 'bad')
+      ) {
+        const audioResult = await audioIntelligenceClient.trainPreferences(pairExamples);
+        audioModelMessage = `CLAP ${audioResult.examples} paires`;
+      }
+
+      setBackendModelReady(true);
+      setBackendTrainingStatus(
+        `Backend prêt : ${directResult.records} feedbacks (${directResult.goodRecords} good / ${directResult.badRecords} bad), ${audioModelMessage}.`
+      );
+    } catch (error) {
+      setBackendTrainingStatus(null);
+      setGlobalError(
+        error instanceof Error
+          ? `Entraînement backend impossible : ${error.message}`
+          : 'Entraînement backend impossible.'
+      );
+    } finally {
+      setIsTrainingBackend(false);
+    }
+  }, [audioIntelligenceClient, feedbackRecords, queueEntries]);
 
   const ingestLocalFiles = useCallback(
     async (files: readonly File[]) => {
@@ -916,6 +1051,10 @@ export function App() {
           onRateTransition={handleRateTransition}
           onExportDataset={handleExportDataset}
           onClearDataset={handleClearDataset}
+          onTrainBackend={() => void handleTrainBackend()}
+          isTrainingBackend={isTrainingBackend}
+          backendTrainingStatus={backendTrainingStatus}
+          backendModelReady={backendModelReady}
           getFrequencyData={getFrequencyData}
         />
 

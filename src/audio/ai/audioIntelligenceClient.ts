@@ -64,6 +64,27 @@ export interface AudioIntelligencePreviewOptions {
   readonly fileNameA?: string;
   readonly fileNameB?: string;
   readonly signal?: AbortSignal;
+  readonly preferenceGoodProbability?: number;
+}
+
+export interface PairPreferenceExample {
+  readonly leftEmbedding: readonly number[];
+  readonly rightEmbedding: readonly number[];
+  readonly label: 'good' | 'bad';
+}
+
+export interface PreferenceTrainingResult {
+  readonly status: 'ready';
+  readonly examples: number;
+  readonly embeddingDimension: number;
+}
+
+export interface TransitionFeedbackTrainingResult {
+  readonly status: 'ready';
+  readonly records: number;
+  readonly goodRecords: number;
+  readonly badRecords: number;
+  readonly featureDimension: number;
 }
 
 export class AudioIntelligenceError extends Error {
@@ -175,6 +196,41 @@ function parsePreviewResponse(value: unknown): AudioIntelligencePreview {
   };
 }
 
+function parseTrainingResponse(value: unknown): PreferenceTrainingResult {
+  if (!isRecord(value)) throw new Error('Réponse IA invalide : entraînement audio');
+  return {
+    status: value.status === 'ready' ? 'ready' : (() => { throw new Error('Réponse IA invalide : status'); })(),
+    examples: requiredNumber(value.examples, 'examples'),
+    embeddingDimension: requiredNumber(value.embedding_dimension, 'embedding_dimension'),
+  };
+}
+
+function parseFeedbackTrainingResponse(value: unknown): TransitionFeedbackTrainingResult {
+  if (!isRecord(value)) throw new Error('Réponse IA invalide : entraînement feedback');
+  return {
+    status: value.status === 'ready' ? 'ready' : (() => { throw new Error('Réponse IA invalide : status'); })(),
+    records: requiredNumber(value.records, 'records'),
+    goodRecords: requiredNumber(value.good_records, 'good_records'),
+    badRecords: requiredNumber(value.bad_records, 'bad_records'),
+    featureDimension: requiredNumber(value.feature_dimension, 'feature_dimension'),
+  };
+}
+
+function parseFeedbackPredictionResponse(value: unknown): {
+  readonly ready: boolean;
+  readonly goodProbability: number | null;
+  readonly badProbability: number | null;
+} {
+  if (!isRecord(value) || typeof value.ready !== 'boolean') {
+    throw new Error('Réponse IA invalide : prediction feedback');
+  }
+  return {
+    ready: value.ready,
+    goodProbability: value.good_probability === null ? null : requiredNumber(value.good_probability, 'good_probability'),
+    badProbability: value.bad_probability === null ? null : requiredNumber(value.bad_probability, 'bad_probability'),
+  };
+}
+
 function parseHealthResponse(value: unknown): AudioIntelligenceHealth {
   if (!isRecord(value)) throw new Error('Réponse IA invalide : health');
   const modelStatus = value.model_status;
@@ -243,6 +299,9 @@ export class AudioIntelligenceClient {
       bars: String(options.bars ?? 16),
       max_stretch: String(options.maxStretch ?? 0.08),
     });
+    if (options.preferenceGoodProbability !== undefined) {
+      query.set('preference_good_probability', String(options.preferenceGoodProbability));
+    }
     const response = await this.fetchImpl(
       `${this.baseUrl}/v1/render-preview?${query.toString()}`,
       {
@@ -256,6 +315,77 @@ export class AudioIntelligenceClient {
       ...preview,
       previewUrl: this.resolveUrl(preview.previewUrl),
     };
+  }
+
+  async trainPreferences(
+    examples: readonly PairPreferenceExample[],
+    signal?: AbortSignal
+  ): Promise<PreferenceTrainingResult> {
+    const response = await this.fetchImpl(`${this.baseUrl}/v1/preferences/train`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        examples: examples.map((example) => ({
+          left_embedding: example.leftEmbedding,
+          right_embedding: example.rightEmbedding,
+          label: example.label,
+        })),
+      }),
+      signal,
+    });
+    return this.parseResponse(response, parseTrainingResponse);
+  }
+
+  async predictPreferences(
+    leftEmbedding: readonly number[],
+    rightEmbedding: readonly number[],
+    signal?: AbortSignal
+  ): Promise<{ readonly goodProbability: number; readonly badProbability: number }> {
+    const response = await this.fetchImpl(`${this.baseUrl}/v1/preferences/predict`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        left_embedding: leftEmbedding,
+        right_embedding: rightEmbedding,
+      }),
+      signal,
+    });
+    const parsed = await this.parseResponse(response, (value) => {
+      if (!isRecord(value)) throw new Error('Réponse IA invalide : prediction');
+      return {
+        goodProbability: requiredNumber(value.good_probability, 'good_probability'),
+        badProbability: requiredNumber(value.bad_probability, 'bad_probability'),
+      };
+    });
+    return parsed;
+  }
+
+  async trainTransitionFeedback(
+    records: readonly unknown[],
+    signal?: AbortSignal
+  ): Promise<TransitionFeedbackTrainingResult> {
+    const response = await this.fetchImpl(`${this.baseUrl}/v1/feedback/train`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ records }),
+      signal,
+    });
+    return this.parseResponse(response, parseFeedbackTrainingResponse);
+  }
+
+  async predictTransitionFeedback(
+    features: object,
+    decision: object,
+    signal?: AbortSignal
+  ): Promise<{ readonly ready: boolean; readonly goodProbability: number | null }> {
+    const response = await this.fetchImpl(`${this.baseUrl}/v1/feedback/predict`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ features, decision }),
+      signal,
+    });
+    const parsed = await this.parseResponse(response, parseFeedbackPredictionResponse);
+    return { ready: parsed.ready, goodProbability: parsed.goodProbability };
   }
 
   private async parseResponse<T>(

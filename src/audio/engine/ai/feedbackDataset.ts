@@ -103,6 +103,8 @@ export interface TransitionFeedbackRecord {
   readonly schema: 'mixflow.transition-feedback.v1';
   readonly id: string;
   readonly recordedAt: string;
+  readonly fromLabel: string;
+  readonly toLabel: string;
   readonly rating: FeedbackRating;
   readonly tags: readonly FeedbackTag[];
   readonly features: TransitionFeatureVector;
@@ -222,6 +224,8 @@ export function createFeedbackRecord(
     schema: 'mixflow.transition-feedback.v1',
     id: context.transitionId,
     recordedAt: new Date().toISOString(),
+    fromLabel: context.fromLabel,
+    toLabel: context.toLabel,
     rating,
     tags: rating === 'good' ? [] : Array.from(new Set(tags)),
     features: context.features,
