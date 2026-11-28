@@ -66,6 +66,10 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
   - `src/audio/engine/types.ts` & `src/types/music.ts` : ajout de `VocalKind`, `VocalActivity`, `VocalCollisionWindow`, `VocalCollisionReport`, `DjEffectSummary`, `DjAction`, `TransitionCandidate`, `TransitionPlan`, `noveltyScore?`, et réexport unifié de `DeckId` (zéro `any`).
   - `src/audio/engine/__tests__/djBrainContracts.test.ts` : vérification round-trip JSON et ordre chronologique des `DjAction`.
   - Validation : `npm run typecheck` OK, `npm test` **15 fichiers / 96 tests** verts.
+- **Étape 3 (Couche de commandes DJ sûres)** :
+  - `src/audio/engine/djCommands.ts` : constantes bornées `DJ_COMMAND_LIMITS`, `clampDjAction`, `sortAndValidateActions`, `buildScheduledDjActions`, `summarizePlanEffects` et `buildEmergencyResetActions` (arrêt d’urgence sans dépendance React).
+  - `src/audio/engine/__tests__/djCommands.test.ts` : 3 tests (clamps hors bornes, ordre temporel des actions, reset d’urgence).
+  - Validation : `npm run typecheck` OK, `npm test` **16 fichiers / 99 tests** verts.
 - Aucun code applicatif modifié.
 
 ### 27/11/2026 — audit initial

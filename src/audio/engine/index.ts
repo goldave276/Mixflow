@@ -1,4 +1,5 @@
 export * from './types';
+export * from './djCommands';
 export * from './dsp/fft';
 export * from './dsp/loudness';
 export * from './dsp/spectral';
