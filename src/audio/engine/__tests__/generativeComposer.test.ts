@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { composeAndAuditionTransition } from '../ai/generativeComposer';
+import {
+  composeAndAuditionTransition,
+  evaluateChoreographyDsp,
+} from '../ai/generativeComposer';
 import type { FullMirProfile } from '../types';
 import type { AlignedPairCandidate } from '../ai/transitionCandidates';
 
@@ -94,6 +97,19 @@ describe('Generative transition composer', () => {
     expect(first.pair.incomingKind).toBe('mix_in');
     expect(first.choreography.exitDeckA.reverbPeakSend).toBe(0);
     expect(first.choreography.entryDeckB.reverbBloomSend).toBe(0);
+    if (
+      first.choreography.handoff.mode === 'space_handoff' ||
+      first.choreography.handoff.mode === 'air_pocket_drop' ||
+      first.choreography.handoff.mode === 'clean_phrase_handover'
+    ) {
+      const overlapProgress = Math.max(
+        0.05,
+        first.choreography.handoff.swapPoint - first.choreography.handoff.crossWidth * 0.5
+      );
+      const overlap = evaluateChoreographyDsp(overlapProgress, first.choreography);
+      expect(overlap.outGain).toBeGreaterThan(0);
+      expect(overlap.inGain).toBeGreaterThan(0);
+    }
     expect(second.choreography).toEqual(first.choreography);
   });
 });

@@ -171,7 +171,12 @@ export function getDeferredIncomingStartProgress(
   strategy: AutoStrategy,
   choreography?: TransitionChoreography
 ): number {
-  if (choreography) return choreography.handoff.inStartProgress;
+  if (choreography) {
+    // Le deck B doit être lancé à gain nul avant le geste de bascule. Le DSP
+    // décide quand il devient audible ; attendre ici provoquait un faux cut
+    // dès que A arrivait à zéro, surtout pour `space_handoff`.
+    return 0;
+  }
   if (strategy === 'echo_out') return 0.38;
   if (strategy === 'wash_out' || strategy === 'echo_freeze_throw') return 0.48;
   if (strategy === 'instant_cut') return 0.5;
@@ -397,7 +402,11 @@ export function buildTransitionPlan(
     toTrackId,
     fromDeck,
     toDeck,
-    forceSafe: forceSafe || fallbackAnalysis,
+    // Une analyse de confiance faible ne doit pas convertir toute la
+    // chorégraphie en simple crossfade. On conserve la génération de phrase
+    // et les gestes DSP, mais on neutralise le pitch-rate plus bas pour éviter
+    // d'inventer un beatmatch avec un BPM estimé.
+    forceSafe,
     lockedStrategy,
     seed,
     recentChoreographies,
@@ -457,7 +466,7 @@ export function buildTransitionPlan(
     isActive: false,
     progress: 0,
     reason: fallbackAnalysis
-      ? 'Analyse audio incomplète : fondu de sécurité sans beatmatch créatif.'
+      ? `Analyse audio partielle : ${selectedPlan.reason} (pitch lock désactivé).`
       : selectedPlan.reason,
   };
 }

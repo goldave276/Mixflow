@@ -1482,7 +1482,17 @@ export class DualDeckEngine {
         this.startLoop();
         this.emitState(true);
       } catch {
-        await this.playTrackAt(nextIndex);
+        // Une lecture du deck entrant refusée ne doit jamais être convertie en
+        // arrêt brutal de A puis lecture sèche de B. On laisse A continuer et
+        // le prochain cycle pourra retenter après une vraie interaction audio.
+        toDeck.audio.pause();
+        this.resetDeckProcessing(toDeck, 0);
+        this.transitionIncomingStarted = false;
+        this.transitionIncomingStarting = false;
+        this.transitionActive = false;
+        this.plannedTransition = null;
+        this.errorMsg = 'Le deck entrant n’a pas pu démarrer : transition conservée sur A.';
+        this.emitState(true);
       }
     } finally {
       this.isStartingTransition = false;

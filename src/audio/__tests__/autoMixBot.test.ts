@@ -112,7 +112,7 @@ describe('autoMixBot Facade & ±6% Beatmatch Engine', () => {
     );
   });
 
-  it('refuse le beatmatch créatif quand une analyse fallback est explicitement signalée', () => {
+  it('conserve une chorégraphie de mix avec analyse fallback, sans inventer de pitch', () => {
     const fallbackA: TrackAnalysis = {
       ...makeAnalysis(120, 0),
       analysisKind: 'fallback',
@@ -132,10 +132,10 @@ describe('autoMixBot Facade & ±6% Beatmatch Engine', () => {
       toAnalysis: fallbackB,
     });
 
-    expect(plan.strategy).toBe('crossfade');
+    expect(plan.strategy).toBe('beatmatch_blend');
     expect(plan.targetPlaybackRate).toBe(1);
-    expect(plan.reason).toContain('Analyse audio incomplète');
-    expect(plan.choreography).toBeUndefined();
+    expect(plan.reason).toContain('Analyse audio partielle');
+    expect(plan.choreography).toBeDefined();
   });
 
   it('aligne l entrée de Deck B exactement (bars/2) mesures avant son Drop', () => {

@@ -13,6 +13,9 @@ load_dotenv(BACKEND_ROOT / ".env")
 class Settings:
     model_id: str = os.getenv("MIXFLOW_MODEL_ID", "laion/clap-htsat-unfused")
     model_local_only: bool = os.getenv("MIXFLOW_MODEL_LOCAL_ONLY", "0") == "1"
+    # CLAP est réservé à un worker/machine mémoire suffisante. Le service web
+    # Render ne doit pas le charger pendant l'entraînement interactif.
+    enable_audio_embeddings: bool = os.getenv("MIXFLOW_ENABLE_CLAP", "0") == "1"
     sample_rate: int = int(os.getenv("MIXFLOW_SAMPLE_RATE", "48000"))
     render_sample_rate: int = int(os.getenv("MIXFLOW_RENDER_SAMPLE_RATE", "32000"))
     max_upload_bytes: int = int(

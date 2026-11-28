@@ -3,7 +3,6 @@ import { analyzeAudioBlob } from './audio/audioAnalyzer';
 import {
   AudioIntelligenceClient,
   type AudioIntelligencePreview,
-  type PairPreferenceExample,
 } from './audio/ai/audioIntelligenceClient';
 import { sortTracksHarmonically } from './audio/autoMixBot';
 import { generateDemoPack } from './audio/demoSynth';
@@ -132,17 +131,6 @@ function normalizeTrackLabel(value: unknown): string {
   return typeof value === 'string'
     ? value.trim().toLocaleLowerCase().replace(/\s+/g, ' ')
     : '';
-}
-
-function findQueueEntryByLabel(
-  label: unknown,
-  entries: readonly QueueEntry[]
-): QueueEntry | undefined {
-  if (typeof label !== 'string' || label.length === 0) return undefined;
-  const exact = entries.find((entry) => entry.title === label);
-  if (exact) return exact;
-  const normalized = normalizeTrackLabel(label);
-  return entries.find((entry) => normalizeTrackLabel(entry.title) === normalized);
 }
 
 export function App() {
@@ -418,69 +406,12 @@ export function App() {
     setGlobalError(null);
     try {
       const directResult = await audioIntelligenceClient.trainTransitionFeedback(feedbackRecords);
-      // A feedback row is not necessarily a distinct usable audio pair. Do
-      // this cheap local check before loading CLAP on the backend: CLAP is the
-      // expensive part and can exhaust the memory of a small Render instance.
-      const matchedPairsByKey = new Map<
-        string,
-        { readonly record: (typeof feedbackRecords)[number]; readonly from: QueueEntry; readonly to: QueueEntry }
-      >();
-      for (const record of feedbackRecords) {
-        const from = findQueueEntryByLabel(record.fromLabel, queueEntries);
-        const to = findQueueEntryByLabel(record.toLabel, queueEntries);
-        if (!from || !to) continue;
-        matchedPairsByKey.set(`${from.asset.assetId}:${to.asset.assetId}`, { record, from, to });
-      }
-
-      const matchedPairs = [...matchedPairsByKey.values()];
-      const hasGoodPair = matchedPairs.some(({ record }) => record.rating === 'good');
-      const hasBadPair = matchedPairs.some(({ record }) => record.rating === 'bad');
-      const canTrainClap = matchedPairs.length >= 4 && hasGoodPair && hasBadPair;
-      let audioModelMessage = canTrainClap
-        ? `CLAP en préparation (${matchedPairs.length} paires audio distinctes)`
-        : `CLAP ignoré (${matchedPairs.length}/4 paires audio distinctes disponibles)`;
-
-      if (canTrainClap) {
-        const embeddingCache = new Map<string, Promise<readonly number[] | null>>();
-        const loadEmbedding = (entry: QueueEntry): Promise<readonly number[] | null> => {
-          const key = entry.asset.assetId;
-          const cached = embeddingCache.get(key);
-          if (cached) return cached;
-          const pending = readAudioBlob(entry.asset.opfsPath)
-            .then((blob) => {
-              if (!blob) return null;
-              return audioIntelligenceClient.analyzeBlob(blob, {
-                includeEmbedding: true,
-                fileName: entry.asset.fileName,
-              });
-            })
-            .then((result) => result?.embedding ?? null)
-            .catch(() => null);
-          embeddingCache.set(key, pending);
-          return pending;
-        };
-
-        const pairExamples: PairPreferenceExample[] = [];
-        for (const { record, from, to } of matchedPairs) {
-          const [leftEmbedding, rightEmbedding] = await Promise.all([
-            loadEmbedding(from),
-            loadEmbedding(to),
-          ]);
-          if (!leftEmbedding || !rightEmbedding) continue;
-          pairExamples.push({ leftEmbedding, rightEmbedding, label: record.rating });
-        }
-
-        if (
-          pairExamples.length >= 4 &&
-          pairExamples.some((example) => example.label === 'good') &&
-          pairExamples.some((example) => example.label === 'bad')
-        ) {
-          const audioResult = await audioIntelligenceClient.trainPreferences(pairExamples);
-          audioModelMessage = `CLAP ${audioResult.examples} paires`;
-        } else {
-          audioModelMessage = `CLAP ignoré (${pairExamples.length}/4 paires audio analysées)`;
-        }
-      }
+      // L'entraînement interactif reste volontairement léger : le backend
+      // apprend les décisions à partir des features déjà présentes dans les
+      // feedbacks. Le chargement CLAP est retiré de ce bouton : il transformait
+      // une simple note en chargement d'un gros modèle audio sur Render.
+      const audioModelMessage =
+        'apprentissage audio différé (aucun chargement CLAP pendant les notes)';
 
       setBackendModelReady(true);
       const learningMode = directResult.mode === 'avoidance'
@@ -499,7 +430,7 @@ export function App() {
     } finally {
       setIsTrainingBackend(false);
     }
-  }, [audioIntelligenceClient, feedbackRecords, queueEntries]);
+  }, [audioIntelligenceClient, feedbackRecords]);
 
   const ingestLocalFiles = useCallback(
     async (files: readonly File[]) => {

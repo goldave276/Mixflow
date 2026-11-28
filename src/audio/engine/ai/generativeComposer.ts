@@ -227,7 +227,10 @@ export function evaluateChoreographyDsp(
     handoff.mode === 'air_pocket_drop' ||
     handoff.mode === 'clean_phrase_handover'
   ) {
-    // Séparation rythmique stricte : A sort juste avant le point de bascule, B entre au moment prévu.
+    // Séparation rythmique sans trou : B joue déjà silencieusement sous A,
+    // puis ouvre son groove avant que A ne disparaisse. L'ancienne version
+    // attendait le swap pour ouvrir B, ce qui sonnait comme un arrêt suivi
+    // d'une montée de volume, pas comme un mix.
     const outFadeStart = Math.max(0.08, swap - halfCross * 1.4 - airHalf);
     const outFadeEnd = Math.max(outFadeStart + 0.04, swap - airHalf);
     if (p < outFadeStart) {
@@ -238,8 +241,18 @@ export function evaluateChoreographyDsp(
       outGain = 0;
     }
 
-    const inOpenStart = Math.max(inStart, swap + airHalf * 0.6 - halfCross * 0.35);
-    const inOpenEnd = Math.min(0.92, inOpenStart + Math.max(0.06, halfCross * 0.9));
+    const overlapOpenStart = Math.max(
+      0.05,
+      swap - halfCross * 1.15 - airHalf * 0.4
+    );
+    const inOpenStart = Math.min(
+      inStart,
+      overlapOpenStart
+    );
+    const inOpenEnd = Math.min(
+      0.92,
+      Math.max(inOpenStart + 0.08, swap + halfCross * 0.45)
+    );
     if (p < inOpenStart) {
       inGain = 0;
     } else if (p < inOpenEnd) {

@@ -96,6 +96,9 @@ async def analyze(
     file: UploadFile = File(...),
     include_embedding: bool = Query(True),
 ) -> AnalyzeResponse:
+    # Par défaut, l'API reste une analyse acoustique légère. Le modèle CLAP
+    # ne peut être activé que volontairement sur une instance dimensionnée.
+    include_embedding = include_embedding and settings.enable_audio_embeddings
     temp_path = await _save_upload_to_temp(file)
     try:
         result = await run_in_threadpool(
