@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { findBestInstrumentalLoopWindow } from '../ai/decisionEngine';
+import {
+  findBestInstrumentalLoopWindow,
+  selectBestTransitionPlan,
+} from '../ai/decisionEngine';
 import {
   computeDspAutomation,
   decideAutoMixTransition,
@@ -838,5 +841,114 @@ describe('AutoMix AI Decision & DSP Integration across 11 Genres/Scenarios', () 
       seen.unshift(d.transitionType);
     }
     expect(new Set(seen).size).toBe(6);
+  });
+
+  it('v10.1 Lot 5 JSONL — selectBestTransitionPlan maintient outro 74-89%, fenêtre 4.8-8.8 s et groove entrant >= 4 s', () => {
+    const slowA = {
+      ...makeMirProfile({
+        bpm: 85.4,
+        camelotKey: '8A',
+        durationSec: 471.4,
+        vocalRatio: 0.45,
+        vocalAtEnd: true,
+        acousticness: 0.32,
+        danceability: 0.26,
+        dynamicRangeDb: 11.4,
+      }),
+      cues: {
+        introStartSec: 0,
+        mixInSec: 4,
+        dropSec: 20,
+        mixOutSec: 405,
+        outroEndSec: 470,
+      },
+    };
+    const fastBBase = makeMirProfile({
+      bpm: 150.4,
+      camelotKey: '2B',
+      durationSec: 441.8,
+      vocalRatio: 0.35,
+      vocalAtStart: false,
+      acousticness: 0.32,
+      danceability: 0.26,
+      dynamicRangeDb: 11.4,
+    });
+    const fastB: FullMirProfile = {
+      ...fastBBase,
+      cues: {
+        introStartSec: 0,
+        mixInSec: 12,
+        dropSec: 26,
+        mixOutSec: 365,
+        outroEndSec: 440,
+      },
+    };
+
+    const planSlowFast = selectBestTransitionPlan({
+      fromMir: slowA,
+      toMir: fastB,
+      fromDurationSec: 471.4,
+      toDurationSec: 441.8,
+      options: { seed: 3 },
+    });
+    expect(planSlowFast.outgoingStartSec / 471.4).toBeGreaterThanOrEqual(0.74);
+    expect(planSlowFast.outgoingStartSec / 471.4).toBeLessThanOrEqual(0.89);
+    expect(planSlowFast.durationSec).toBeGreaterThanOrEqual(4.8);
+    expect(planSlowFast.durationSec).toBeLessThanOrEqual(8.8);
+    expect(planSlowFast.incomingStartSec).toBeGreaterThanOrEqual(4);
+
+    const fastA = {
+      ...makeMirProfile({
+        bpm: 150.4,
+        camelotKey: '8A',
+        durationSec: 441.8,
+        vocalRatio: 0.35,
+        vocalAtEnd: false,
+        acousticness: 0.28,
+        danceability: 0.32,
+        dynamicRangeDb: 9.1,
+      }),
+      cues: {
+        introStartSec: 0,
+        mixInSec: 8,
+        dropSec: 20,
+        mixOutSec: 382,
+        outroEndSec: 440,
+      },
+    };
+    const modBBase = makeMirProfile({
+      bpm: 112.2,
+      camelotKey: '8A',
+      durationSec: 154.3,
+      vocalRatio: 0.51,
+      vocalAtStart: false,
+      acousticness: 0.28,
+      danceability: 0.32,
+      dynamicRangeDb: 9.1,
+    });
+    const modB: FullMirProfile = {
+      ...modBBase,
+      cues: {
+        introStartSec: 0,
+        mixInSec: 10,
+        dropSec: 22,
+        mixOutSec: 124,
+        outroEndSec: 153,
+      },
+    };
+
+    const planFastMod = selectBestTransitionPlan({
+      fromMir: fastA,
+      toMir: modB,
+      fromDurationSec: 441.8,
+      toDurationSec: 154.3,
+      recentStrategies: [planSlowFast.strategy],
+      options: { seed: 5 },
+    });
+    expect(planFastMod.outgoingStartSec / 441.8).toBeGreaterThanOrEqual(0.74);
+    expect(planFastMod.outgoingStartSec / 441.8).toBeLessThanOrEqual(0.89);
+    expect(planFastMod.durationSec).toBeGreaterThanOrEqual(4.8);
+    expect(planFastMod.durationSec).toBeLessThanOrEqual(8.8);
+    expect(planFastMod.incomingStartSec).toBeGreaterThanOrEqual(4);
   });
 });

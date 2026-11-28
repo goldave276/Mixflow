@@ -6,27 +6,48 @@ export type FeedbackRating = 'good' | 'bad';
 
 export type FeedbackTag =
   | 'wrong_strategy'
+  | 'vocal_clash'
+  | 'trigger_a_early'
+  | 'trigger_a_late'
+  | 'entry_b_early'
+  | 'entry_b_late'
+  | 'window_too_short'
+  | 'window_too_long'
+  | 'bad_transition_start'
+  | 'bad_transition_end'
   | 'bad_window'
   | 'bad_trigger_a'
   | 'bad_entry_b'
-  | 'vocal_clash'
   | 'too_fast'
   | 'bad_timing';
 
 export const ACTIVE_FEEDBACK_TAGS: readonly FeedbackTag[] = [
   'wrong_strategy',
-  'bad_window',
-  'bad_trigger_a',
-  'bad_entry_b',
   'vocal_clash',
+  'trigger_a_early',
+  'trigger_a_late',
+  'entry_b_early',
+  'entry_b_late',
+  'window_too_short',
+  'window_too_long',
+  'bad_transition_start',
+  'bad_transition_end',
 ];
 
 export const FEEDBACK_TAG_LABELS: Readonly<Record<FeedbackTag, string>> = {
   wrong_strategy: 'Stratégie',
+  vocal_clash: 'Collision vocale',
+  trigger_a_early: 'A trop tôt',
+  trigger_a_late: 'A trop tard',
+  entry_b_early: 'B trop tôt',
+  entry_b_late: 'B trop tard',
+  window_too_short: 'Fenêtre courte',
+  window_too_long: 'Fenêtre longue',
+  bad_transition_start: 'Début mauvais',
+  bad_transition_end: 'Fin mauvaise',
   bad_window: 'Fenêtre / durée',
   bad_trigger_a: 'Déclenchement A',
   bad_entry_b: 'Début B',
-  vocal_clash: 'Collision vocale',
   too_fast: 'Trop rapide / brutal',
   bad_timing: 'Mauvais moment',
 };

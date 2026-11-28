@@ -80,10 +80,16 @@ export function generateOutgoingCandidates(
   const outroEnd = Math.min(safeDur, fromMir.cues.outroEndSec || safeDur);
   const barSec =
     fromMir.barSec > 0.4 ? fromMir.barSec : (60 / clamp(fromMir.bpm, 60, 175)) * 4;
-  const maxOut = Math.max(4, outroEnd - Math.min(8, Math.max(3, barSec * 2)));
+  const maxOut =
+    safeDur >= 90
+      ? Math.max(4, Math.min(outroEnd * 0.88, outroEnd - Math.max(14, barSec * 4)))
+      : Math.max(4, outroEnd - Math.min(8, Math.max(3, barSec * 2)));
   const minOut =
     safeDur >= 90
-      ? Math.min(maxOut, Math.max(outroEnd * 0.74, outroEnd - 56))
+      ? Math.min(
+          Math.max(4, maxOut - Math.max(12, barSec * 4)),
+          Math.max(outroEnd * 0.74, outroEnd - Math.max(56, outroEnd * 0.18))
+        )
       : Math.min(
           maxOut,
           Math.max(4, safeDur >= 45 ? safeDur * 0.28 : safeDur * 0.25)
@@ -153,11 +159,12 @@ export function generateOutgoingCandidates(
   }
 
   if (unique.length === 0) {
+    const fallbackTarget = safeDur >= 90 ? outroEnd * 0.82 : outroEnd * 0.7;
     return [
       {
         startSec: snapToBarGrid(
           fromMir,
-          clamp(outroEnd * 0.7, 2, Math.max(2, outroEnd - 4)),
+          clamp(fallbackTarget, minOut, Math.max(minOut, maxOut)),
           safeDur
         ),
         kind: 'bar_grid',

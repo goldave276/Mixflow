@@ -1033,13 +1033,16 @@ export function decideAutoMixTransition(
   const latestSafeTrigger = Math.max(1, outroEnd - durationSec - 0.35);
   const maxTrigger =
     outroEnd >= 90
-      ? Math.min(latestSafeTrigger, outroEnd * 0.93)
+      ? Math.min(latestSafeTrigger, outroEnd * 0.88, Math.max(1, outroEnd - 12))
       : outroEnd >= 60
-        ? Math.min(latestSafeTrigger, outroEnd * 0.92)
+        ? Math.min(latestSafeTrigger, outroEnd * 0.9)
         : latestSafeTrigger;
   const minTrigger =
     outroEnd >= 90
-      ? Math.min(maxTrigger, Math.max(outroEnd * 0.74, outroEnd - 56))
+      ? Math.min(
+          maxTrigger,
+          Math.max(outroEnd * 0.74, outroEnd - Math.max(56, outroEnd * 0.18))
+        )
       : outroEnd >= 60
         ? Math.min(maxTrigger, outroEnd * 0.65)
         : Math.min(maxTrigger, Math.max(1, safeFromDuration * 0.25));
@@ -1222,17 +1225,41 @@ export function selectBestTransitionPlan(params: {
   const baseSpec = getStrategySpec(baseDecision.transitionType);
   const candidateBars = [...new Set([2, 3, 4, 6, 8, 16])]
     .filter((b) => b >= baseSpec.minBars && b <= baseSpec.maxBars);
-  const pairs = generateAlignedPairCandidates(
+  const allPairs = generateAlignedPairCandidates(
     fromMir,
     toMir,
     fromDurationSec,
     toDurationSec,
     candidateBars.length > 0 ? candidateBars : [baseDecision.bars]
-  ).slice(0, 12);
+  );
+
+  const isImpactOrShortCut =
+    baseSpec.isCleanCut || baseDecision.transitionType === 'reverb_tail';
+  const minPairSec = fromDurationSec >= 45 ? (isImpactOrShortCut ? 4.8 : 6.0) : 2.0;
+  const maxPairSec =
+    fromDurationSec >= 45
+      ? isImpactOrShortCut
+        ? 8.8
+        : baseDecision.transitionType === 'tempo_bridge'
+          ? 10.0
+          : 14.5
+      : fromDurationSec * 0.45;
+  const durationFilteredPairs = allPairs.filter(
+    (p) => p.durationSec >= minPairSec && p.durationSec <= maxPairSec
+  );
+  const pairs = (durationFilteredPairs.length > 0 ? durationFilteredPairs : allPairs).slice(
+    0,
+    18
+  );
 
   if (pairs.length === 0) {
     return baseDecision.plan!;
   }
+
+  const toIntro = clamp(toMir.cues.introStartSec, 0, Math.max(0, toDurationSec - 4));
+  const hasGrooveCandidate = pairs.some(
+    (p) => p.incomingKind !== 'post_silence' && p.incomingStartSec > toIntro + 1.5
+  );
 
   const { diffRatio } = computeOctaveFoldedMatch(fromMir.bpm, toMir.bpm);
   const camelotCompat = computeCamelotCompatibility(fromMir.camelotKey, toMir.camelotKey);
@@ -1288,7 +1315,12 @@ export function selectBestTransitionPlan(params: {
       pair.durationSec,
       noveltyScore
     );
-    const recipe = composeCreativeRecipe(strategy, fromMir, toMir, recentStrategies.length);
+    const recipe = composeCreativeRecipe(
+      strategy,
+      fromMir,
+      toMir,
+      recentStrategies.length + Math.abs(Math.round(options.seed ?? 0))
+    );
     const echoDelaySec = Number(
       clamp((60 / clamp(fromMir.bpm, 64, 172)) * recipe.echoDivision, 0.12, 0.85).toFixed(4)
     );
@@ -1327,7 +1359,13 @@ export function selectBestTransitionPlan(params: {
       explanation: [...baseDecision.explanation, vocalReport.explanation],
       actions,
     };
-    ranked.push({ total: breakdown.totalScore, plan });
+    const postSilencePenalty =
+      hasGrooveCandidate &&
+      pair.incomingKind === 'post_silence' &&
+      pair.incomingStartSec <= toIntro + 1.5
+        ? 12
+        : 0;
+    ranked.push({ total: breakdown.totalScore - postSilencePenalty, plan });
   }
 
   if (ranked.length === 0) {
