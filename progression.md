@@ -70,6 +70,9 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
   - `src/audio/engine/djCommands.ts` : constantes bornées `DJ_COMMAND_LIMITS`, `clampDjAction`, `sortAndValidateActions`, `buildScheduledDjActions`, `summarizePlanEffects` et `buildEmergencyResetActions` (arrêt d’urgence sans dépendance React).
   - `src/audio/engine/__tests__/djCommands.test.ts` : 3 tests (clamps hors bornes, ordre temporel des actions, reset d’urgence).
   - Validation : `npm run typecheck` OK, `npm test` **16 fichiers / 99 tests** verts.
+- **Étape 4 (Génération des candidats sortants A et entrants B)** :
+  - `src/audio/engine/ai/transitionCandidates.ts` : `generateOutgoingCandidates`, `generateIncomingCandidates` et `generateAlignedPairCandidates` alignés sur grille de mesures/phrases, octave-folding et limite ±6 %, excluant zones hors bornes, silences et phrases vocales intenses.
+  - `src/audio/engine/__tests__/transitionCandidates.test.ts` : 2 tests (sans voix, tout vocal, intro longue, outro courte).
 - Aucun code applicatif modifié.
 
 ### 27/11/2026 — audit initial

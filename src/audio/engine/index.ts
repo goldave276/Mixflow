@@ -11,6 +11,7 @@ export * from './mir/structure';
 export * from './mir/energyModel';
 export * from './mir/trackAnalyzer';
 export * from './ai/transitionScorer';
+export * from './ai/transitionCandidates';
 export * from './ai/mlPredictor';
 export * from './ai/decisionEngine';
 export * from './ai/transitionCurves';
