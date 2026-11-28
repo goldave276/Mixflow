@@ -62,13 +62,13 @@ describe('AudioIntelligenceClient', () => {
   it('envoie le waveform au backend et normalise le contrat snake_case', async () => {
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       expect(String(input)).toBe(
-        'http://127.0.0.1:8000/v1/analyze?include_embedding=true'
+        'http://127.0.0.1:18080/v1/analyze?include_embedding=true'
       );
       expect(init?.method).toBe('POST');
       expect(init?.body).toBeInstanceOf(FormData);
       return new Response(JSON.stringify(analyzePayload()), { status: 200 });
     });
-    const client = new AudioIntelligenceClient('http://127.0.0.1:8000/', fetchMock);
+    const client = new AudioIntelligenceClient('http://127.0.0.1:18080/', fetchMock);
 
     const result = await client.analyzeBlob(
       new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/wav' }),
@@ -86,7 +86,7 @@ describe('AudioIntelligenceClient', () => {
     const fetchMock = vi.fn<typeof fetch>(async () =>
       new Response(JSON.stringify({ detail: 'Fichier trop volumineux' }), { status: 413 })
     );
-    const client = new AudioIntelligenceClient('http://127.0.0.1:8000', fetchMock);
+    const client = new AudioIntelligenceClient('http://127.0.0.1:18080', fetchMock);
 
     await expect(client.analyzeBlob(new Blob(['audio']))).rejects.toEqual(
       expect.objectContaining<AudioIntelligenceError>({
@@ -100,13 +100,13 @@ describe('AudioIntelligenceClient', () => {
   it('demande un preview AutoMix de deux fichiers et résout son URL audio', async () => {
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       expect(String(input)).toBe(
-        'http://127.0.0.1:8000/v1/render-preview?bars=16&max_stretch=0.08'
+        'http://127.0.0.1:18080/v1/render-preview?bars=16&max_stretch=0.08'
       );
       expect(init?.method).toBe('POST');
       expect(init?.body).toBeInstanceOf(FormData);
       return new Response(JSON.stringify(previewPayload()), { status: 200 });
     });
-    const client = new AudioIntelligenceClient('http://127.0.0.1:8000', fetchMock);
+    const client = new AudioIntelligenceClient('http://127.0.0.1:18080', fetchMock);
 
     const result = await client.renderPreview(
       new Blob(['a'], { type: 'audio/mpeg' }),
@@ -115,7 +115,7 @@ describe('AudioIntelligenceClient', () => {
     );
 
     expect(result.previewId).toBe('preview-123');
-    expect(result.previewUrl).toBe('http://127.0.0.1:8000/v1/previews/preview-123');
+    expect(result.previewUrl).toBe('http://127.0.0.1:18080/v1/previews/preview-123');
     expect(result.bars).toBe(16);
     expect(result.selectedProfile).toContain('loopSrc=0.73');
   });

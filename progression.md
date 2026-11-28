@@ -377,3 +377,8 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 - **Intégration UI** : ajout du bouton `🧠 Preview IA` dans `DeckPlayer`. Il envoie le morceau actif et le suivant au renderer Python via `AudioIntelligenceClient.renderPreview`, puis affiche le WAV streamé et le profil choisi directement sous le lecteur.
 - **Mode dégradé conservé** : l'AutoMix Web Audio offline continue de fonctionner si FastAPI n'est pas lancé ; le preview IA signale simplement l'indisponibilité du backend.
 - **Vérification finale** : backend `5/5`, frontend `22 fichiers / 123 tests`, typecheck et build production OK.
+
+### 28/11/2026 (Suite 9) — Port FastAPI compatible avec Windows
+
+- **Diagnostic utilisateur** : `8000` et `8001` échouaient avec `WinError 10013`, alors que l’application démarrait correctement. Windows réservait la plage TCP `7925–8024`.
+- **Correction** : port local par défaut déplacé à `18080` dans la documentation et le client TS ; `VITE_AUDIO_AI_URL` reste prioritaire pour une autre configuration.

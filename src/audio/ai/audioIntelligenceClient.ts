@@ -195,7 +195,7 @@ function parseHealthResponse(value: unknown): AudioIntelligenceHealth {
 
 function defaultBaseUrl(): string {
   const configured = import.meta.env.VITE_AUDIO_AI_URL;
-  return configured?.trim() || 'http://127.0.0.1:8000';
+  return configured?.trim() || 'http://127.0.0.1:18080';
 }
 
 export class AudioIntelligenceClient {

@@ -20,10 +20,10 @@ contenu audio, le timbre, la texture, la dynamique et le contexte temporel.
 ## Démarrer
 
 ```powershell
-backend\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload --port 8000
+backend\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload --port 18080
 ```
 
-Puis ouvrir `http://127.0.0.1:8000/docs`.
+Puis ouvrir `http://127.0.0.1:18080/docs`.
 
 `POST /v1/analyze` accepte MP3, WAV, FLAC, OGG, M4A, AAC et Opus via FFmpeg.
 Le premier appel avec `include_embedding=true` télécharge le modèle CLAP depuis
