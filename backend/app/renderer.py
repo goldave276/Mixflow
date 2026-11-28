@@ -33,6 +33,20 @@ class PreviewReport:
     bars: int
     start_a_sec: float
     start_b_sec: float
+    candidates_evaluated: int
+    selected_profile: str
+
+
+@dataclass(frozen=True)
+class TransitionCandidate:
+    crossover_hz: float
+    swap_center: float
+    swap_width: float
+    fade_shape: float
+    mid_duck: float
+    echo_send: float
+    echo_delay_beats: float
+    air_pocket: float
 
 
 def decode_stereo(path: Path, sample_rate: int) -> np.ndarray:
@@ -119,9 +133,175 @@ def _split_low(audio: np.ndarray, sample_rate: int, crossover_hz: float) -> tupl
     return low, audio - low
 
 
+def _split_band(
+    audio: np.ndarray,
+    sample_rate: int,
+    low_hz: float,
+    high_hz: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    safe_high = min(high_hz, sample_rate * 0.45)
+    if safe_high <= low_hz:
+        return np.zeros_like(audio), audio
+    band_filter = butter(4, [low_hz, safe_high], btype="band", fs=sample_rate, output="sos")
+    band = sosfiltfilt(band_filter, audio, axis=-1).astype(np.float32)
+    return band, audio - band
+
+
 def _smoothstep(value: np.ndarray) -> np.ndarray:
     clipped = np.clip(value, 0.0, 1.0)
     return clipped * clipped * (3.0 - 2.0 * clipped)
+
+
+def _echo_tail(
+    signal: np.ndarray,
+    sample_rate: int,
+    delay_beats: float,
+    beat_period_sec: float,
+    send: float,
+    progress: np.ndarray,
+) -> np.ndarray:
+    if send <= 0.001:
+        return np.zeros_like(signal)
+    delay = max(1, int(round(delay_beats * beat_period_sec * sample_rate)))
+    echo = np.zeros_like(signal)
+    for tap, feedback in enumerate((1.0, 0.58, 0.32), start=1):
+        offset = delay * tap
+        if offset >= signal.shape[1]:
+            break
+        echo[:, offset:] += signal[:, :-offset] * (send * feedback)
+    return echo * np.asarray(progress**1.25, dtype=np.float32)
+
+
+def _candidate_seed(window_a: np.ndarray, window_b: np.ndarray) -> int:
+    signature = float(np.mean(np.abs(window_a)) + np.mean(np.abs(window_b)))
+    return int(abs(signature) * 1_000_000) % (2**32)
+
+
+def _build_candidates(
+    window_a: np.ndarray,
+    window_b: np.ndarray,
+    sample_rate: int,
+    crossover_hz: float,
+    candidate_count: int = 32,
+) -> list[TransitionCandidate]:
+    """Explore continuous gestures around this pair instead of named presets."""
+    _, non_low_a = _split_low(window_a, sample_rate, crossover_hz)
+    _, non_low_b = _split_low(window_b, sample_rate, crossover_hz)
+    mid_a, _ = _split_band(non_low_a, sample_rate, 250, 4200)
+    mid_b, _ = _split_band(non_low_b, sample_rate, 250, 4200)
+    mid_energy_a = float(np.mean(mid_a**2))
+    mid_energy_b = float(np.mean(mid_b**2))
+    spectral_need = float(
+        np.clip(abs(np.log((np.mean(np.abs(non_low_a)) + 1e-5) / (np.mean(np.abs(non_low_b)) + 1e-5))), 0, 1)
+    )
+    vocal_need = float(
+        np.clip(
+            min(mid_energy_a, mid_energy_b) / max(mid_energy_a, mid_energy_b, 1e-8) * 1.4,
+            0,
+            1,
+        )
+    )
+    rng = np.random.default_rng(_candidate_seed(window_a, window_b))
+    candidates = [
+        TransitionCandidate(
+            crossover_hz=float(crossover_hz),
+            swap_center=0.5,
+            swap_width=0.16,
+            fade_shape=1.0,
+            mid_duck=0.0,
+            echo_send=0.0,
+            echo_delay_beats=0.5,
+            air_pocket=0.0,
+        )
+    ]
+    for _ in range(max(0, candidate_count - 1)):
+        effect_need = np.clip(0.2 + spectral_need * 0.55 + vocal_need * 0.3, 0, 1)
+        candidates.append(
+            TransitionCandidate(
+                crossover_hz=float(np.clip(rng.normal(crossover_hz, 22), 120, 240)),
+                swap_center=float(np.clip(rng.normal(0.46, 0.1), 0.28, 0.72)),
+                swap_width=float(np.clip(rng.normal(0.14, 0.055), 0.06, 0.3)),
+                fade_shape=float(np.clip(rng.normal(1.0, 0.28), 0.55, 1.7)),
+                mid_duck=float(np.clip(rng.random() * 0.42 * vocal_need, 0, 0.42)),
+                echo_send=float(np.clip(rng.random() * 0.3 * effect_need, 0, 0.3)),
+                echo_delay_beats=float(np.clip(rng.normal(0.5, 0.18), 0.25, 0.9)),
+                air_pocket=float(np.clip(rng.random() * 0.16 * effect_need, 0, 0.16)),
+            )
+        )
+    return candidates
+
+
+def _render_candidate(
+    window_a: np.ndarray,
+    window_b: np.ndarray,
+    candidate: TransitionCandidate,
+    sample_rate: int,
+    beat_period_sec: float,
+) -> tuple[np.ndarray, dict[str, float]]:
+    low_a, non_low_a = _split_low(window_a, sample_rate, candidate.crossover_hz)
+    low_b, non_low_b = _split_low(window_b, sample_rate, candidate.crossover_hz)
+    mid_a, air_a = _split_band(non_low_a, sample_rate, 250, 4200)
+    mid_b, air_b = _split_band(non_low_b, sample_rate, 250, 4200)
+    progress = np.linspace(0.0, 1.0, window_a.shape[1], endpoint=False, dtype=np.float32)
+    fade_a = np.cos(progress * np.pi / 2.0) ** candidate.fade_shape
+    fade_b = np.sin(progress * np.pi / 2.0) ** (2.0 - candidate.fade_shape)
+    bass_swap = _smoothstep(
+        (progress - candidate.swap_center) / max(candidate.swap_width, 0.02)
+    )
+    mid_duck_a = 1.0 - candidate.mid_duck * fade_b
+    mid_duck_b = 1.0 - candidate.mid_duck * fade_a
+    air_shape = 1.0 - candidate.air_pocket * np.exp(
+        -((progress - candidate.swap_center) / 0.055) ** 2
+    )
+    out = (
+        air_a * fade_a
+        + air_b * fade_b
+        + mid_a * fade_a * mid_duck_a
+        + mid_b * fade_b * mid_duck_b
+        + low_a * (1.0 - bass_swap) * fade_a
+        + low_b * bass_swap * fade_b
+    ).astype(np.float32)
+    out += _echo_tail(
+        non_low_a * fade_a,
+        sample_rate,
+        candidate.echo_delay_beats,
+        beat_period_sec,
+        candidate.echo_send,
+        progress,
+    )
+    out *= air_shape
+    return out, {
+        "bass_overlap": float(np.mean(np.abs(low_a * low_b) * fade_a * fade_b)),
+        "mid_overlap": float(np.mean(np.abs(mid_a * mid_b) * fade_a * fade_b)),
+        "peak": float(np.max(np.abs(out))),
+    }
+
+
+def _score_candidate(
+    output: np.ndarray,
+    metrics: dict[str, float],
+    candidate: TransitionCandidate,
+    window_a: np.ndarray,
+    window_b: np.ndarray,
+) -> float:
+    rms = np.sqrt(np.mean(output**2, axis=0) + 1e-8)
+    block = max(1, output.shape[1] // 16)
+    loudness = np.asarray(
+        [20 * np.log10(np.mean(rms[i : i + block]) + 1e-6) for i in range(0, output.shape[1], block)]
+    )
+    loudness_jumps = float(np.mean(np.abs(np.diff(loudness)))) if loudness.size > 1 else 0
+    source_level = float(np.mean(np.abs(window_a)) + np.mean(np.abs(window_b))) / 2
+    creative_fit = (candidate.echo_send + candidate.air_pocket + candidate.mid_duck) * min(source_level * 12, 1)
+    overprocessing = candidate.echo_send * candidate.echo_send + candidate.air_pocket * 0.7
+    return float(
+        100
+        - metrics["bass_overlap"] * 300
+        - metrics["mid_overlap"] * 80
+        - max(0.0, metrics["peak"] - 0.9) * 100
+        - loudness_jumps * 2.4
+        + creative_fit * 8
+        - overprocessing * 8
+    )
 
 
 def render_preview(
@@ -152,18 +332,24 @@ def render_preview(
     window_b = _stretch_stereo(source_b, stretch_rate)
     window_b = _slice_or_pad(window_b, 0, transition_sec, sample_rate)
 
-    low_a, high_a = _split_low(window_a, sample_rate, crossover_hz)
-    low_b, high_b = _split_low(window_b, sample_rate, crossover_hz)
-    progress = np.linspace(0.0, 1.0, window_a.shape[1], endpoint=False, dtype=np.float32)
-    fade_a = np.cos(progress * np.pi / 2.0)
-    fade_b = np.sin(progress * np.pi / 2.0)
-    bass_swap = _smoothstep((progress - 0.42) / 0.16)
-    out = (
-        high_a * fade_a
-        + high_b * fade_b
-        + low_a * (1.0 - bass_swap) * fade_a
-        + low_b * bass_swap * fade_b
-    ).astype(np.float32)
+    candidates = _build_candidates(window_a, window_b, sample_rate, crossover_hz)
+    evaluated: list[tuple[float, TransitionCandidate, np.ndarray]] = []
+    for candidate in candidates:
+        candidate_output, metrics = _render_candidate(
+            window_a,
+            window_b,
+            candidate,
+            sample_rate,
+            timing_a.beat_period_sec,
+        )
+        evaluated.append(
+            (
+                _score_candidate(candidate_output, metrics, candidate, window_a, window_b),
+                candidate,
+                candidate_output,
+            )
+        )
+    score, selected, out = max(evaluated, key=lambda item: item[0])
 
     peak = float(np.max(np.abs(out)))
     if peak > 0.89:
@@ -179,4 +365,12 @@ def render_preview(
         bars=bars,
         start_a_sec=start_a,
         start_b_sec=start_b,
+        candidates_evaluated=len(candidates),
+        selected_profile=(
+            f"score={score:.1f}; crossover={selected.crossover_hz:.0f}Hz; "
+            f"swap={selected.swap_center:.2f}/{selected.swap_width:.2f}; "
+            f"fade={selected.fade_shape:.2f}; midDuck={selected.mid_duck:.2f}; "
+            f"echo={selected.echo_send:.2f}@{selected.echo_delay_beats:.2f}beat; "
+            f"air={selected.air_pocket:.2f}"
+        ),
     )

@@ -57,8 +57,11 @@ exemples des deux classes : le service ne fabrique pas de vérité artificielle.
 ## Produire un vrai preview audio
 
 Le premier renderer Python produit un aperçu audible à partir de deux fichiers
-réels. Il ne prétend pas encore être le moteur final : il sert à comparer le
-calage, le fondu et le bass swap sur de vraies voix/basses.
+réels. Il ne choisit pas un nom de transition dans un registre : il explore 32
+vecteurs continus de paramètres dérivés des deux fenêtres audio (crossover,
+forme du fondu, bass swap, ducking médiums, écho et poche d'air), les simule et
+garde le meilleur score de collision/niveau. Ce n'est pas encore le modèle
+appris sur tes annotations, mais ce n'est déjà plus un crossfade unique.
 
 ```powershell
 cd backend
