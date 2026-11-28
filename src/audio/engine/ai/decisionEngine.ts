@@ -2,16 +2,46 @@ import {
   computeCamelotCompatibility,
   computeRequiredSemitoneShift,
 } from '../mir/harmony';
-import { estimateVocalCollisionProbability } from '../mir/vocalDetector';
+import {
+  analyzeVocalCollision,
+  estimateVocalCollisionProbability,
+} from '../mir/vocalDetector';
+import { summarizePlanEffects } from '../djCommands';
 import type {
   AutoMixDecision,
   CreativeRecipe,
+  DeckId,
   FullMirProfile,
   LoopWindow,
+  TransitionPlan,
   TransitionType,
 } from '../types';
 import { predictBestTransition } from './mlPredictor';
+import { getEligibleStrategies, getStrategySpec } from './strategyRegistry';
+import { generateAlignedPairCandidates } from './transitionCandidates';
 import { computeOctaveFoldedMatch, scoreTransition } from './transitionScorer';
+
+export interface DecideAutoMixOptions {
+  readonly fromTrackId?: string;
+  readonly toTrackId?: string;
+  readonly fromDeck?: DeckId;
+  readonly toDeck?: DeckId;
+  readonly seed?: number;
+  readonly forceSafe?: boolean;
+  readonly lockedStrategy?: TransitionType | null;
+}
+
+function getDeferredProgressForPlan(strategy: TransitionType): number {
+  if (strategy === 'echo_out') return 0.38;
+  if (strategy === 'wash_out' || strategy === 'echo_freeze_throw') return 0.48;
+  if (strategy === 'instant_cut') return 0.5;
+  if (strategy === 'vinyl_brake') return 0.52;
+  if (strategy === 'riser_drop' || strategy === 'rhythmic_gate') return 0.54;
+  if (strategy === 'backspin_cut') return 0.56;
+  if (strategy === 'half_time_drop') return 0.58;
+  if (strategy === 'stutter_drop') return 0.66;
+  return 0;
+}
 
 /** Limite stricte de variation de tempo sans artefact audible (±6 %) */
 export const MAX_BEATMATCH_RATIO = 0.06;
@@ -453,7 +483,8 @@ export function decideAutoMixTransition(
   toMir: FullMirProfile,
   fromDurationSec: number,
   toDurationSec: number,
-  recentStrategies: readonly TransitionType[] = []
+  recentStrategies: readonly TransitionType[] = [],
+  options: DecideAutoMixOptions = {}
 ): AutoMixDecision {
   const safeFromDuration = Math.max(6, fromDurationSec);
   const safeToDuration = Math.max(6, toDurationSec);
@@ -817,11 +848,43 @@ export function decideAutoMixTransition(
     }
   }
 
+  const locked = options.lockedStrategy ?? null;
+  if (options.forceSafe) {
+    transitionType = bpmBeatmatchCompatible ? 'eq_transition' : 'crossfade';
+    bars = pickMusicalBars(fromBarSec, 10, 14, [4, 6, 8]);
+    const safeOptimal = pickOptimalEntryPoint(
+      fromMir,
+      toMir,
+      ml.bestMixOutSec,
+      safeToDuration,
+      bars,
+      toBarSec,
+      bars * fromBarSec,
+      false,
+      Math.min(16, safeToDuration * 0.14)
+    );
+    entrySec = safeOptimal.entrySec;
+    loopWindow = undefined;
+    reason = 'Transition sûre demandée (EQ / fondu anti-collision)';
+  } else if (locked !== null) {
+    transitionType = locked;
+    bars = resolveBarsForStrategy(locked, fromBarSec, safeFromDuration, bars);
+    if (locked === 'loop_transition' || locked === 'stutter_drop') {
+      loopWindow = findStutterAnchor(fromMir, ml.bestMixOutSec, fromBarSec, outroEnd);
+    } else {
+      loopWindow = undefined;
+    }
+    if (isImpactStrategy(locked)) {
+      entrySec = pickImpactEntryPoint(toMir, safeToDuration, Math.min(20, safeToDuration * 0.16));
+    }
+    reason = `Stratégie verrouillée : ${SIGNATURE_NAMES[locked]}`;
+  }
+
   const recipe = composeCreativeRecipe(
     transitionType,
     fromMir,
     toMir,
-    recentStrategies.length
+    recentStrategies.length + Math.abs(Math.round(options.seed ?? 0))
   );
 
   // Durée en secondes bornée par stratégie et avant outroEnd
@@ -907,26 +970,33 @@ export function decideAutoMixTransition(
   );
   const isCleanCutImpact = isImpactStrategy(transitionType);
   const overlapEvalSec = isCleanCutImpact ? 2 : durationSec;
-  const triggerEvalOffsetSec = isCleanCutImpact ? durationSec * 0.52 : 0;
-  vocalCollisionProb = estimateVocalCollisionProbability(
+  const vocalReport = analyzeVocalCollision(
     fromMir,
     toMir,
-    triggerAtSec + triggerEvalOffsetSec,
+    triggerAtSec,
     clampedEntrySec,
-    overlapEvalSec
+    durationSec,
+    isCleanCutImpact
   );
+  vocalCollisionProb = vocalReport.probability;
+
+  const noveltyIdx = recentStrategies.indexOf(transitionType);
+  const noveltyScore =
+    noveltyIdx === -1 ? 100 : Math.max(0, 100 - (recentStrategies.length - noveltyIdx) * 12);
 
   const finalScore = scoreTransition(
     fromMir,
     toMir,
     triggerAtSec,
     clampedEntrySec,
-    overlapEvalSec
+    overlapEvalSec,
+    noveltyScore
   );
 
   explanation.push(
     `Score AutoMix ${finalScore.totalScore}/100 (Tempo ${finalScore.tempoCompatibility}, Clé ${fromMir.camelotKey}→${toMir.camelotKey} ${finalScore.keyCompatibility}, Vocal ${finalScore.vocalOverlapScore}).`,
     `Risque de collision vocale estimé à ${Math.round(vocalCollisionProb * 100)} % (${fromMir.vocals.dominantVocalClass} → ${toMir.vocals.dominantVocalClass}).`,
+    ...(vocalReport.verdict !== 'safe' ? [vocalReport.explanation] : []),
     transitionType === 'tempo_bridge'
       ? `Pont de tempo dual-deck ±6 % (taux entrant ×${targetPlaybackRate}, sans artefact).`
       : bpmBeatmatchCompatible
@@ -940,6 +1010,46 @@ export function decideAutoMixTransition(
       : [])
   );
 
+  const fromDeck = options.fromDeck ?? 'A';
+  const toDeck = options.toDeck ?? 'B';
+  const actions = getStrategySpec(transitionType).buildActions({
+    fromDeck,
+    toDeck,
+    startAtSec: triggerAtSec,
+    durationSec,
+    targetPlaybackRate,
+    echoDelaySec,
+    vocalCollisionProb,
+    deferredStartProgress: getDeferredProgressForPlan(transitionType),
+    loopWindow,
+    recipe,
+  });
+  const effects = summarizePlanEffects(transitionType, vocalCollisionProb, recipe);
+  const plan: TransitionPlan = {
+    fromTrackId: options.fromTrackId ?? 'track-a',
+    toTrackId: options.toTrackId ?? 'track-b',
+    outgoingStartSec: triggerAtSec,
+    outgoingEndSec: Number(Math.min(outroEnd, triggerAtSec + durationSec).toFixed(2)),
+    incomingStartSec: clampedEntrySec,
+    incomingEndSec: Number(
+      Math.min(safeToDuration, clampedEntrySec + durationSec).toFixed(2)
+    ),
+    startAtSec: triggerAtSec,
+    bars,
+    durationSec,
+    strategy: transitionType,
+    targetPlaybackRate,
+    pitchLock: transitionType !== 'vinyl_brake' && transitionType !== 'backspin_cut',
+    score: finalScore,
+    vocalCollisionProbability: vocalCollisionProb,
+    vocalReport,
+    effects,
+    confidence: ml.confidence,
+    reason,
+    explanation,
+    actions,
+  };
+
   return {
     transitionType,
     bars,
@@ -952,10 +1062,164 @@ export function decideAutoMixTransition(
     echoDelaySec,
     loopWindow,
     recipe,
+    plan,
     score: finalScore,
     vocalCollisionProb,
     confidence: ml.confidence,
     reason,
     explanation,
   };
+}
+
+/**
+ * Sélectionne de manière déterministe un `TransitionPlan` complet à partir des candidats A/B,
+ * du détecteur vocal, du registre de stratégies et du score composite sur 100 points.
+ */
+export function selectBestTransitionPlan(params: {
+  readonly fromMir: FullMirProfile;
+  readonly toMir: FullMirProfile;
+  readonly fromDurationSec: number;
+  readonly toDurationSec: number;
+  readonly recentStrategies?: readonly TransitionType[];
+  readonly options?: DecideAutoMixOptions;
+}): TransitionPlan {
+  const {
+    fromMir,
+    toMir,
+    fromDurationSec,
+    toDurationSec,
+    recentStrategies = [],
+    options = {},
+  } = params;
+
+  const baseDecision = decideAutoMixTransition(
+    fromMir,
+    toMir,
+    fromDurationSec,
+    toDurationSec,
+    recentStrategies,
+    options
+  );
+  if (options.forceSafe || options.lockedStrategy) {
+    return baseDecision.plan!;
+  }
+
+  const pairs = generateAlignedPairCandidates(
+    fromMir,
+    toMir,
+    fromDurationSec,
+    toDurationSec,
+    [4, 8, 16, 32]
+  ).slice(0, 10);
+
+  if (pairs.length === 0) {
+    return baseDecision.plan!;
+  }
+
+  const { diffRatio } = computeOctaveFoldedMatch(fromMir.bpm, toMir.bpm);
+  const camelotCompat = computeCamelotCompatibility(fromMir.camelotKey, toMir.camelotKey);
+  const acousticAvg = (fromMir.acousticness + toMir.acousticness) / 2;
+  const danceAvg = (fromMir.danceability + toMir.danceability) / 2;
+  const dynamicAvg =
+    (fromMir.loudness.dynamicRangeDb + toMir.loudness.dynamicRangeDb) / 2;
+  const energyDelta = toMir.emotionalEnergy - fromMir.emotionalEnergy;
+
+  interface RankedPlan {
+    readonly total: number;
+    readonly plan: TransitionPlan;
+  }
+  const ranked: RankedPlan[] = [];
+  const baseSpec = getStrategySpec(baseDecision.transitionType);
+
+  for (const pair of pairs) {
+    const vocalReport = analyzeVocalCollision(
+      fromMir,
+      toMir,
+      pair.outgoingStartSec,
+      pair.incomingStartSec,
+      pair.durationSec,
+      baseSpec.isCleanCut
+    );
+    const eligible = getEligibleStrategies({
+      diffRatio,
+      vocalRisk: vocalReport.probability,
+      energyDelta,
+      acousticAvg,
+      danceAvg,
+      dynamicAvg,
+      camelotCompat,
+      fromDurationSec,
+      hasCleanLoop: Boolean(baseDecision.loopWindow),
+    });
+    const strategy = eligible.some((s) => s.name === baseDecision.transitionType)
+      ? baseDecision.transitionType
+      : pickCreativeAlternative(
+          eligible.map((s) => s.name),
+          recentStrategies
+        );
+    const spec = getStrategySpec(strategy);
+    if (!spec.isCleanCut && vocalReport.verdict === 'rejected') continue;
+
+    const noveltyIdx = recentStrategies.indexOf(strategy);
+    const noveltyScore =
+      noveltyIdx === -1 ? 100 : Math.max(0, 100 - (recentStrategies.length - noveltyIdx) * 12);
+    const breakdown = scoreTransition(
+      fromMir,
+      toMir,
+      pair.outgoingStartSec,
+      pair.incomingStartSec,
+      pair.durationSec,
+      noveltyScore
+    );
+    const recipe = composeCreativeRecipe(strategy, fromMir, toMir, recentStrategies.length);
+    const echoDelaySec = Number(
+      clamp((60 / clamp(fromMir.bpm, 64, 172)) * recipe.echoDivision, 0.12, 0.85).toFixed(4)
+    );
+    const actions = spec.buildActions({
+      fromDeck: options.fromDeck ?? 'A',
+      toDeck: options.toDeck ?? 'B',
+      startAtSec: pair.outgoingStartSec,
+      durationSec: pair.durationSec,
+      targetPlaybackRate: pair.targetPlaybackRate,
+      echoDelaySec,
+      vocalCollisionProb: vocalReport.probability,
+      deferredStartProgress: getDeferredProgressForPlan(strategy),
+      loopWindow: baseDecision.loopWindow,
+      recipe,
+    });
+    const effects = summarizePlanEffects(strategy, vocalReport.probability, recipe);
+    const plan: TransitionPlan = {
+      fromTrackId: options.fromTrackId ?? 'track-a',
+      toTrackId: options.toTrackId ?? 'track-b',
+      outgoingStartSec: pair.outgoingStartSec,
+      outgoingEndSec: pair.outgoingEndSec,
+      incomingStartSec: pair.incomingStartSec,
+      incomingEndSec: pair.incomingEndSec,
+      startAtSec: pair.outgoingStartSec,
+      bars: pair.bars,
+      durationSec: pair.durationSec,
+      strategy,
+      targetPlaybackRate: pair.targetPlaybackRate,
+      pitchLock: strategy !== 'vinyl_brake' && strategy !== 'backspin_cut',
+      score: breakdown,
+      vocalCollisionProbability: vocalReport.probability,
+      vocalReport,
+      effects,
+      confidence: baseDecision.confidence,
+      reason: baseDecision.reason,
+      explanation: [...baseDecision.explanation, vocalReport.explanation],
+      actions,
+    };
+    ranked.push({ total: breakdown.totalScore, plan });
+  }
+
+  if (ranked.length === 0) {
+    return baseDecision.plan!;
+  }
+
+  ranked.sort((a, b) => b.total - a.total);
+  const topScore = ranked[0]!.total;
+  const nearTop = ranked.filter((r) => topScore - r.total <= 2.5).slice(0, 3);
+  const seedIdx = Math.abs(Math.round(options.seed ?? recentStrategies.length)) % nearTop.length;
+  return (nearTop[seedIdx] ?? ranked[0]!).plan;
 }

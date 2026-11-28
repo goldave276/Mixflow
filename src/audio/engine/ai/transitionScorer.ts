@@ -62,7 +62,8 @@ export function scoreTransition(
   toMir: FullMirProfile,
   candidateMixOutSec: number,
   candidateEntrySec: number,
-  overlapSec = 12
+  overlapSec = 12,
+  noveltyScore = 100
 ): TransitionScoreBreakdown {
   // 1. Tempo compatibility (0..100), pénalisant au-delà de ±6%
   const { diffRatio } = computeOctaveFoldedMatch(fromMir.bpm, toMir.bpm);
@@ -132,15 +133,18 @@ export function scoreTransition(
     99
   );
 
+  const safeNovelty = clamp(noveltyScore, 0, 100);
+
+  // Barème normalisé 100 pts (PLAN §9) : la nouveauté (4 %) ne domine jamais les contraintes musicales.
   const totalScore = clamp(
-    tempoCompatibility * 0.24 +
-      keyCompatibility * 0.16 +
-      phraseCompatibility * 0.14 +
-      vocalOverlapScore * 0.18 +
-      energyEvolution * 0.12 +
-      endingQuality * 0.06 +
-      beginningQuality * 0.05 +
-      transitionConfidence * 0.05,
+    tempoCompatibility * 0.2 +
+      keyCompatibility * 0.15 +
+      phraseCompatibility * 0.15 +
+      vocalOverlapScore * 0.2 +
+      energyEvolution * 0.1 +
+      endingQuality * 0.08 +
+      beginningQuality * 0.08 +
+      safeNovelty * 0.04,
     0,
     100
   );
@@ -154,6 +158,7 @@ export function scoreTransition(
     endingQuality: Number(endingQuality.toFixed(1)),
     beginningQuality: Number(beginningQuality.toFixed(1)),
     transitionConfidence: Number(transitionConfidence.toFixed(1)),
+    noveltyScore: Number(safeNovelty.toFixed(1)),
     totalScore: Number(totalScore.toFixed(1)),
   };
 }

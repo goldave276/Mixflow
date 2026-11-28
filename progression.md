@@ -81,6 +81,10 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
   - `src/audio/engine/ai/strategyRegistry.ts` : `STRATEGY_REGISTRY`, `ALL_REGISTERED_STRATEGIES`, `getStrategySpec`, `getEligibleStrategies` couvrant les 7 familles (`clean`, `energy`, `filter`, `repetition`, `effects`, `cut`, `safety`) avec préconditions, tolérances et `buildActions`.
   - `src/audio/engine/__tests__/strategyRegistry.test.ts` : 2 tests (24 stratégies enregistrées, actions ordonnées sans NaN, filtrage contextuel).
   - Validation : `npm run typecheck` OK, `npm test` **19 fichiers / 107 tests** verts.
+- **Étape 7 (Scoring 100 pts & sélection déterministe de `TransitionPlan`)** :
+  - `src/audio/engine/ai/transitionScorer.ts` : barème exact sur 100 pts (`tempo 20 %`, `key 15 %`, `phrase 15 %`, `vocal 20 %`, `energy 10 %`, `ending 8 %`, `beginning 8 %`, `novelty 4 %`).
+  - `src/audio/engine/ai/decisionEngine.ts` : `decideAutoMixTransition` (options `forceSafe`, `lockedStrategy`, `seed`) et `selectBestTransitionPlan` produisant un `TransitionPlan` complet (`vocalReport`, `effects`, `actions[]` ordonnées).
+  - Validation : `npm run typecheck` OK, `npm test` **19 fichiers / 107 tests** verts.
 - Aucun code applicatif modifié.
 
 ### 27/11/2026 — audit initial
