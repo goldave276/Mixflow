@@ -13,12 +13,20 @@ Ce document consigne la grille d’évaluation audio manuelle (§13 de `docs/PLA
 | Lot 5 (`28/11`, v10) | 5 | 0 | 5 | Confirmation v10 (`0` `wrong_strategy`, `0` `vocal_clash`, 5 stratégies musicales distinctes) ; ajout des 8 tags directionnels (`A/B trop tôt/tard`, `fenêtre courte/longue`, `début/fin mauvais`) et resserrement de `selectBestTransitionPlan` (plafond outro `88 %`, durée `[4.8..8.8 s]` en impact, priorité groove vs `post_silence`). |
 | Lot 6 (`28/11`, v10.1) | 51 | 9 | 42 | Outro `74–88 %` validé (`0` `trigger_a_early/late`, `0` `window_too_long`) ; correctifs v11 sur les 4 défauts restants : rampe retour `playbackRate -> 1.0` systématique (`bad_bpm_sync_out`), synchronisation exacte du démarrage B sur `inGain` + extinction des queues echo/reverb à `p >= 0.96` (`bad_transition_end`), élargissement fenêtres `>= 8 s` (`window_too_short`), exclusion `crossfade` auto & relief DJ (`too_simple`). |
 | Lot 7 (`28/11`, v11) | 10 | 0 | 10 | Confirmation `0` `vocal_clash`, `0` `trigger_a_early/late`, `0` `entry_b_late`, `0` `window_too_long` ; correctifs DSP v12 : ouverture `echoLpf` `2600 → 6500 Hz` + `echoWetGain = 1.15`, `triggerSubImpact = 0.42`, tau `6 ms` sur `rhythmic_gate`, `vinyl_brake >= 0.52×` (anti-mute Chromium `< 0.5×`), `backspin_cut -> 2.35×`, cap 2–3 mesures à `71.4 BPM`, et beatmatch FX `<= 6 %`. |
-| **Total cumulé** | **134** | **19** | **115** | **134 / 150** annotations réelles uniques collectées. |
+| Lot 8 (`28/11`, v12) | 17 | 3 | 14 | Validation des déclenchements (`0` `trigger_a_early/late`, `0` `entry_b_early/late`, `0` `window_too_long`, `1` `vocal_clash`), mais **13/14 échecs (`93 %`)** dûs à `wrong_strategy` (rotation aveugle sur gimmicks 0 %-win : `0/58` au cumul). Correctif v13 Stage 12 : refonte de `decisionEngine.ts` vers `selectBestStrategyWithModel`, quarantaine des gimmicks 0 %-win, durcissement des préconditions (`riser_drop`, `backspin_cut`, `reverb_tail`, `filter_sweep`, `sub_swap_sculpt`), et correction `instant_cut <= 6 s` sans `loopWindow`. |
+| **Total cumulé** | **152** | **23** | **129** | **152 / 150** annotations réelles uniques collectées (inclut `1` enregistrement unique `27/11` non comptabilisé dans les lots 1–7). |
 
-### État de la porte IA / ONNX (Étape 12)
+### État de la porte IA / Régression logistique Stage 12 (Étape 12 — FRANCHIE)
 - **Seuil requis** : `>= 150` transitions réelles annotées (dont `>= 30` `bad`).
-- **État actuel** : **134 / 150** (`19 good`, `115 bad`) — reste **16** transitions avant entraînement.
-- **Décision** : l’entraînement Python/ONNX reste **volontairement bloqué** jusqu’à atteindre au moins 150 retours terrain annotés ; `mlPredictor.ts` demeure uniquement assistif en lecture de profil.
+- **État actuel** : **152 / 150** (`23 good`, `129 bad`, `22` stratégies représentées) — **porte franchie**.
+- **Modèle entraîné (`scripts/train_transition_model.mjs` → `TRAINED_TRANSITION_MODEL_V13` dans `src/audio/engine/ai/mlPredictor.ts`)** : régression logistique L2 à 13 features avec priors log-odds lissés Laplace calculés à l’intérieur de chaque fold (5-fold Group K-Fold sans fuite par paire `(fromBpm, toBpm, fromDurationSec, toDurationSec)`).
+- **Métriques 5-fold Group K-Fold CV (hors échantillon)** :
+
+| Métrique | Baseline heuristique | Modèle Stage 12 (`v13`) | Écart | Critère Étape 8.3 |
+| --- | --- | --- | --- | --- |
+| **ROC-AUC** (`good` vs `bad`) | `0.5519` | **`0.6084`** | **`+0.0565`** | `>= baseline + 0.05` (**validé**) |
+| **F1-score classe `bad`** (`@0.70` vs `@0.45`) | `0.5918` | **`0.8764`** | **`+0.2846`** | `>= baseline + 0.05` (**validé**) |
+| **Empreinte embarquée / Latence** | `0 Ko` | **`~1.5 Ko` TS pur / `< 0.05 ms`** | Offline-first | `< 200 Ko` & `< 5 ms` (**validé**) |
 
 ---
 

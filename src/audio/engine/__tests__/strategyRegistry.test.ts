@@ -76,9 +76,26 @@ describe('DJ Strategy Registry (Étape 6)', () => {
 
     expect(farBpmVocal).not.toContain('beatmatch_blend');
     expect(farBpmVocal).not.toContain('eq_transition');
-    expect(farBpmVocal).toContain('wash_out');
-    expect(farBpmVocal).toContain('riser_drop');
-    expect(farBpmVocal).toContain('echo_freeze_throw');
+    expect(farBpmVocal).not.toContain('riser_drop');
+    expect(farBpmVocal).not.toContain('backspin_cut');
+    expect(farBpmVocal).not.toContain('reverb_tail');
+    expect(farBpmVocal).toContain('echo_out');
+    expect(farBpmVocal).toContain('instant_cut');
+
+    const energyLiftClub = getEligibleStrategies({
+      diffRatio: 0.2,
+      vocalRisk: 0.3,
+      energyDelta: 0.22,
+      acousticAvg: 0.2,
+      danceAvg: 0.72,
+      dynamicAvg: 7,
+      camelotCompat: 0.8,
+      fromDurationSec: 200,
+      hasCleanLoop: false,
+    }).map((s) => s.name);
+    expect(energyLiftClub).toContain('riser_drop');
+    expect(energyLiftClub).toContain('backspin_cut');
+    expect(energyLiftClub).toContain('stutter_drop');
 
     const classical = getStrategySpec('no_transition');
     expect(

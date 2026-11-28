@@ -20,9 +20,161 @@ function getSectionEnergyAt(mir: FullMirProfile, timeSec: number): number {
   return mir.emotionalEnergy;
 }
 
+export interface ModelCandidateFeatures {
+  readonly strategy: TransitionType;
+  readonly diffRatio: number;
+  readonly camelotCompat: number;
+  readonly vocalCollisionProb: number;
+  readonly energyDelta: number;
+  readonly durationSec: number;
+  readonly hasLoop: boolean;
+}
+
+export interface TrainedTransitionModelArtifact {
+  readonly version: 'stage12-lr-v13';
+  readonly sampleCount: number;
+  readonly goodCount: number;
+  readonly badCount: number;
+  readonly cvRocAuc: number;
+  readonly baselineRocAuc: number;
+  readonly cvF1Bad: number;
+  readonly baselineF1Bad: number;
+  readonly globalLogOdds: number;
+  readonly weights: {
+    readonly bias: number;
+    readonly stratLogOdds: number;
+    readonly camelotCompat: number;
+    readonly diffRatio: number;
+    readonly vocalCol: number;
+    readonly energyDelta: number;
+    readonly isSweetDur: number;
+    readonly unbeatLong: number;
+    readonly durTooLong: number;
+    readonly eDirMismatch: number;
+    readonly camLow: number;
+    readonly highVocBlend: number;
+    readonly hasLoop: number;
+  };
+  readonly strategyLogOdds: Readonly<Partial<Record<TransitionType, number>>>;
+}
+
 /**
- * Prédicteur ML léger à poids calibrés (régression multi-critères + softmax sur types de transition)
- * évaluant les frontières de phrases candidates pour sélectionner le meilleur point et le meilleur style.
+ * Modèle de régression logistique L2 entraîné hors-ligne via `scripts/train_transition_model.mjs`
+ * sur les 152 transitions réelles (5-fold Group K-Fold sans fuite : ROC-AUC 0.5519 -> 0.6084, F1-bad 0.5918 -> 0.8764).
+ */
+export const TRAINED_TRANSITION_MODEL_V13: TrainedTransitionModelArtifact = {
+  version: 'stage12-lr-v13',
+  sampleCount: 152,
+  goodCount: 23,
+  badCount: 129,
+  cvRocAuc: 0.6084,
+  baselineRocAuc: 0.5519,
+  cvF1Bad: 0.8764,
+  baselineF1Bad: 0.5918,
+  globalLogOdds: -1.7243,
+  weights: {
+    bias: 0.5661,
+    stratLogOdds: 0.8439,
+    camelotCompat: 0.071,
+    diffRatio: 0.0017,
+    vocalCol: 0.0081,
+    energyDelta: 0.0199,
+    isSweetDur: 0.0992,
+    unbeatLong: -0.2292,
+    durTooLong: -0.1209,
+    eDirMismatch: -0.1128,
+    camLow: -0.0996,
+    highVocBlend: -0.0233,
+    hasLoop: 0.1062,
+  },
+  strategyLogOdds: {
+    outro_shorten: -0.7489,
+    intro_skip: -1.0071,
+    loop_transition: -1.0071,
+    filter_sweep: -0.7279,
+    instant_cut: -1.0071,
+    crossfade: -1.0771,
+    stutter_drop: -1.3822,
+    energy_drop: -1.3845,
+    beatmatch_blend: -1.5146,
+    echo_out: -1.5738,
+    reverb_tail: -1.868,
+    energy_lift: -2.1875,
+    eq_transition: -2.6297,
+    wash_out: -3.169,
+    vinyl_brake: -2.8434,
+    echo_freeze_throw: -3.2361,
+    riser_drop: -3.0194,
+    half_time_drop: -2.1875,
+    rhythmic_gate: -2.3576,
+    tempo_bridge: -1.9825,
+    backspin_cut: -2.5029,
+    sub_swap_sculpt: -2.5029,
+  },
+};
+
+export function scoreTransitionCandidateWithModel(
+  input: ModelCandidateFeatures
+): { readonly probability: number; readonly logit: number } {
+  const { strategy, diffRatio, camelotCompat, vocalCollisionProb, energyDelta, durationSec, hasLoop } =
+    input;
+  const w = TRAINED_TRANSITION_MODEL_V13.weights;
+  const stratPrior =
+    TRAINED_TRANSITION_MODEL_V13.strategyLogOdds[strategy] ??
+    TRAINED_TRANSITION_MODEL_V13.globalLogOdds;
+
+  const isSweetDur = durationSec >= 6.0 && durationSec <= 12.8 ? 1 : 0;
+  const unbeatLong =
+    diffRatio > 0.06 && durationSec > 9.5 && strategy !== 'instant_cut' ? 1 : 0;
+  const durTooLong = durationSec > 13.5 ? 1 : 0;
+  const eDirMismatch =
+    ((strategy === 'riser_drop' ||
+      strategy === 'stutter_drop' ||
+      strategy === 'energy_lift') &&
+      energyDelta < 0.1) ||
+    ((strategy === 'energy_drop' || strategy === 'half_time_drop') &&
+      energyDelta > 0.05)
+      ? 1
+      : 0;
+  const camLow = camelotCompat < 0.5 ? 1 : 0;
+  const highVocBlend =
+    vocalCollisionProb > 0.5 &&
+    (strategy === 'beatmatch_blend' ||
+      strategy === 'filter_sweep' ||
+      strategy === 'reverb_tail' ||
+      strategy === 'sub_swap_sculpt' ||
+      strategy === 'eq_transition')
+      ? 1
+      : 0;
+
+  const z =
+    w.bias +
+    w.stratLogOdds * stratPrior +
+    w.camelotCompat * clamp(camelotCompat, 0, 1) +
+    w.diffRatio * clamp(diffRatio, 0, 1) +
+    w.vocalCol * clamp(vocalCollisionProb, 0, 1) +
+    w.energyDelta * clamp(energyDelta, -1, 1) +
+    w.isSweetDur * isSweetDur +
+    w.unbeatLong * unbeatLong +
+    w.durTooLong * durTooLong +
+    w.eDirMismatch * eDirMismatch +
+    w.camLow * camLow +
+    w.highVocBlend * highVocBlend +
+    w.hasLoop * (hasLoop ? 1 : 0);
+
+  const clampedZ = clamp(Number.isFinite(z) ? z : -1.5, -20, 20);
+  const probability = Number(
+    clamp(1 / (1 + Math.exp(-clampedZ)), 0.001, 0.999).toFixed(4)
+  );
+  return {
+    probability,
+    logit: Number(clampedZ.toFixed(4)),
+  };
+}
+
+/**
+ * Prédicteur ML calibré Stage 12 (régression logistique L2 sur 152 retours réels)
+ * évaluant les frontières de phrases candidates et classant les stratégies éligibles.
  */
 export function predictBestTransition(
   fromMir: FullMirProfile,
@@ -80,7 +232,6 @@ export function predictBestTransition(
     }
   }
 
-  // Vecteur de features normalisées pour inférence softmax du type optimal
   const { diffRatio } = computeOctaveFoldedMatch(fromMir.bpm, toMir.bpm);
   const camelotCompat = computeCamelotCompatibility(
     fromMir.camelotKey,
@@ -98,191 +249,95 @@ export function predictBestTransition(
   const globalEnergyDelta = toMir.emotionalEnergy - fromMir.emotionalEnergy;
   const energyDelta = globalEnergyDelta * 0.7 + localDelta * 0.3;
   const acousticAvg = (fromMir.acousticness + toMir.acousticness) / 2;
-  const danceAvg = (fromMir.danceability + toMir.danceability) / 2;
   const dynamicAvg =
     (fromMir.loudness.dynamicRangeDb + toMir.loudness.dynamicRangeDb) / 2;
   const silenceGap =
-    (fromMir.silenceRegions.reduce((acc, s) => acc + s.durationSec, 0) +
-      toMir.cues.introStartSec) /
-    10;
+    fromMir.silenceRegions.reduce((acc, s) => acc + s.durationSec, 0) +
+    toMir.cues.introStartSec;
 
-  const logits: readonly { readonly type: TransitionType; readonly score: number }[] =
-    [
-      {
-        type: 'beatmatch_blend',
-        score:
-          (diffRatio <= 0.06 ? 2.4 : -3.0) +
-          camelotCompat * 1.1 +
-          danceAvg * 1.6 -
-          vocalCollision * 1.4 -
-          acousticAvg * 1.2,
-      },
-      {
-        type: 'eq_transition',
-        score:
-          (diffRatio <= 0.06 ? 2.0 : -2.2) +
-          danceAvg * 1.4 +
-          (1 - camelotCompat) * 0.9 -
-          vocalCollision * 0.8,
-      },
-      {
-        type: 'filter_sweep',
-        score:
-          (diffRatio <= 0.06 ? 1.4 : 0.4) +
-          Math.abs(energyDelta) * 1.1 -
-          acousticAvg * 0.9,
-      },
-      {
-        type: 'echo_out',
-        score:
-          (diffRatio > 0.06 ? 2.2 : 0.6) +
-          vocalCollision * 1.8 -
-          acousticAvg * 0.5,
-      },
-      {
-        type: 'reverb_tail',
-        score:
-          acousticAvg * 2.1 +
-          vocalCollision * 0.9 +
-          (dynamicAvg >= 10 ? 0.8 : 0) -
-          danceAvg * 0.8,
-      },
-      {
-        type: 'loop_transition',
-        score:
-          (diffRatio <= 0.06 ? 1.2 : -1.2) +
-          vocalCollision * 1.5 +
-          (fromMir.vocals.dominantVocalClass === 'rap' ? 1.1 : 0),
-      },
-      {
-        type: 'wash_out',
-        score:
-          vocalCollision * 1.9 +
-          (diffRatio > 0.06 ? 1.8 : 0.7) +
-          (1 - camelotCompat) * 0.7 -
-          acousticAvg * 0.6,
-      },
-      {
-        type: 'vinyl_brake',
-        score:
-          (diffRatio > 0.125 ? 2.2 : diffRatio > 0.06 ? 1.0 : -1.5) +
-          danceAvg * 0.9 -
-          acousticAvg * 1.1,
-      },
-      {
-        type: 'stutter_drop',
-        score:
-          (fromMir.bpmConfidence >= 0.25 ? 1.1 : -1.5) +
-          danceAvg * 1.2 +
-          (energyDelta > 0.12 ? 1.0 : 0.3) -
-          acousticAvg * 1.3,
-      },
-      {
-        type: 'tempo_bridge',
-        score:
-          (diffRatio > 0.06 && diffRatio <= 0.14 ? 2.3 : -2.2) +
-          camelotCompat * 0.8 +
-          danceAvg * 0.9 -
-          vocalCollision * 1.1,
-      },
-      {
-        type: 'riser_drop',
-        score:
-          (diffRatio > 0.1 ? 2.1 : 0.8) +
-          vocalCollision * 1.3 +
-          danceAvg * 0.9 -
-          acousticAvg * 1.2,
-      },
-      {
-        type: 'rhythmic_gate',
-        score:
-          danceAvg * 1.4 +
-          (fromMir.bpmConfidence >= 0.2 ? 1.0 : -0.8) -
-          acousticAvg * 1.1,
-      },
-      {
-        type: 'half_time_drop',
-        score:
-          (diffRatio > 0.08 ? 1.8 : 0.4) +
-          (dynamicAvg >= 8 ? 0.8 : 0) -
-          acousticAvg * 0.7,
-      },
-      {
-        type: 'backspin_cut',
-        score:
-          (diffRatio > 0.12 ? 2.0 : 0.5) +
-          vocalCollision * 1.2 -
-          acousticAvg * 1.0,
-      },
-      {
-        type: 'sub_swap_sculpt',
-        score:
-          (diffRatio <= 0.14 ? 1.7 : 0.5) +
-          danceAvg * 1.1 +
-          (1 - camelotCompat) * 0.8 -
-          acousticAvg * 0.9,
-      },
-      {
-        type: 'echo_freeze_throw',
-        score:
-          vocalCollision * 1.8 +
-          (diffRatio > 0.06 ? 1.7 : 0.9) -
-          acousticAvg * 0.6,
-      },
-      {
-        type: 'crossfade',
-        score: 0.7 + acousticAvg * 0.8 + (1 - vocalCollision) * 0.7,
-      },
-      {
-        type: 'energy_lift',
-        score: energyDelta > 0.22 ? 2.4 + energyDelta : -2.0,
-      },
-      {
-        type: 'energy_drop',
-        score: energyDelta < -0.24 ? 2.3 + Math.abs(energyDelta) : -2.0,
-      },
-      {
-        type: 'instant_cut',
-        score:
-          (diffRatio > 0.14 ? 1.6 : -1.2) +
-          (Math.min(fromMir.bpmConfidence, toMir.bpmConfidence) < 0.35 ? 1.2 : 0),
-      },
-      {
-        type: 'silence_removal',
-        score: silenceGap > 0.2 ? 1.5 + silenceGap : -2.5,
-      },
-      {
-        type: 'no_transition',
-        score:
-          acousticAvg >= 0.72 && dynamicAvg >= 12
-            ? 2.8 + acousticAvg
-            : -3.5,
-      },
-    ];
+  if (acousticAvg >= 0.72 && dynamicAvg >= 12 && diffRatio > 0.06) {
+    return {
+      bestMixOutSec: Number(bestMixOutSec.toFixed(2)),
+      bestMixInSec: Number(safeEntry.toFixed(2)),
+      preferredType: silenceGap >= 1.5 ? 'silence_removal' : 'no_transition',
+      predictedQuality: Number(clamp(bestQualityNorm, 0, 1).toFixed(3)),
+      confidence: Number(clamp(bestConfidence * 0.7 + 0.25, 0.2, 0.98).toFixed(3)),
+    };
+  }
 
-  let maxLogit = -Infinity;
-  let preferredType: TransitionType = 'crossfade';
-  for (const entry of logits) {
-    if (entry.score > maxLogit) {
-      maxLogit = entry.score;
-      preferredType = entry.type;
+  if (toIntro >= 4.0 && diffRatio > 0.1) {
+    return {
+      bestMixOutSec: Number(bestMixOutSec.toFixed(2)),
+      bestMixInSec: Number(safeEntry.toFixed(2)),
+      preferredType: 'silence_removal',
+      predictedQuality: Number(clamp(bestQualityNorm, 0, 1).toFixed(3)),
+      confidence: Number(clamp(bestConfidence * 0.7 + 0.22, 0.2, 0.98).toFixed(3)),
+    };
+  }
+
+  const candidateTypes: readonly TransitionType[] =
+    diffRatio <= 0.06
+      ? [
+          'beatmatch_blend',
+          'filter_sweep',
+          'outro_shorten',
+          'intro_skip',
+          'loop_transition',
+          'echo_out',
+          'energy_drop',
+          'energy_lift',
+          'eq_transition',
+        ]
+      : [
+          'echo_out',
+          'filter_sweep',
+          'energy_drop',
+          'reverb_tail',
+          'instant_cut',
+          'stutter_drop',
+          'tempo_bridge',
+        ];
+
+  let preferredType: TransitionType = diffRatio <= 0.06 ? 'beatmatch_blend' : 'echo_out';
+  let bestProb = -1;
+  let probSum = 0;
+
+  for (const type of candidateTypes) {
+    const nominalDur =
+      type === 'instant_cut'
+        ? 4.2
+        : type === 'filter_sweep' && diffRatio > 0.06
+          ? 7.5
+          : type === 'reverb_tail'
+            ? 7.2
+            : 9.0;
+    const scored = scoreTransitionCandidateWithModel({
+      strategy: type,
+      diffRatio,
+      camelotCompat,
+      vocalCollisionProb: vocalCollision,
+      energyDelta,
+      durationSec: nominalDur,
+      hasLoop: type === 'loop_transition' || type === 'stutter_drop',
+    });
+    probSum += scored.probability;
+    if (scored.probability > bestProb) {
+      bestProb = scored.probability;
+      preferredType = type;
     }
   }
 
-  let expSum = 0;
-  for (const entry of logits) {
-    expSum += Math.exp(entry.score - maxLogit);
-  }
-  const topProb = 1 / Math.max(1, expSum);
+  const normalizedTopProb = bestProb > 0 && probSum > 0 ? bestProb / probSum : 0.35;
+  const combinedQuality = clamp(bestQualityNorm * 0.65 + bestProb * 0.35, 0, 1);
   const finalConfidence = Number(
-    clamp(bestConfidence * 0.6 + topProb * 0.4, 0.2, 0.98).toFixed(3)
+    clamp(bestConfidence * 0.6 + normalizedTopProb * 0.4, 0.2, 0.98).toFixed(3)
   );
 
   return {
     bestMixOutSec: Number(bestMixOutSec.toFixed(2)),
     bestMixInSec: Number(safeEntry.toFixed(2)),
     preferredType,
-    predictedQuality: Number(clamp(bestQualityNorm, 0, 1).toFixed(3)),
+    predictedQuality: Number(combinedQuality.toFixed(3)),
     confidence: finalConfidence,
   };
 }

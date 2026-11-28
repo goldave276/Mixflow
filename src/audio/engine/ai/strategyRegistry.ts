@@ -156,14 +156,14 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     label: 'Deep Filter Energy Drop',
     minBars: 4,
     maxBars: 8,
-    maxVocalRisk: 0.5,
+    maxVocalRisk: 0.55,
     energyBias: 'drop',
     safetyScore: 0.86,
     effects: ['gain', 'filter', 'reverb'],
     requiresBeatmatch: false,
     isCleanCut: false,
     maxBpmDiffRatio: 1,
-    preconditions: (c) => c.energyDelta <= -0.18,
+    preconditions: (c) => c.energyDelta <= -0.1,
   }),
   riser_drop: spec({
     name: 'riser_drop',
@@ -178,7 +178,11 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     requiresBeatmatch: false,
     isCleanCut: true,
     maxBpmDiffRatio: 1,
-    preconditions: (c) => c.acousticAvg < 0.65 && c.fromDurationSec >= 30,
+    preconditions: (c) =>
+      c.energyDelta >= 0.12 &&
+      c.danceAvg >= 0.58 &&
+      c.acousticAvg < 0.5 &&
+      c.fromDurationSec >= 30,
   }),
   half_time_drop: spec({
     name: 'half_time_drop',
@@ -206,14 +210,17 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     label: 'Resonant Filter Sweep',
     minBars: 4,
     maxBars: 8,
-    maxVocalRisk: 0.48,
+    maxVocalRisk: 0.45,
     energyBias: 'neutral',
     safetyScore: 0.88,
     effects: ['gain', 'eq', 'filter', 'echo', 'reverb'],
     requiresBeatmatch: false,
     isCleanCut: false,
     maxBpmDiffRatio: 1,
-    preconditions: (c) => c.vocalRisk <= 0.48 && c.acousticAvg < 0.65,
+    preconditions: (c) =>
+      c.vocalRisk <= 0.45 &&
+      c.acousticAvg < 0.65 &&
+      (c.diffRatio <= 0.06 || c.camelotCompat >= 0.5),
   }),
   wash_out: spec({
     name: 'wash_out',
@@ -228,7 +235,7 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     requiresBeatmatch: false,
     isCleanCut: true,
     maxBpmDiffRatio: 1,
-    preconditions: (c) => c.acousticAvg < 0.7 && c.fromDurationSec >= 24,
+    preconditions: (c) => c.acousticAvg < 0.65 && c.fromDurationSec >= 24,
   }),
   sub_swap_sculpt: spec({
     name: 'sub_swap_sculpt',
@@ -236,14 +243,15 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     label: 'Radio Teaser + Sub Swap',
     minBars: 4,
     maxBars: 8,
-    maxVocalRisk: 0.62,
+    maxVocalRisk: 0.42,
     energyBias: 'neutral',
     safetyScore: 0.84,
     effects: ['gain', 'eq', 'filter', 'echo'],
     requiresBeatmatch: true,
     isCleanCut: false,
-    maxBpmDiffRatio: 0.14,
-    preconditions: (c) => c.diffRatio <= 0.14 && c.vocalRisk <= 0.62,
+    maxBpmDiffRatio: 0.06,
+    preconditions: (c) =>
+      c.diffRatio <= 0.06 && c.camelotCompat >= 0.65 && c.vocalRisk <= 0.42,
   }),
 
   loop_transition: spec({
@@ -275,8 +283,9 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     isCleanCut: true,
     maxBpmDiffRatio: 1,
     preconditions: (c) =>
+      c.energyDelta >= 0.12 &&
       c.acousticAvg < 0.5 &&
-      c.danceAvg >= 0.55 &&
+      c.danceAvg >= 0.58 &&
       c.vocalRisk <= 0.55 &&
       c.fromDurationSec >= 30,
   }),
@@ -334,9 +343,9 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     name: 'reverb_tail',
     family: 'effects',
     label: 'Velvet Reverb Tail',
-    minBars: 4,
+    minBars: 3,
     maxBars: 6,
-    maxVocalRisk: 0.7,
+    maxVocalRisk: 0.45,
     energyBias: 'drop',
     safetyScore: 0.92,
     effects: ['gain', 'eq', 'filter', 'reverb'],
@@ -344,7 +353,8 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     isCleanCut: false,
     maxBpmDiffRatio: 1,
     preconditions: (c) =>
-      c.acousticAvg >= 0.25 || c.dynamicAvg >= 7.5 || c.danceAvg < 0.55,
+      c.vocalRisk <= 0.45 &&
+      (c.camelotCompat >= 0.72 || c.acousticAvg >= 0.45 || c.dynamicAvg >= 10),
   }),
 
   instant_cut: spec({
@@ -376,7 +386,10 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     isCleanCut: true,
     maxBpmDiffRatio: 1,
     preconditions: (c) =>
-      c.acousticAvg < 0.5 && c.danceAvg >= 0.55 && c.fromDurationSec >= 24,
+      c.energyDelta >= 0.12 &&
+      c.acousticAvg < 0.45 &&
+      c.danceAvg >= 0.65 &&
+      c.fromDurationSec >= 24,
   }),
   vinyl_brake: spec({
     name: 'vinyl_brake',
@@ -392,7 +405,10 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     isCleanCut: true,
     maxBpmDiffRatio: 1,
     preconditions: (c) =>
-      c.acousticAvg < 0.5 && c.danceAvg >= 0.55 && c.fromDurationSec >= 24,
+      c.energyDelta <= -0.08 &&
+      c.acousticAvg < 0.45 &&
+      c.danceAvg >= 0.65 &&
+      c.fromDurationSec >= 24,
   }),
 
   intro_skip: spec({
