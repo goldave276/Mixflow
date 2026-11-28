@@ -60,25 +60,34 @@ class TransitionCandidate:
     loop_anchor: float
 
 
-def decode_stereo(path: Path, sample_rate: int) -> np.ndarray:
+def _decode_channels(
+    path: Path,
+    sample_rate: int,
+    channels: int,
+    start_sec: float = 0.0,
+    duration_sec: float | None = None,
+) -> np.ndarray:
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         raise RenderError("ffmpeg est requis pour produire un preview audio")
-    completed = subprocess.run(
+    command = [ffmpeg, "-v", "error", "-i", str(path)]
+    if start_sec > 0:
+        command.extend(["-ss", f"{start_sec:.3f}"])
+    if duration_sec is not None:
+        command.extend(["-t", f"{max(0.1, duration_sec):.3f}"])
+    command.extend(
         [
-            ffmpeg,
-            "-v",
-            "error",
-            "-i",
-            str(path),
             "-ac",
-            "2",
+            str(channels),
             "-ar",
             str(sample_rate),
             "-f",
             "f32le",
             "pipe:1",
-        ],
+        ]
+    )
+    completed = subprocess.run(
+        command,
         capture_output=True,
         check=False,
     )
@@ -86,9 +95,29 @@ def decode_stereo(path: Path, sample_rate: int) -> np.ndarray:
         detail = completed.stderr.decode("utf-8", errors="replace").strip()
         raise RenderError(detail or f"Impossible de décoder {path.name}")
     samples = np.frombuffer(completed.stdout, dtype=np.float32)
-    if samples.size < 2:
+    if samples.size < channels:
         raise RenderError(f"{path.name} ne contient pas de signal exploitable")
-    return np.ascontiguousarray(samples.reshape(-1, 2).T)
+    if channels == 1:
+        return np.ascontiguousarray(samples)
+    usable = samples[: samples.size - (samples.size % channels)]
+    return np.ascontiguousarray(usable.reshape(-1, channels).T)
+
+
+def decode_stereo(path: Path, sample_rate: int) -> np.ndarray:
+    return _decode_channels(path, sample_rate, 2)
+
+
+def decode_mono(path: Path, sample_rate: int) -> np.ndarray:
+    return _decode_channels(path, sample_rate, 1)
+
+
+def decode_stereo_window(
+    path: Path,
+    sample_rate: int,
+    start_sec: float,
+    duration_sec: float,
+) -> np.ndarray:
+    return _decode_channels(path, sample_rate, 2, start_sec, duration_sec)
 
 
 def analyze_timing(audio: np.ndarray, sample_rate: int) -> TrackTiming:
@@ -578,10 +607,12 @@ def render_preview(
 ) -> PreviewReport:
     if bars < 2:
         raise RenderError("Le preview doit durer au moins 2 mesures")
-    audio_a = decode_stereo(path_a, sample_rate)
-    audio_b = decode_stereo(path_b, sample_rate)
-    timing_a = analyze_timing(audio_a, sample_rate)
-    timing_b = analyze_timing(audio_b, sample_rate)
+    # Les morceaux complets servent uniquement à trouver BPM/entrée. Ils sont
+    # analysés en mono, puis libérés avant le rendu stéréo des fenêtres utiles.
+    mono_a = decode_mono(path_a, sample_rate)
+    mono_b = decode_mono(path_b, sample_rate)
+    timing_a = analyze_timing(mono_a[np.newaxis, :], sample_rate)
+    timing_b = analyze_timing(mono_b[np.newaxis, :], sample_rate)
 
     desired_rate = timing_a.bpm / timing_b.bpm
     stretch_rate = float(np.clip(desired_rate, 1.0 - max_stretch, 1.0 + max_stretch))
@@ -589,9 +620,20 @@ def render_preview(
     source_b_sec = transition_sec * stretch_rate
 
     start_a = max(0.0, timing_a.duration_sec - transition_sec)
-    start_b = _find_entry_start(audio_b, sample_rate, timing_b)
-    window_a = _slice_or_pad(audio_a, start_a, transition_sec, sample_rate)
-    source_b = _slice_or_pad(audio_b, start_b, source_b_sec, sample_rate)
+    start_b = _find_entry_start(mono_b[np.newaxis, :], sample_rate, timing_b)
+    del mono_a, mono_b
+    window_a = _slice_or_pad(
+        decode_stereo_window(path_a, sample_rate, start_a, transition_sec),
+        0,
+        transition_sec,
+        sample_rate,
+    )
+    source_b = _slice_or_pad(
+        decode_stereo_window(path_b, sample_rate, start_b, source_b_sec),
+        0,
+        source_b_sec,
+        sample_rate,
+    )
     window_b = _stretch_stereo(source_b, stretch_rate)
     window_b = _slice_or_pad(window_b, 0, transition_sec, sample_rate)
 
