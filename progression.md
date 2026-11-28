@@ -90,6 +90,9 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
   - `src/audio/dualDeckEngine.ts` : `nextForceSafe`, `nextLockedStrategy`, `setNextForceSafe`, `setNextLockedStrategy`, `cancelActiveTransitionToSafeFallback`, garde anti-dérive/erreur en transition active dans `tick()`, remise à zéro des overrides dans `completeTransition()`.
   - `src/components/QaDiagnosticsPanel.tsx`, `src/components/DeckPlayer.tsx`, `src/App.tsx` : affichage `BPM cible` et `Effet en cours`, boutons `🛡 Transition sûre`, `⏭ Passer`, sélecteur `🔒 Stratégie auto` (24 stratégies) ; grille 👍/👎 conservée uniquement dans la barre haute.
   - Validation : `npm run typecheck` OK, `npm test` **19 fichiers / 107 tests** verts, `npm run build` OK.
+- **Étape 10 (Tests d’intégration du planificateur — 10 scénarios & invariants)** :
+  - `src/audio/engine/__tests__/djBrainPlanner.integration.test.ts` : 5 suites couvrant les 10 profils audio obligatoires (instrumentaux, voix continues, rap A/B, intro longue > 30 s, outro courte, écart BPM > 6 %, tonalités incompatibles, acoustique haute dynamique, électro à drop marqué, fichier court 20 s), le déterminisme par `seed`, `forceSafe`, `lockedStrategy`, le repli MIR dégénéré, la sérialisation JSON et les 24 stratégies via `computeDspAutomation`.
+  - Validation : `npm run typecheck` OK, `npm test` **20 fichiers / 112 tests** verts.
 
 ### 27/11/2026 — audit initial
 
