@@ -59,9 +59,12 @@ exemples des deux classes : le service ne fabrique pas de vérité artificielle.
 Le premier renderer Python produit un aperçu audible à partir de deux fichiers
 réels. Il ne choisit pas un nom de transition dans un registre : il explore 32
 vecteurs continus de paramètres dérivés des deux fenêtres audio (crossover,
-forme du fondu, bass swap, ducking médiums, écho et poche d'air), les simule et
-garde le meilleur score de collision/niveau. Ce n'est pas encore le modèle
-appris sur tes annotations, mais ce n'est déjà plus un crossfade unique.
+forme du fondu, bass swap, ducking médiums, écho, poche d'air, filtre spectral
+et micro-loop rythmique), les simule et garde le meilleur score de
+collision/niveau. Les gestes ne sont pas des noms de presets : leurs intensités,
+durées et points d'action sont tirés du signal de la paire puis évalués. Ce
+n'est pas encore le modèle appris sur tes annotations, mais ce n'est déjà plus
+un crossfade unique.
 
 ```powershell
 cd backend

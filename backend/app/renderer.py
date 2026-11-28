@@ -47,6 +47,11 @@ class TransitionCandidate:
     echo_send: float
     echo_delay_beats: float
     air_pocket: float
+    filter_amount: float
+    out_highpass_hz: float
+    in_lowpass_hz: float
+    loop_mix: float
+    loop_beats: float
 
 
 def decode_stereo(path: Path, sample_rate: int) -> np.ndarray:
@@ -147,6 +152,17 @@ def _split_band(
     return band, audio - band
 
 
+def _filter_band(
+    audio: np.ndarray,
+    sample_rate: int,
+    kind: str,
+    cutoff_hz: float,
+) -> np.ndarray:
+    safe_cutoff = float(np.clip(cutoff_hz, 180, sample_rate * 0.44))
+    coefficients = butter(4, safe_cutoff, btype=kind, fs=sample_rate, output="sos")
+    return sosfiltfilt(coefficients, audio, axis=-1).astype(np.float32)
+
+
 def _smoothstep(value: np.ndarray) -> np.ndarray:
     clipped = np.clip(value, 0.0, 1.0)
     return clipped * clipped * (3.0 - 2.0 * clipped)
@@ -212,6 +228,11 @@ def _build_candidates(
             echo_send=0.0,
             echo_delay_beats=0.5,
             air_pocket=0.0,
+            filter_amount=0.0,
+            out_highpass_hz=2200,
+            in_lowpass_hz=2200,
+            loop_mix=0.0,
+            loop_beats=0.5,
         )
     ]
     for _ in range(max(0, candidate_count - 1)):
@@ -223,9 +244,14 @@ def _build_candidates(
                 swap_width=float(np.clip(rng.normal(0.14, 0.055), 0.06, 0.3)),
                 fade_shape=float(np.clip(rng.normal(1.0, 0.28), 0.55, 1.7)),
                 mid_duck=float(np.clip(rng.random() * 0.42 * vocal_need, 0, 0.42)),
-                echo_send=float(np.clip(rng.random() * 0.3 * effect_need, 0, 0.3)),
+                echo_send=float(np.clip((0.04 + rng.random() * 0.46) * effect_need, 0, 0.5)),
                 echo_delay_beats=float(np.clip(rng.normal(0.5, 0.18), 0.25, 0.9)),
-                air_pocket=float(np.clip(rng.random() * 0.16 * effect_need, 0, 0.16)),
+                air_pocket=float(np.clip(rng.random() * 0.25 * effect_need, 0, 0.25)),
+                filter_amount=float(np.clip(rng.random() * 0.9 * effect_need, 0, 0.9)),
+                out_highpass_hz=float(rng.uniform(1400, 5200)),
+                in_lowpass_hz=float(rng.uniform(1000, 5200)),
+                loop_mix=float(np.clip(rng.random() * 0.8 * effect_need, 0, 0.8)),
+                loop_beats=float(np.clip(rng.normal(0.5, 0.18), 0.25, 1.0)),
             )
         )
     return candidates
@@ -240,14 +266,38 @@ def _render_candidate(
 ) -> tuple[np.ndarray, dict[str, float]]:
     low_a, non_low_a = _split_low(window_a, sample_rate, candidate.crossover_hz)
     low_b, non_low_b = _split_low(window_b, sample_rate, candidate.crossover_hz)
-    mid_a, air_a = _split_band(non_low_a, sample_rate, 250, 4200)
-    mid_b, air_b = _split_band(non_low_b, sample_rate, 250, 4200)
     progress = np.linspace(0.0, 1.0, window_a.shape[1], endpoint=False, dtype=np.float32)
     fade_a = np.cos(progress * np.pi / 2.0) ** candidate.fade_shape
     fade_b = np.sin(progress * np.pi / 2.0) ** (2.0 - candidate.fade_shape)
     bass_swap = _smoothstep(
         (progress - candidate.swap_center) / max(candidate.swap_width, 0.02)
     )
+    filter_out_curve = _smoothstep(
+        (progress - (candidate.swap_center - 0.2)) / 0.28
+    )
+    filter_in_curve = 1.0 - _smoothstep(
+        (progress - (candidate.swap_center - 0.18)) / 0.3
+    )
+    filtered_a = _filter_band(
+        non_low_a,
+        sample_rate,
+        "highpass",
+        candidate.out_highpass_hz,
+    )
+    filtered_b = _filter_band(
+        non_low_b,
+        sample_rate,
+        "lowpass",
+        candidate.in_lowpass_hz,
+    )
+    shaped_a = non_low_a * (1.0 - filter_out_curve * candidate.filter_amount) + filtered_a * (
+        filter_out_curve * candidate.filter_amount
+    )
+    shaped_b = non_low_b * (1.0 - filter_in_curve * candidate.filter_amount) + filtered_b * (
+        filter_in_curve * candidate.filter_amount
+    )
+    mid_a, air_a = _split_band(shaped_a, sample_rate, 250, 4200)
+    mid_b, air_b = _split_band(shaped_b, sample_rate, 250, 4200)
     mid_duck_a = 1.0 - candidate.mid_duck * fade_b
     mid_duck_b = 1.0 - candidate.mid_duck * fade_a
     air_shape = 1.0 - candidate.air_pocket * np.exp(
@@ -270,6 +320,17 @@ def _render_candidate(
         progress,
     )
     out *= air_shape
+    loop_samples = max(1, int(round(candidate.loop_beats * beat_period_sec * sample_rate)))
+    loop_samples = min(loop_samples, window_a.shape[1])
+    loop_source = window_a[:, -loop_samples:]
+    loop_start = int(candidate.swap_center * window_a.shape[1] - loop_samples / 2)
+    loop_audio = np.zeros_like(out)
+    for index in range(window_a.shape[1]):
+        if 0 <= index - loop_start < window_a.shape[1] * 0.34:
+            loop_audio[:, index] = loop_source[:, (index - loop_start) % loop_samples]
+    loop_shape = np.exp(-((progress - candidate.swap_center) / 0.105) ** 2)
+    loop_mix = loop_shape * candidate.loop_mix
+    out = out * (1.0 - loop_mix) + loop_audio * loop_mix
     return out, {
         "bass_overlap": float(np.mean(np.abs(low_a * low_b) * fade_a * fade_b)),
         "mid_overlap": float(np.mean(np.abs(mid_a * mid_b) * fade_a * fade_b)),
@@ -291,16 +352,27 @@ def _score_candidate(
     )
     loudness_jumps = float(np.mean(np.abs(np.diff(loudness)))) if loudness.size > 1 else 0
     source_level = float(np.mean(np.abs(window_a)) + np.mean(np.abs(window_b))) / 2
-    creative_fit = (candidate.echo_send + candidate.air_pocket + candidate.mid_duck) * min(source_level * 12, 1)
-    overprocessing = candidate.echo_send * candidate.echo_send + candidate.air_pocket * 0.7
+    creative_fit = (
+        candidate.echo_send
+        + candidate.air_pocket
+        + candidate.mid_duck
+        + candidate.filter_amount
+        + candidate.loop_mix
+    ) * min(source_level * 12, 1)
+    overprocessing = (
+        candidate.echo_send * candidate.echo_send
+        + candidate.air_pocket * 0.45
+        + candidate.filter_amount * 0.08
+        + candidate.loop_mix * 0.12
+    )
     return float(
         100
         - metrics["bass_overlap"] * 300
         - metrics["mid_overlap"] * 80
         - max(0.0, metrics["peak"] - 0.9) * 100
         - loudness_jumps * 2.4
-        + creative_fit * 8
-        - overprocessing * 8
+        + creative_fit * 14
+        - overprocessing * 5
     )
 
 
@@ -371,6 +443,8 @@ def render_preview(
             f"swap={selected.swap_center:.2f}/{selected.swap_width:.2f}; "
             f"fade={selected.fade_shape:.2f}; midDuck={selected.mid_duck:.2f}; "
             f"echo={selected.echo_send:.2f}@{selected.echo_delay_beats:.2f}beat; "
-            f"air={selected.air_pocket:.2f}"
+            f"air={selected.air_pocket:.2f}; filter={selected.filter_amount:.2f} "
+            f"({selected.out_highpass_hz:.0f}Hz→{selected.in_lowpass_hz:.0f}Hz); "
+            f"loop={selected.loop_mix:.2f}@{selected.loop_beats:.2f}beat"
         ),
     )

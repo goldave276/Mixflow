@@ -350,3 +350,10 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 - **Tests backend** : 3 tests `unittest` verts : décodage waveform, endpoints FastAPI santé/préférence et apprentissage `good`/`bad`.
 - **Pont navigateur** : ajout de `src/audio/ai/audioIntelligenceClient.ts`. Le lecteur TypeScript reste propriétaire de l'UI et du rendu Web Audio ; il peut appeler `/v1/analyze` sans imposer le backend au mode offline. Deux tests vérifient le contrat HTTP snake_case → camelCase et les erreurs de taille.
 - **Premier rendu audible Python** : ajout de `backend/app/renderer.py` et `backend/scripts/mix_preview.py`. Le renderer décode deux fichiers réels en stéréo avec FFmpeg, estime les attaques/BPM, explore 32 vecteurs continus de rendu pour cette paire (crossover, fondu, bass swap, ducking médiums, écho, poche d'air), retient le meilleur score et écrit un WAV. Preview v2 vérifié sur `Asake - Active → Tiakola - PSYCHOLOGIQUE` : 8 mesures, `112.35 → 117.45 BPM`, `17.09 s`, profil sélectionné avec écho `0.22` et swap `0.28`.
+
+### 28/11/2026 (Suite 5) — Gestes réellement audibles dans le renderer Python
+
+- **Retour d'écoute** : les premières previews étaient propres mais encore perçues comme un crossfade enrichi. Le renderer devait créer un événement de transition, pas seulement superposer A et B.
+- **Nouvelles dimensions continues** : ajout d'un filtre de sortie/entrée animé (high-pass de A, low-pass de B), d'une poche d'air plus expressive et d'un micro-loop de A calé sur `1/4` à `1` beat autour du point de bascule. Chaque candidat reçoit des valeurs différentes et est retenu uniquement après simulation/scoring sur cette paire.
+- **Sélection observable** : le rapport expose maintenant `filter` et `loop` en plus du crossover, de l'écho, du swap et de la poche d'air, pour vérifier qu'une preview ne retombe pas silencieusement sur une recette de crossfade.
+- **Preview v3** : `Asake - Active → Tiakola - PSYCHOLOGIQUE`, 32 candidats, profil sélectionné avec écho et gestes spectraux/rythmiques évalués par le moteur.
