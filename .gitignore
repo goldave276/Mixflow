@@ -3,6 +3,7 @@ dist/
 backend/.venv/
 backend/.cache/
 backend/data/examples/audio/
+backend/data/previews/
 __pycache__/
 *.py[cod]
 .env

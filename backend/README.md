@@ -53,3 +53,23 @@ modèle concatène les deux représentations, leur distance absolue et leur
 produit élément par élément. `POST /v1/preferences/predict` renvoie alors une
 probabilité de préférence. Aucun résultat ne sera produit avant d'avoir des
 exemples des deux classes : le service ne fabrique pas de vérité artificielle.
+
+## Produire un vrai preview audio
+
+Le premier renderer Python produit un aperçu audible à partir de deux fichiers
+réels. Il ne prétend pas encore être le moteur final : il sert à comparer le
+calage, le fondu et le bass swap sur de vraies voix/basses.
+
+```powershell
+cd backend
+.venv\Scripts\python.exe -m scripts.mix_preview `
+  "C:\chemin\sortant.mp3" `
+  "C:\chemin\entrant.mp3" `
+  --bars 8 `
+  --output "data\previews\preview.wav"
+```
+
+Le fichier contient les dernières mesures de A et les premières mesures de B,
+avec un étirement borné par défaut à ±8 %. Le rapport affiche les BPM estimés,
+la durée et le taux appliqué. Le fichier `preview.wav` peut ensuite être
+importé manuellement dans le lecteur MixFlow.
