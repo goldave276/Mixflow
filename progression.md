@@ -331,3 +331,11 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 6. Changement de playlist pendant la lecture : la piste continue, puis enchaîne sur la 1ʳᵉ de la nouvelle playlist.
 7. Import FLAC/Opus/AAC : fichiers non supportés listés dans la bannière, les autres importés.
 8. Effets DJ (Phase 6) : tester Graves/Médiums/Aigus (`-12` à `+6 dB`), Filtre LPF/HPF, Echo et Reverb puis `Réinitialiser` ; vérifier l’absence de clipping (y compris à volume 100 %) et le verrouillage pendant une transition AutoMix.
+
+### 28/11/2026 (Suite 3) — Dataset terrain : abandon du tirage de presets au profit d'une audition live
+
+- **Diagnostic des exports `mixflow-ai-dataset-2026-11-28 (8)` et `(9)`** : 11 retours, 11 `bad`, dont 10 `wrong_strategy`, 3 fenêtres trop courtes, 2 collisions vocales et 2 mauvaises fins. Les transitions (`echo_out`, `energy_drop`, `instant_cut`, `loop_transition`) étaient donc encore perçues comme un répertoire imposé, pas comme une réponse au morceau.
+- **`generativeComposer.ts`** : chaque paire A/B est maintenant construite à partir du contexte local : écart spectral, distance MFCC/chroma, densité d'onsets, vocal au point de sortie/entrée, qualité de phrase, silence, énergie locale, section, dynamique, confiance BPM/tonalité et compatibilité harmonique. Le compositeur auditionne 32 variantes, filtre les fenêtres irréalistes et privilégie une vraie entrée groove plutôt que `post_silence` quand elle existe.
+- **Correction décisive de sélection** : suppression du choix aléatoire d'un candidat « presque meilleur » ; le meilleur score simulé est conservé. La créativité est récompensée par l'adéquation et la nouveauté, avec pénalité quand les effets s'empilent sur une voix ou un morceau acoustique.
+- **Test de non-régression** : ajout de `generativeComposer.test.ts` pour vérifier l'audition des 32 variantes, la sélection de l'entrée groove et la déterminisme du résultat.
+- **Vérifications** : `npm run typecheck`, test ciblé du compositeur et `npm test` passent ; build à exécuter avant le push.

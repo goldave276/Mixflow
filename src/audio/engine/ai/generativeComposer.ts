@@ -62,6 +62,38 @@ function sampleEnergyAt(mir: FullMirProfile, timeSec: number): number {
   return mir.energyCurve[idx] ?? mir.emotionalEnergy;
 }
 
+function sampleSectionAt(
+  mir: FullMirProfile,
+  timeSec: number
+): FullMirProfile['sections'][number] | undefined {
+  return mir.sections.find(
+    (section) => timeSec >= section.startSec && timeSec <= section.endSec
+  );
+}
+
+function normalizedVectorDistance(
+  left: readonly number[],
+  right: readonly number[],
+  scale: number
+): number {
+  const length = Math.min(left.length, right.length);
+  if (length === 0 || scale <= 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < length; i++) {
+    sum += Math.abs((left[i] ?? 0) - (right[i] ?? 0));
+  }
+  return clamp(sum / length / scale, 0, 1);
+}
+
+function countOnsetsInWindow(
+  mir: FullMirProfile,
+  startSec: number,
+  durationSec: number
+): number {
+  const endSec = startSec + Math.max(0, durationSec);
+  return mir.onsetsSec.filter((onset) => onset >= startSec && onset <= endSec).length;
+}
+
 function dbToLinear(db: number): number {
   return Math.pow(10, db / 20);
 }
@@ -84,6 +116,23 @@ interface ChoreographyBlueprint {
   readonly handoff: TransitionChoreography['handoff'];
   readonly exitDeckA: TransitionChoreography['exitDeckA'];
   readonly entryDeckB: TransitionChoreography['entryDeckB'];
+}
+
+interface LiveCompositionContext {
+  readonly spectralDelta: number;
+  readonly timbreDistance: number;
+  readonly harmonicDistance: number;
+  readonly onsetDensity: number;
+  readonly vocalDensity: number;
+  readonly phraseStrength: number;
+  readonly featureConfidence: number;
+  readonly dynamicAvg: number;
+  readonly keyConfidence: number;
+  readonly bpmConfidence: number;
+  readonly fromEndEnergy: number;
+  readonly toStartEnergy: number;
+  readonly hasSilencePocket: boolean;
+  readonly sectionContrast: number;
 }
 
 function buildFingerprint(bp: ChoreographyBlueprint): readonly number[] {
@@ -521,6 +570,10 @@ export function auditChoreographyCandidate(params: AuditChoreographyParams): {
   } else if (blueprint.handoff.mode === 'beatmatched_sculpt' && beatOverlapSec < 2.0) {
     beatClashScore = 82;
   }
+  if (Math.min(fromMir.bpmConfidence, toMir.bpmConfidence) < 0.45 && beatOverlapSec > 2) {
+    beatClashScore -= 18;
+  }
+  beatClashScore = clamp(beatClashScore, 0, 100);
 
   // 2. Real Vocal Clearance
   const vocalClearanceScore = clamp(100 - vocalClashAccum * 65, 5, 100);
@@ -533,6 +586,10 @@ export function auditChoreographyCandidate(params: AuditChoreographyParams): {
   if (camelotCompat < 0.65) {
     harmonicCleanScore = clamp(100 - harmonicOverlapAccum * (1 - camelotCompat) * 22, 15, 100);
   }
+  if (Math.min(fromMir.keyConfidence, toMir.keyConfidence) < 0.45 && harmonicOverlapAccum > 1) {
+    harmonicCleanScore -= 14;
+  }
+  harmonicCleanScore = clamp(harmonicCleanScore, 0, 100);
 
   // 5. Energy & Mood Coherence
   let energyFlowScore = 92;
@@ -588,30 +645,51 @@ export function auditChoreographyCandidate(params: AuditChoreographyParams): {
   if (fromDurationSec >= 90 && pair.outgoingStartSec / fromDurationSec < 0.73) {
     windowRealismScore -= 25;
   }
+  const phraseFit = clamp(
+    (fromMir.endingQuality + toMir.beginningQuality) / 2,
+    0,
+    1
+  );
+  windowRealismScore += (phraseFit - 0.5) * 20;
+  if (
+    pair.incomingKind !== 'post_silence' &&
+    pair.incomingStartSec > (toMir.cues.introStartSec || 0) + 1.5
+  ) {
+    windowRealismScore += 5;
+  }
   windowRealismScore = clamp(windowRealismScore, 5, 100);
 
-  // 7. Creativity (multi-layer sculpture > flat crossfade)
-  let layerCount = 0;
-  if (blueprint.exitDeckA.filterKind !== 'none') layerCount++;
-  if (blueprint.exitDeckA.echoPeakSend > 0.25) layerCount++;
-  if (blueprint.exitDeckA.reverbPeakSend > 0.22) layerCount++;
-  if (blueprint.exitDeckA.rhythmMod !== 'none') layerCount++;
-  if (blueprint.entryDeckB.filterKind !== 'open') layerCount++;
-  if (blueprint.handoff.airPocketWidth > 0) layerCount++;
-  if (blueprint.entryDeckB.riserIntensity > 0) layerCount++;
-  if (blueprint.entryDeckB.subImpactOnSwap) layerCount++;
-  const creativityScore = clamp(52 + Math.min(4, layerCount) * 12, 50, 100);
-
-  // 8. True Novelty via 9D fingerprint Euclidean distance
+  // 7. True Novelty via 9D fingerprint Euclidean distance
   const fp = buildFingerprint(blueprint);
   const dist = computeMinFingerprintDistance(fp, recentChoreographies);
   const noveltyScore = clamp(30 + dist * 70, 20, 100);
 
-  // 9. Soft empirical prior from Stage 12 dataset
+  // 8. Creativity is rewarded for a good fit, not for stacking effects.
   const avgVoc =
     (sampleVocalProbAt(fromMir, pair.outgoingStartSec) +
       sampleVocalProbAt(toMir, pair.incomingStartSec)) /
     2;
+  const effectDensity = [
+    blueprint.exitDeckA.filterKind !== 'none',
+    blueprint.exitDeckA.echoPeakSend > 0.3,
+    blueprint.exitDeckA.reverbPeakSend > 0.25,
+    blueprint.exitDeckA.rhythmMod !== 'none',
+    blueprint.entryDeckB.filterKind !== 'open',
+    blueprint.handoff.airPocketWidth > 0,
+    blueprint.entryDeckB.riserIntensity > 0,
+    blueprint.entryDeckB.subImpactOnSwap,
+  ].filter(Boolean).length;
+  const isOverproduced = effectDensity >= 5;
+  const vocalEffectPenalty = avgVoc > 0.45 && effectDensity >= 3 ? 16 : 0;
+  const organicEffectPenalty = acousticAvg >= 0.58 && effectDensity >= 3 ? 18 : 0;
+  const creativityScore = clamp(
+    68 + noveltyScore * 0.16 + phraseFit * 8 - vocalEffectPenalty - organicEffectPenalty -
+      (isOverproduced ? (effectDensity - 4) * 16 : 0),
+    20,
+    95
+  );
+
+  // 9. Soft empirical prior from Stage 12 dataset
   const empirical = scoreTransitionCandidateWithModel({
     strategy: blueprint.closestLegacyStrategy,
     diffRatio,
@@ -684,10 +762,12 @@ function buildDynamicBlueprint(params: {
   readonly canLoop: boolean;
   readonly canStutter: boolean;
   readonly isClub: boolean;
+  readonly danceAvg: number;
   readonly energyDelta: number;
   readonly camelotCompat: number;
   readonly diffRatio: number;
   readonly vocalBias: number;
+  readonly context: LiveCompositionContext;
 }): ChoreographyBlueprint {
   const {
     mode,
@@ -695,61 +775,143 @@ function buildDynamicBlueprint(params: {
     canLoop,
     canStutter,
     isClub,
+    danceAvg,
     energyDelta,
     camelotCompat,
     diffRatio,
     vocalBias,
+    context,
   } = params;
 
-  const swapPoint =
+  const {
+    spectralDelta,
+    timbreDistance,
+    harmonicDistance,
+    onsetDensity,
+    vocalDensity,
+    phraseStrength,
+    featureConfidence,
+    dynamicAvg,
+    keyConfidence,
+    bpmConfidence,
+    fromEndEnergy,
+    toStartEnergy,
+    hasSilencePocket,
+    sectionContrast,
+  } = context;
+
+  // Les paramètres partent de la paire réelle, puis sont mutés autour de ce point
+  // d'équilibre. Le hasard ne choisit plus un preset : il explore une variante locale.
+  const phraseBias = (1 - phraseStrength) * 0.06;
+  const energyBias = (toStartEnergy - fromEndEnergy) * 0.08;
+  const swapBase =
     mode === 'beatmatched_sculpt' || mode === 'tempo_bridge_morph'
-      ? Number((0.46 + rng() * 0.1).toFixed(2))
-      : Number((0.4 + rng() * 0.14).toFixed(2));
+      ? 0.48
+      : 0.44 + sectionContrast * 0.03;
+  const swapPoint = Number(
+    clamp(swapBase + phraseBias + energyBias + (rng() - 0.5) * 0.1, 0.34, 0.66).toFixed(2)
+  );
   const inStartProgress =
     mode === 'beatmatched_sculpt' || mode === 'tempo_bridge_morph'
       ? 0
       : Number(clamp(swapPoint - 0.04, 0.34, 0.56).toFixed(2));
-  const crossWidth =
-    mode === 'beatmatched_sculpt' || mode === 'tempo_bridge_morph'
-      ? Number((0.24 + rng() * 0.16).toFixed(2))
-      : Number((0.12 + rng() * 0.08).toFixed(2));
+  const crossWidth = Number(
+    clamp(
+      0.1 + phraseStrength * 0.16 + clamp(dynamicAvg / 16, 0, 1) * 0.06 +
+        sectionContrast * 0.04 + (rng() - 0.5) * 0.08,
+      mode === 'beatmatched_sculpt' || mode === 'tempo_bridge_morph' ? 0.16 : 0.1,
+      mode === 'beatmatched_sculpt' || mode === 'tempo_bridge_morph' ? 0.36 : 0.24
+    ).toFixed(2)
+  );
   const airPocketWidth: 0 | 0.05 | 0.07 =
-    mode === 'air_pocket_drop' ? (rng() > 0.5 ? 0.07 : 0.05) : 0;
+    mode === 'air_pocket_drop' && (hasSilencePocket || phraseStrength < 0.42)
+      ? rng() > 0.55
+        ? 0.07
+        : 0.05
+      : 0;
 
   const filterChoices: readonly ExitFilterKind[] =
-    energyDelta <= -0.1
-      ? ['lpf_dive', 'hpf_rise', 'bandpass_thin']
-      : ['hpf_rise', 'bandpass_thin', 'lpf_dive'];
+    energyDelta <= -0.08 || fromEndEnergy > toStartEnergy + 0.12
+      ? ['lpf_dive', 'hpf_rise', 'none', 'bandpass_thin']
+      : vocalBias >= 0.48
+        ? ['hpf_rise', 'bandpass_thin', 'none']
+        : spectralDelta > 0.45 || timbreDistance > 0.42
+          ? ['bandpass_thin', 'hpf_rise', 'lpf_dive', 'none']
+          : ['hpf_rise', 'none', 'lpf_dive', 'bandpass_thin'];
   const filterKind = pick(filterChoices, rng);
   const filterPeakHz =
     filterKind === 'hpf_rise'
       ? Math.round(950 + rng() * 1450)
       : filterKind === 'lpf_dive'
         ? Math.round(420 + rng() * 780)
-        : Math.round(2200 + rng() * 1500);
-  const filterQ = Number((1.6 + rng() * 1.8).toFixed(2));
+        : filterKind === 'bandpass_thin'
+          ? Math.round(2200 + rng() * 1500)
+          : 20000;
+  const filterQ = Number(
+    (0.707 + (filterKind === 'none' ? 0 : 0.9 + featureConfidence * 1.4 + rng() * 0.8)).toFixed(2)
+  );
 
   const echoDivisions: readonly (0.25 | 0.375 | 0.5 | 0.75)[] = [
     0.25, 0.375, 0.5, 0.75,
   ];
   const echoDivision = pick(echoDivisions, rng);
   const needsSpace =
-    mode === 'space_handoff' || mode === 'air_pocket_drop' || camelotCompat < 0.65;
-  const echoPeakSend = needsSpace
-    ? Number((0.42 + rng() * 0.28).toFixed(2))
-    : Number((0.18 + rng() * 0.32).toFixed(2));
-  const echoFeedback = Number((0.42 + rng() * 0.22).toFixed(2));
-  const reverbPeakSend =
-    filterKind === 'lpf_dive' || mode === 'space_handoff'
-      ? Number((0.35 + rng() * 0.35).toFixed(2))
-      : Number((0.14 + rng() * 0.28).toFixed(2));
+    mode === 'space_handoff' ||
+    mode === 'air_pocket_drop' ||
+    camelotCompat < 0.65 ||
+    spectralDelta > 0.5 ||
+    harmonicDistance > 0.36 ||
+    sectionContrast > 0.34;
+  const spaceAmount = clamp(
+    (needsSpace ? 0.16 : 0.04) +
+      (1 - phraseStrength) * 0.14 +
+      (1 - keyConfidence) * 0.1 +
+      timbreDistance * 0.08,
+    0.04,
+    0.42
+  );
+  const echoPeakSend = Number(
+    clamp(spaceAmount + rng() * 0.12, 0.04, 0.52).toFixed(2)
+  );
+  const echoFeedback = Number(
+    clamp(0.28 + featureConfidence * 0.18 + rng() * 0.12, 0.24, 0.58).toFixed(2)
+  );
+  const reverbPeakSend = Number(
+    clamp(
+      (hasSilencePocket || mode === 'space_handoff' ? 0.18 : 0.06) +
+        (1 - clamp(dynamicAvg / 16, 0, 1)) * 0.16 +
+        rng() * 0.12,
+      0.04,
+      0.46
+    ).toFixed(2)
+  );
 
   let rhythmMod: ExitRhythmMod = 'none';
-  if (canLoop && rng() > 0.45) {
+  if (
+    canLoop &&
+    vocalBias < 0.28 &&
+    phraseStrength < 0.62 &&
+    onsetDensity < 0.62 &&
+    rng() > 0.82
+  ) {
     rhythmMod = 'clean_loop';
-  } else if (canStutter && energyDelta >= 0.1 && rng() > 0.45) {
+  } else if (
+    canStutter &&
+    energyDelta >= 0.16 &&
+    vocalBias < 0.28 &&
+    danceAvg >= 0.68 &&
+    onsetDensity >= 0.28 &&
+    rng() > 0.88
+  ) {
     rhythmMod = 'stutter_roll';
-  } else if (isClub && energyDelta >= -0.05 && vocalBias < 0.45 && rng() > 0.72) {
+  } else if (
+    isClub &&
+    energyDelta >= 0.08 &&
+    vocalBias < 0.3 &&
+    vocalDensity < 0.3 &&
+    featureConfidence >= 0.65 &&
+    rng() > 0.94
+  ) {
     rhythmMod = 'pulse_gate';
   }
 
@@ -760,15 +922,20 @@ function buildDynamicBlueprint(params: {
     diffRatio > 0.12 &&
     isClub &&
     energyDelta <= -0.08 &&
-    rng() > 0.75
+    vocalBias < 0.28 &&
+    bpmConfidence >= 0.65 &&
+    rng() > 0.9
   ) {
     pitchMod = 'soft_brake';
   }
 
   const entryChoices: readonly EntryFilterKind[] =
-    camelotCompat < 0.65 || energyDelta <= -0.08
-      ? ['lpf_bloom', 'hpf_settle', 'radio_unveil']
-      : ['lpf_bloom', 'hpf_settle', 'radio_unveil', 'open'];
+    camelotCompat < 0.65 ||
+    energyDelta <= -0.08 ||
+    vocalBias >= 0.48 ||
+    vocalDensity >= 0.52
+      ? ['lpf_bloom', 'hpf_settle', 'open']
+      : ['lpf_bloom', 'hpf_settle', 'open', 'radio_unveil'];
   const entryFilterKind = pick(entryChoices, rng);
   const filterStartHz =
     entryFilterKind === 'lpf_bloom'
@@ -778,10 +945,16 @@ function buildDynamicBlueprint(params: {
         : 2400;
 
   const riserIntensity =
-    energyDelta >= 0.12 && isClub && mode === 'air_pocket_drop' && rng() > 0.35
-      ? Number((0.35 + rng() * 0.3).toFixed(2))
+    energyDelta >= 0.18 &&
+    isClub &&
+    mode === 'air_pocket_drop' &&
+    vocalBias < 0.25 &&
+    featureConfidence >= 0.62 &&
+    rng() > 0.78
+      ? Number((0.18 + rng() * 0.18).toFixed(2))
       : 0;
-  const subImpactOnSwap = isClub && airPocketWidth > 0 && rng() > 0.4;
+  const subImpactOnSwap =
+    isClub && airPocketWidth > 0 && energyDelta >= 0.18 && vocalBias < 0.25 && rng() > 0.72;
 
   const closestLegacyStrategy: TransitionType =
     mode === 'tempo_bridge_morph'
@@ -805,7 +978,9 @@ function buildDynamicBlueprint(params: {
       ? `HPF ${Math.round(filterPeakHz / 100) / 10}kHz`
       : filterKind === 'lpf_dive'
         ? `LPF ${filterPeakHz}Hz`
-        : 'Radio Bandpass';
+        : filterKind === 'bandpass_thin'
+          ? 'Bandpass sculpté'
+          : 'Sans filtre';
   const divLabel =
     echoDivision === 0.25
       ? '1/4'
@@ -815,11 +990,11 @@ function buildDynamicBlueprint(params: {
           ? '1/2'
           : '3/4';
   const spaceLabel =
-    echoPeakSend >= 0.35
+    echoPeakSend >= 0.3
       ? `Écho ${divLabel}`
-      : reverbPeakSend >= 0.35
+      : reverbPeakSend >= 0.25
         ? 'Reverb Velours'
-        : 'Bass-Swap';
+        : 'Espace sec';
   const rhythmLabel =
     rhythmMod === 'clean_loop'
       ? ' + Boucle'
@@ -883,6 +1058,91 @@ function buildDynamicBlueprint(params: {
   };
 }
 
+function buildLiveCompositionContext(
+  fromMir: FullMirProfile,
+  toMir: FullMirProfile,
+  pair: AlignedPairCandidate
+): LiveCompositionContext {
+  const fromCentroid = Math.max(40, fromMir.spectralCentroidHz);
+  const toCentroid = Math.max(40, toMir.spectralCentroidHz);
+  const spectralDelta = clamp(
+    Math.abs(Math.log((toCentroid + 1) / (fromCentroid + 1))) / Math.log(3),
+    0,
+    1
+  );
+  const fromEndEnergy = sampleEnergyAt(fromMir, pair.outgoingStartSec);
+  const toStartEnergy = sampleEnergyAt(toMir, pair.incomingStartSec);
+  const fromSection = sampleSectionAt(fromMir, pair.outgoingStartSec);
+  const toSection = sampleSectionAt(toMir, pair.incomingStartSec);
+  const sectionContrast = clamp(
+    Math.abs(
+      (fromSection?.avgEnergy ?? fromEndEnergy) -
+        (toSection?.avgEnergy ?? toStartEnergy)
+    ) + (fromSection?.label === toSection?.label ? 0 : 0.1),
+    0,
+    1
+  );
+  const fromVocal = sampleVocalProbAt(fromMir, pair.outgoingStartSec);
+  const toVocal = sampleVocalProbAt(toMir, pair.incomingStartSec);
+  const vocalDensity = clamp(
+    (fromVocal + toVocal +
+      fromMir.vocals.overallVocalRatio +
+      toMir.vocals.overallVocalRatio +
+      (fromSection?.vocalDensity ?? fromVocal) +
+      (toSection?.vocalDensity ?? toVocal)) /
+      6,
+    0,
+    1
+  );
+  const durationSec = Math.max(1, pair.durationSec);
+  const onsetDensity = clamp(
+    (countOnsetsInWindow(fromMir, pair.outgoingStartSec, durationSec) +
+      countOnsetsInWindow(toMir, pair.incomingStartSec, durationSec)) /
+      durationSec /
+      3,
+    0,
+    1
+  );
+  const hasSilencePocket =
+    fromMir.silenceRegions.some(
+      (region) =>
+        region.endSec >= pair.outgoingStartSec - 0.75 &&
+        region.startSec <= pair.outgoingStartSec + pair.durationSec
+    ) ||
+    toMir.silenceRegions.some(
+      (region) =>
+        region.endSec >= pair.incomingStartSec - 0.75 &&
+        region.startSec <= pair.incomingStartSec + pair.durationSec
+    );
+
+  return {
+    spectralDelta,
+    timbreDistance: normalizedVectorDistance(fromMir.mfccMean, toMir.mfccMean, 28),
+    harmonicDistance: normalizedVectorDistance(fromMir.chromaMean, toMir.chromaMean, 0.45),
+    onsetDensity,
+    vocalDensity,
+    phraseStrength: clamp(
+      (fromMir.endingQuality + toMir.beginningQuality) / 2,
+      0,
+      1
+    ),
+    featureConfidence: clamp(
+      (fromMir.bpmConfidence + toMir.bpmConfidence + fromMir.keyConfidence + toMir.keyConfidence) /
+        4,
+      0,
+      1
+    ),
+    dynamicAvg:
+      (fromMir.loudness.dynamicRangeDb + toMir.loudness.dynamicRangeDb) / 2,
+    keyConfidence: clamp((fromMir.keyConfidence + toMir.keyConfidence) / 2, 0, 1),
+    bpmConfidence: clamp((fromMir.bpmConfidence + toMir.bpmConfidence) / 2, 0, 1),
+    fromEndEnergy,
+    toStartEnergy,
+    hasSilencePocket,
+    sectionContrast,
+  };
+}
+
 /**
  * Invente 28 à 36 chorégraphies sur-mesure à partir des paramètres réels de A & B,
  * les simule toutes sur la timeline, élimine tout clash et retient la meilleure création.
@@ -932,7 +1192,12 @@ export function composeAndAuditionTransition(
     if (p.bars >= 16) return bpmBeatmatchCompatible && p.durationSec <= 28;
     return p.durationSec <= 14.5;
   });
-  const pairPool = (healthyPairs.length > 0 ? healthyPairs : pairs).slice(0, 12);
+  const groovePairs = healthyPairs.filter(
+    (p) => p.incomingKind !== 'post_silence' && p.incomingStartSec > toIntro + 1.5
+  );
+  const pairPool = (
+    groovePairs.length > 0 ? groovePairs : healthyPairs.length > 0 ? healthyPairs : pairs
+  ).slice(0, 12);
 
   const modes: ChoreographyHandoffMode[] = [];
   if (bpmBeatmatchCompatible) {
@@ -956,12 +1221,15 @@ export function composeAndAuditionTransition(
   const evaluated: EvaluatedCandidate[] = [];
 
   for (let i = 0; i < candidateCount; i++) {
-    const pair = pairPool[i % pairPool.length]!;
-    const mode = modes[i % modes.length]!;
+    const pair = pairPool[
+      (i * 7 + Math.floor(rng() * pairPool.length)) % pairPool.length
+    ]!;
+    const mode = modes[(i + Math.floor(rng() * modes.length)) % modes.length]!;
     const avgVoc =
       (sampleVocalProbAt(fromMir, pair.outgoingStartSec) +
         sampleVocalProbAt(toMir, pair.incomingStartSec)) /
       2;
+    const context = buildLiveCompositionContext(fromMir, toMir, pair);
 
     const blueprint = buildDynamicBlueprint({
       mode,
@@ -969,10 +1237,12 @@ export function composeAndAuditionTransition(
       canLoop: Boolean(cleanLoop) && bpmBeatmatchCompatible,
       canStutter: isClub && energyDelta >= 0.1,
       isClub,
+      danceAvg,
       energyDelta,
       camelotCompat,
       diffRatio,
       vocalBias: avgVoc,
+      context,
     });
 
     const { fingerprint, audit } = auditChoreographyCandidate({
@@ -996,10 +1266,10 @@ export function composeAndAuditionTransition(
 
   evaluated.sort((a, b) => b.audit.totalScore - a.audit.totalScore);
 
-  const bestScore = evaluated[0]?.audit.totalScore ?? 0;
-  const nearTop = evaluated.filter((e) => bestScore - e.audit.totalScore <= 1.2).slice(0, 3);
-  const winnerIdx = Math.abs(Math.round(seed)) % Math.max(1, nearTop.length);
-  const winner = nearTop[winnerIdx] ?? evaluated[0]!;
+  // Le choix final est strictement le meilleur résultat de l'audition. La
+  // diversité vient des variantes explorées, jamais d'un tirage qui pourrait
+  // remplacer le meilleur mix par un candidat moins bon.
+  const winner = evaluated[0]!;
 
   const topAlternatives: ChoreographyAlternativeSummary[] = [];
   const seenLabels = new Set<string>([winner.blueprint.label]);
