@@ -103,6 +103,7 @@ class FeedbackTrainRequest(BaseModel):
 
 class FeedbackTrainResponse(BaseModel):
     status: Literal["ready"]
+    mode: Literal["preference", "avoidance"]
     records: int
     good_records: int
     bad_records: int

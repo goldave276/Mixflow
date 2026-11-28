@@ -408,8 +408,8 @@ export function App() {
   const handleTrainBackend = useCallback(async () => {
     const goodCount = feedbackRecords.filter((record) => record.rating === 'good').length;
     const badCount = feedbackRecords.length - goodCount;
-    if (feedbackRecords.length < 4 || goodCount === 0 || badCount === 0) {
-      setBackendTrainingStatus('Il faut au moins 4 notes avec au moins un good et un bad.');
+    if (feedbackRecords.length < 4 || badCount === 0) {
+      setBackendTrainingStatus('Il faut au moins 4 notes, dont au moins un bad à éviter.');
       return;
     }
 
@@ -461,8 +461,11 @@ export function App() {
       }
 
       setBackendModelReady(true);
+      const learningMode = directResult.mode === 'avoidance'
+        ? 'mode évitement (les sorties bad sont pénalisées)'
+        : 'mode préférence';
       setBackendTrainingStatus(
-        `Backend prêt : ${directResult.records} feedbacks (${directResult.goodRecords} good / ${directResult.badRecords} bad), ${audioModelMessage}.`
+        `Backend prêt : ${directResult.records} feedbacks (${directResult.goodRecords} good / ${directResult.badRecords} bad), ${learningMode}, ${audioModelMessage}.`
       );
     } catch (error) {
       setBackendTrainingStatus(null);

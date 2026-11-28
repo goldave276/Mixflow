@@ -151,6 +151,7 @@ describe('AudioIntelligenceClient', () => {
         return new Response(
           JSON.stringify({
             status: 'ready',
+            mode: 'preference',
             records: 4,
             good_records: 2,
             bad_records: 2,

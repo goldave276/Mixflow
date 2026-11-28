@@ -81,6 +81,7 @@ export interface PreferenceTrainingResult {
 
 export interface TransitionFeedbackTrainingResult {
   readonly status: 'ready';
+  readonly mode: 'preference' | 'avoidance';
   readonly records: number;
   readonly goodRecords: number;
   readonly badRecords: number;
@@ -207,8 +208,12 @@ function parseTrainingResponse(value: unknown): PreferenceTrainingResult {
 
 function parseFeedbackTrainingResponse(value: unknown): TransitionFeedbackTrainingResult {
   if (!isRecord(value)) throw new Error('Réponse IA invalide : entraînement feedback');
+  const mode = value.mode === 'avoidance' || value.mode === 'preference'
+    ? value.mode
+    : 'preference';
   return {
     status: value.status === 'ready' ? 'ready' : (() => { throw new Error('Réponse IA invalide : status'); })(),
+    mode,
     records: requiredNumber(value.records, 'records'),
     goodRecords: requiredNumber(value.good_records, 'good_records'),
     badRecords: requiredNumber(value.bad_records, 'bad_records'),

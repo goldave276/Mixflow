@@ -164,7 +164,7 @@ async def render_preview_endpoint(
 @app.post("/v1/feedback/train", response_model=FeedbackTrainResponse)
 async def train_transition_feedback(payload: FeedbackTrainRequest) -> FeedbackTrainResponse:
     try:
-        good, bad = await run_in_threadpool(
+        good, bad, mode = await run_in_threadpool(
             transition_preference_model.fit,
             payload.records,
         )
@@ -172,6 +172,7 @@ async def train_transition_feedback(payload: FeedbackTrainRequest) -> FeedbackTr
         raise HTTPException(status_code=422, detail=str(error)) from error
     return FeedbackTrainResponse(
         status="ready",
+        mode=mode,
         records=len(payload.records),
         good_records=good,
         bad_records=bad,

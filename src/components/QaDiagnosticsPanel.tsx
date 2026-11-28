@@ -227,7 +227,6 @@ export function QaDiagnosticsPanel({
             disabled={
               isTrainingBackend ||
               datasetSummary.total < 4 ||
-              datasetSummary.goodCount === 0 ||
               datasetSummary.badCount === 0
             }
             onClick={() => void onTrainBackend()}

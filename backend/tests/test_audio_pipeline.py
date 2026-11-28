@@ -10,6 +10,7 @@ from app.audio import analyze_audio_file, decode_audio_file
 from app.learning import PairPreferenceModel
 from app.main import app
 from app.schemas import PairPreferenceExample
+from app.transition_learning import TransitionPreferenceModel
 
 
 class AudioPipelineTests(unittest.TestCase):
@@ -70,6 +71,7 @@ class AudioPipelineTests(unittest.TestCase):
         ]
         feedback_train = client.post("/v1/feedback/train", json={"records": feedback_records})
         self.assertEqual(feedback_train.status_code, 200)
+        self.assertEqual(feedback_train.json()["mode"], "preference")
         self.assertEqual(feedback_train.json()["good_records"], 2)
         feedback_prediction = client.post(
             "/v1/feedback/predict",
@@ -81,6 +83,25 @@ class AudioPipelineTests(unittest.TestCase):
             feedback_prediction.json()["good_probability"],
             feedback_prediction.json()["bad_probability"],
         )
+
+    def test_transition_model_learns_what_to_avoid_with_bad_feedback_only(self) -> None:
+        records = [
+            {
+                "rating": "bad",
+                "features": {"fromBpm": 110 + index, "toBpm": 112, "camelotCompat": 0.2},
+                "decision": {"strategy": "reverb_tail", "bars": 4, "durationSec": 8},
+            }
+            for index in range(4)
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            model = TransitionPreferenceModel(Path(directory) / "model.json")
+            good, bad, mode = model.fit(records)
+            predicted_good, predicted_bad = model.predict(
+                records[0]["features"], records[0]["decision"]
+            )
+
+        self.assertEqual((good, bad, mode), (0, 4, "avoidance"))
+        self.assertLess(predicted_good, predicted_bad)
 
     def test_decodes_waveform_and_extracts_learned_model_input_features(self) -> None:
         sample_rate = 48_000

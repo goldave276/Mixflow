@@ -84,12 +84,14 @@ class TransitionPreferenceModel:
     def __init__(self, state_path: Path | None = None) -> None:
         self._model: LogisticRegression | None = None
         self._dimension: int | None = None
+        self._bad_centroid: np.ndarray | None = None
+        self._bad_scale: np.ndarray | None = None
         self._state_path = state_path
         self._load()
 
     @property
     def ready(self) -> bool:
-        return self._model is not None
+        return self._model is not None or self._bad_centroid is not None
 
     @property
     def dimension(self) -> int:
@@ -97,12 +99,10 @@ class TransitionPreferenceModel:
             return len(STRATEGIES) + 22
         return self._dimension
 
-    def fit(self, records: list[dict[str, Any]]) -> tuple[int, int]:
+    def fit(self, records: list[dict[str, Any]]) -> tuple[int, int, str]:
         labels = [str(record.get("rating", "")) for record in records]
         if any(label not in {"good", "bad"} for label in labels):
             raise ValueError("Chaque feedback doit avoir une note good ou bad")
-        if len(set(labels)) < 2:
-            raise ValueError("Il faut au moins un retour good et un retour bad")
         if any(
             not isinstance(record.get("features"), dict)
             or not isinstance(record.get("decision"), dict)
@@ -118,24 +118,44 @@ class TransitionPreferenceModel:
                 for record in records
             ]
         )
-        self._model = LogisticRegression(max_iter=1000, class_weight="balanced")
-        self._model.fit(matrix, np.asarray(labels))
         self._dimension = int(matrix.shape[1])
+        good_count = labels.count("good")
+        bad_count = labels.count("bad")
+        self._bad_centroid = None
+        self._bad_scale = None
+        if good_count > 0 and bad_count > 0:
+            self._model = LogisticRegression(max_iter=1000, class_weight="balanced")
+            self._model.fit(matrix, np.asarray(labels))
+            mode = "preference"
+        else:
+            # Des retours négatifs seuls restent exploitables : on mémorise la
+            # zone de l'espace de décision à éviter au lieu d'inventer des
+            # exemples positifs.
+            bad_matrix = matrix[np.asarray(labels) == "bad"]
+            self._model = None
+            self._bad_centroid = np.mean(bad_matrix, axis=0)
+            self._bad_scale = np.std(bad_matrix, axis=0) + 0.15
+            mode = "avoidance"
         self._save()
-        return labels.count("good"), labels.count("bad")
+        return good_count, bad_count, mode
 
     def predict(
         self,
         features: dict[str, Any],
         decision: dict[str, Any],
     ) -> tuple[float, float]:
-        if self._model is None:
-            raise RuntimeError("Le modèle de préférence de transitions n'est pas entraîné")
-        probabilities = self._model.predict_proba(
-            transition_features(features, decision).reshape(1, -1)
-        )[0]
-        scores = dict(zip(self._model.classes_, probabilities, strict=True))
-        return float(scores.get("good", 0.0)), float(scores.get("bad", 0.0))
+        vector = transition_features(features, decision)
+        if self._model is not None:
+            probabilities = self._model.predict_proba(vector.reshape(1, -1))[0]
+            scores = dict(zip(self._model.classes_, probabilities, strict=True))
+            return float(scores.get("good", 0.0)), float(scores.get("bad", 0.0))
+        if self._bad_centroid is None or self._bad_scale is None:
+            raise RuntimeError("Le modèle de transitions n'est pas entraîné")
+        normalized_distance = float(
+            np.mean(np.abs(vector - self._bad_centroid) / self._bad_scale)
+        )
+        bad_probability = 0.5 + 0.5 * float(np.exp(-normalized_distance))
+        return 1.0 - bad_probability, bad_probability
 
     def _save(self) -> None:
         if self._state_path is None or self._model is None:
@@ -143,9 +163,12 @@ class TransitionPreferenceModel:
         self._state_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "dimension": self._dimension,
-            "classes": self._model.classes_.tolist(),
-            "coef": self._model.coef_.tolist(),
-            "intercept": self._model.intercept_.tolist(),
+            "mode": "preference" if self._model is not None else "avoidance",
+            "classes": self._model.classes_.tolist() if self._model is not None else None,
+            "coef": self._model.coef_.tolist() if self._model is not None else None,
+            "intercept": self._model.intercept_.tolist() if self._model is not None else None,
+            "bad_centroid": self._bad_centroid.tolist() if self._bad_centroid is not None else None,
+            "bad_scale": self._bad_scale.tolist() if self._bad_scale is not None else None,
         }
         self._state_path.write_text(json.dumps(payload), encoding="utf-8")
 
@@ -154,13 +177,22 @@ class TransitionPreferenceModel:
             return
         try:
             payload = json.loads(self._state_path.read_text(encoding="utf-8"))
-            model = LogisticRegression(max_iter=1000, class_weight="balanced")
-            model.classes_ = np.asarray(payload["classes"])
-            model.coef_ = np.asarray(payload["coef"], dtype=np.float64)
-            model.intercept_ = np.asarray(payload["intercept"], dtype=np.float64)
-            model.n_features_in_ = int(payload["dimension"])
-            self._model = model
             self._dimension = int(payload["dimension"])
+            if payload.get("mode") == "avoidance":
+                self._model = None
+                self._bad_centroid = np.asarray(payload["bad_centroid"], dtype=np.float64)
+                self._bad_scale = np.asarray(payload["bad_scale"], dtype=np.float64)
+            else:
+                model = LogisticRegression(max_iter=1000, class_weight="balanced")
+                model.classes_ = np.asarray(payload["classes"])
+                model.coef_ = np.asarray(payload["coef"], dtype=np.float64)
+                model.intercept_ = np.asarray(payload["intercept"], dtype=np.float64)
+                model.n_features_in_ = self._dimension
+                self._model = model
+                self._bad_centroid = None
+                self._bad_scale = None
         except (KeyError, OSError, TypeError, ValueError, json.JSONDecodeError):
             self._model = None
             self._dimension = None
+            self._bad_centroid = None
+            self._bad_scale = None
