@@ -16,6 +16,7 @@ import {
 } from '../audio/engine/ai/feedbackDataset';
 import type { EngineState } from '../audio/dualDeckEngine';
 import type { RepeatMode } from '../audio/queueOrder';
+import type { AutoStrategy } from '../types/music';
 import { QaDiagnosticsPanel } from './QaDiagnosticsPanel';
 
 export interface DeckPlayerProps {
@@ -32,6 +33,8 @@ export interface DeckPlayerProps {
   readonly onCycleRepeat: () => void;
   readonly onFxChange: (patch: Partial<DjFxState>) => void;
   readonly onResetFx: () => void;
+  readonly onToggleForceSafe: (enabled: boolean) => void;
+  readonly onLockNextStrategy: (strategy: AutoStrategy | null) => void;
   readonly feedbackRecords: readonly TransitionFeedbackRecord[];
   readonly onRateTransition: (
     context: CompletedTransitionContext,
@@ -71,6 +74,8 @@ export function DeckPlayer({
   onCycleRepeat,
   onFxChange,
   onResetFx,
+  onToggleForceSafe,
+  onLockNextStrategy,
   feedbackRecords,
   onRateTransition,
   onExportDataset,
@@ -606,6 +611,11 @@ export function DeckPlayer({
           activeDeck={activeDeck}
           transition={engineState.transition}
           feedbackRecords={feedbackRecords}
+          nextForceSafe={engineState.nextForceSafe}
+          nextLockedStrategy={engineState.nextLockedStrategy}
+          onToggleForceSafe={onToggleForceSafe}
+          onLockNextStrategy={onLockNextStrategy}
+          onSkipNext={onNext}
           onExportDataset={onExportDataset}
           onClearDataset={onClearDataset}
         />

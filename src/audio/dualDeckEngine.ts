@@ -67,6 +67,8 @@ export interface EngineState {
   readonly repeat: RepeatMode;
   readonly userFx: DjFxState;
   readonly lastCompletedTransition: CompletedTransitionContext | null;
+  readonly nextForceSafe: boolean;
+  readonly nextLockedStrategy: AutoStrategy | null;
 }
 
 interface InternalDeck {
@@ -189,6 +191,9 @@ export class DualDeckEngine {
   private plannedTransition: BotTransitionPlan | null = null;
   private lastCompletedTransition: CompletedTransitionContext | null = null;
   private recentStrategies: AutoStrategy[] = [];
+  private nextForceSafe = false;
+  private nextLockedStrategy: AutoStrategy | null = null;
+  private transitionExpectedFromBaseSec = 0;
   private stutterAnchorSec: number | null = null;
   private transitionSeq = 0;
   private transitionStartCtxTime = 0;
@@ -667,7 +672,58 @@ export class DualDeckEngine {
       fromAnalysis: activeDeck.entry.asset.analysis,
       toAnalysis: nextEntry.asset.analysis,
       recentStrategies: this.recentStrategies,
+      fromTrackId: activeDeck.entry.asset.assetId,
+      toTrackId: nextEntry.asset.assetId,
+      forceSafe: this.nextForceSafe,
+      lockedStrategy: this.nextLockedStrategy,
     });
+  }
+
+  public setNextForceSafe(enabled: boolean): void {
+    this.nextForceSafe = enabled;
+    if (enabled) {
+      this.nextLockedStrategy = null;
+    }
+    if (!this.transitionActive && !this.isStartingTransition) {
+      this.refreshTransitionPlan();
+    }
+    this.emitState(true);
+  }
+
+  public setNextLockedStrategy(strategy: AutoStrategy | null): void {
+    this.nextLockedStrategy = strategy;
+    if (strategy !== null) {
+      this.nextForceSafe = false;
+    }
+    if (!this.transitionActive && !this.isStartingTransition) {
+      this.refreshTransitionPlan();
+    }
+    this.emitState(true);
+  }
+
+  /**
+   * Annulation d'urgence d'une transition active avec retour propre sur le deck actif
+   * et remise à zéro de tous les filtres, gains, boucles et vitesses.
+   */
+  public cancelActiveTransitionToSafeFallback(): void {
+    if (!this.transitionActive && !this.isStartingTransition) return;
+    this.playbackEpoch++;
+    this.stopRiserAndFx();
+    this.transitionActive = false;
+    this.transitionIncomingStarted = false;
+    this.transitionIncomingStarting = false;
+    this.transitionPausedAtCtxTime = null;
+    this.isStartingTransition = false;
+    this.plannedTransition = null;
+    this.transitionToIndex = -1;
+    this.preloadedNextIndex = -1;
+    const activeDeck = this.getDeck(this.activeDeckId);
+    const otherDeck = this.getDeck(this.getOtherDeckId(this.activeDeckId));
+    this.unloadDeck(otherDeck);
+    this.resetDeckProcessing(otherDeck, 0);
+    this.resetDeckProcessing(activeDeck, 1);
+    this.refreshTransitionPlan();
+    this.emitState(true);
   }
 
   public setConfig(config: AutoMixConfig): void {
@@ -1209,6 +1265,7 @@ export class DualDeckEngine {
         nextEntry.asset.analysis?.mir?.loudness.recommendedTrimGain ?? 1;
 
       this.subImpactFired = false;
+      this.transitionExpectedFromBaseSec = fromDeck.audio.currentTime || 0;
       fromDeck.delayNode?.delayTime.setValueAtTime(echoDelay, now);
       fromDeck.echoFeedbackGain?.gain.cancelScheduledValues(now);
       fromDeck.echoFeedbackGain?.gain.setValueAtTime(initialCurves.outEchoFeedback, now);
@@ -1340,6 +1397,8 @@ export class DualDeckEngine {
     // Basculer activeDeckId avant resetDeckProcessing pour réappliquer userFx sur le nouveau deck actif.
     this.stopRiserAndFx();
     this.recentStrategies = [completedPlan.strategy, ...this.recentStrategies].slice(0, 10);
+    this.nextForceSafe = false;
+    this.nextLockedStrategy = null;
     this.stutterAnchorSec = null;
     this.activeDeckId = incomingDeck.deckId;
     this.unloadDeck(outgoingDeck);
@@ -1451,6 +1510,26 @@ export class DualDeckEngine {
 
     if (this.transitionActive && this.plannedTransition && this.ctx) {
       const elapsed = this.ctx.currentTime - this.transitionStartCtxTime;
+      const fromDeckCheck = this.getDeck(this.plannedTransition.fromDeck);
+      const toDeckCheck = this.getDeck(this.plannedTransition.toDeck);
+      const strat = this.plannedTransition.strategy;
+      const altersTimeline =
+        strat === 'loop_transition' ||
+        strat === 'stutter_drop' ||
+        strat === 'vinyl_brake' ||
+        strat === 'half_time_drop' ||
+        strat === 'backspin_cut';
+      const expectedFromSec =
+        this.transitionExpectedFromBaseSec + elapsed * (fromDeckCheck.audio.playbackRate || 1);
+      const excessiveDrift =
+        !altersTimeline &&
+        elapsed > 1 &&
+        Math.abs((fromDeckCheck.audio.currentTime || 0) - expectedFromSec) > 4.5;
+      if (toDeckCheck.audio.error || excessiveDrift) {
+        this.cancelActiveTransitionToSafeFallback();
+        return;
+      }
+
       const progress = Math.min(
         1,
         elapsed / Math.max(1, this.plannedTransition.durationSec)
@@ -1702,6 +1781,8 @@ export class DualDeckEngine {
       repeat: this.repeat,
       userFx: this.userFx,
       lastCompletedTransition: this.lastCompletedTransition,
+      nextForceSafe: this.nextForceSafe,
+      nextLockedStrategy: this.nextLockedStrategy,
     };
   }
 

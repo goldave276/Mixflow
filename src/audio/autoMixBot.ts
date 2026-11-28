@@ -29,6 +29,11 @@ export interface BuildTransitionPlanParams {
   readonly fromAnalysis?: TrackAnalysis;
   readonly toAnalysis?: TrackAnalysis;
   readonly recentStrategies?: readonly AutoStrategy[];
+  readonly fromTrackId?: string;
+  readonly toTrackId?: string;
+  readonly forceSafe?: boolean;
+  readonly lockedStrategy?: AutoStrategy | null;
+  readonly seed?: number;
 }
 
 export interface BeatAlignedEntryParams {
@@ -339,6 +344,11 @@ export function buildTransitionPlan(
     fromAnalysis,
     toAnalysis,
     recentStrategies = [],
+    fromTrackId,
+    toTrackId,
+    forceSafe,
+    lockedStrategy,
+    seed,
   } = params;
 
   const fromMir = fromAnalysis?.mir ?? buildFallbackMir(fromAnalysis, fromDurationSec);
@@ -349,7 +359,16 @@ export function buildTransitionPlan(
     toMir,
     fromDurationSec,
     toDurationSec,
-    recentStrategies
+    recentStrategies,
+    {
+      fromTrackId,
+      toTrackId,
+      fromDeck,
+      toDeck,
+      forceSafe,
+      lockedStrategy,
+      seed,
+    }
   );
 
   return {
@@ -364,6 +383,7 @@ export function buildTransitionPlan(
     echoDelaySec: decision.echoDelaySec,
     loopWindow: decision.loopWindow,
     recipe: decision.recipe,
+    plan: decision.plan,
     score: decision.score,
     confidence: decision.confidence,
     vocalCollisionProb: decision.vocalCollisionProb,

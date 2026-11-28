@@ -3,13 +3,19 @@ import {
   computeDatasetSummary,
   type TransitionFeedbackRecord,
 } from '../audio/engine/ai/feedbackDataset';
+import { ALL_REGISTERED_STRATEGIES } from '../audio/engine/ai/strategyRegistry';
 import { browserCanPlayType, probeFormatSupport } from '../audio/formatSupport';
-import type { BotTransitionPlan, DeckSnapshot } from '../types/music';
+import type { AutoStrategy, BotTransitionPlan, DeckSnapshot } from '../types/music';
 
 export interface QaDiagnosticsPanelProps {
   readonly activeDeck: DeckSnapshot;
   readonly transition: BotTransitionPlan | null;
   readonly feedbackRecords: readonly TransitionFeedbackRecord[];
+  readonly nextForceSafe: boolean;
+  readonly nextLockedStrategy: AutoStrategy | null;
+  readonly onToggleForceSafe: (enabled: boolean) => void;
+  readonly onLockNextStrategy: (strategy: AutoStrategy | null) => void;
+  readonly onSkipNext: () => void;
   readonly onExportDataset: () => void;
   readonly onClearDataset: () => void;
 }
@@ -18,6 +24,11 @@ export function QaDiagnosticsPanel({
   activeDeck,
   transition,
   feedbackRecords,
+  nextForceSafe,
+  nextLockedStrategy,
+  onToggleForceSafe,
+  onLockNextStrategy,
+  onSkipNext,
   onExportDataset,
   onClearDataset,
 }: QaDiagnosticsPanelProps) {
@@ -95,6 +106,19 @@ export function QaDiagnosticsPanel({
               <span>
                 Rate : <strong>{transition.targetPlaybackRate.toFixed(4)}× ({pitchShiftPct})</strong>
               </span>
+              {activeDeck.bpm !== undefined && (
+                <span>
+                  BPM cible :{' '}
+                  <strong>
+                    {(activeDeck.bpm * transition.targetPlaybackRate).toFixed(1)} BPM
+                  </strong>
+                </span>
+              )}
+              {transition.recipe && (
+                <span>
+                  Effet en cours : <strong>{transition.recipe.signatureLabel}</strong>
+                </span>
+              )}
               {transition.vocalCollisionProb !== undefined && (
                 <span>
                   Collision vocale : <strong>{Math.round(transition.vocalCollisionProb * 100)} %</strong>
@@ -105,6 +129,42 @@ export function QaDiagnosticsPanel({
                   Confiance : <strong>{Math.round(transition.confidence * 100)} %</strong>
                 </span>
               )}
+            </div>
+
+            <div className="upload-bar">
+              <button
+                type="button"
+                className={`btn btn-secondary btn-sm mode-toggle ${nextForceSafe ? 'active' : ''}`}
+                aria-pressed={nextForceSafe}
+                onClick={() => onToggleForceSafe(!nextForceSafe)}
+              >
+                🛡 Transition sûre
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={onSkipNext}
+              >
+                ⏭ Passer
+              </button>
+              <select
+                id="mixflow-lock-strategy"
+                name="lockStrategy"
+                className="btn btn-secondary btn-sm"
+                aria-label="Verrouiller cette stratégie pour la prochaine transition"
+                value={nextLockedStrategy ?? ''}
+                onChange={(e) => {
+                  const val = e.currentTarget.value;
+                  onLockNextStrategy(val ? (val as AutoStrategy) : null);
+                }}
+              >
+                <option value="">🔒 Stratégie auto</option>
+                {ALL_REGISTERED_STRATEGIES.map((spec) => (
+                  <option key={spec.name} value={spec.name}>
+                    {spec.name}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <p className="diag-reason">{transition.reason}</p>

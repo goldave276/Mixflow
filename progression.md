@@ -85,7 +85,11 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
   - `src/audio/engine/ai/transitionScorer.ts` : barème exact sur 100 pts (`tempo 20 %`, `key 15 %`, `phrase 15 %`, `vocal 20 %`, `energy 10 %`, `ending 8 %`, `beginning 8 %`, `novelty 4 %`).
   - `src/audio/engine/ai/decisionEngine.ts` : `decideAutoMixTransition` (options `forceSafe`, `lockedStrategy`, `seed`) et `selectBestTransitionPlan` produisant un `TransitionPlan` complet (`vocalReport`, `effects`, `actions[]` ordonnées).
   - Validation : `npm run typecheck` OK, `npm test` **19 fichiers / 107 tests** verts.
-- Aucun code applicatif modifié.
+- **Étapes 8 & 9 (Exécution sécurisée Dual-Deck & contrôles manuels QA)** :
+  - `src/audio/autoMixBot.ts` : propagation `forceSafe`, `lockedStrategy`, `seed` vers `decideAutoMixTransition` et exposition `plan` (`TransitionPlan`) sur `BotTransitionPlan`.
+  - `src/audio/dualDeckEngine.ts` : `nextForceSafe`, `nextLockedStrategy`, `setNextForceSafe`, `setNextLockedStrategy`, `cancelActiveTransitionToSafeFallback`, garde anti-dérive/erreur en transition active dans `tick()`, remise à zéro des overrides dans `completeTransition()`.
+  - `src/components/QaDiagnosticsPanel.tsx`, `src/components/DeckPlayer.tsx`, `src/App.tsx` : affichage `BPM cible` et `Effet en cours`, boutons `🛡 Transition sûre`, `⏭ Passer`, sélecteur `🔒 Stratégie auto` (24 stratégies) ; grille 👍/👎 conservée uniquement dans la barre haute.
+  - Validation : `npm run typecheck` OK, `npm test` **19 fichiers / 107 tests** verts, `npm run build` OK.
 
 ### 27/11/2026 — audit initial
 

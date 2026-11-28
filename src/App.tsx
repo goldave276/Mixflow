@@ -833,6 +833,8 @@ export function App() {
           onCycleRepeat={handleCycleRepeat}
           onFxChange={(patch) => engine.setUserFx(patch)}
           onResetFx={() => engine.resetUserFx()}
+          onToggleForceSafe={(enabled) => engine.setNextForceSafe(enabled)}
+          onLockNextStrategy={(strategy) => engine.setNextLockedStrategy(strategy)}
           feedbackRecords={feedbackRecords}
           onRateTransition={handleRateTransition}
           onExportDataset={handleExportDataset}
