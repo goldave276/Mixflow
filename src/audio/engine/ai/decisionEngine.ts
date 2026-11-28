@@ -32,20 +32,29 @@ export interface DecideAutoMixOptions {
 }
 
 function getDeferredProgressForPlan(strategy: TransitionType): number {
-  if (strategy === 'echo_out') return 0.32;
-  if (strategy === 'wash_out' || strategy === 'echo_freeze_throw') return 0.38;
-  if (strategy === 'instant_cut') return 0.45;
-  if (
-    strategy === 'vinyl_brake' ||
-    strategy === 'riser_drop' ||
-    strategy === 'rhythmic_gate' ||
-    strategy === 'backspin_cut'
-  ) {
-    return 0.44;
-  }
-  if (strategy === 'half_time_drop') return 0.46;
-  if (strategy === 'stutter_drop') return 0.54;
+  if (strategy === 'echo_out') return 0.38;
+  if (strategy === 'wash_out' || strategy === 'echo_freeze_throw') return 0.48;
+  if (strategy === 'instant_cut') return 0.5;
+  if (strategy === 'vinyl_brake') return 0.52;
+  if (strategy === 'riser_drop' || strategy === 'rhythmic_gate') return 0.54;
+  if (strategy === 'backspin_cut') return 0.56;
+  if (strategy === 'half_time_drop') return 0.58;
+  if (strategy === 'stutter_drop') return 0.66;
   return 0;
+}
+
+function isBeatmatchedStrategyType(strategy: TransitionType): boolean {
+  return (
+    strategy === 'beatmatch_blend' ||
+    strategy === 'eq_transition' ||
+    strategy === 'filter_sweep' ||
+    strategy === 'intro_skip' ||
+    strategy === 'outro_shorten' ||
+    strategy === 'energy_lift' ||
+    strategy === 'loop_transition' ||
+    strategy === 'sub_swap_sculpt' ||
+    strategy === 'tempo_bridge'
+  );
 }
 
 /** Limite stricte de variation de tempo sans artefact audible (±6 %) */
@@ -494,25 +503,23 @@ function resolveBarsForStrategy(
   };
   switch (strategy) {
     case 'vinyl_brake':
-      return fit(pickMusicalBars(fromBarSec, 4.0, 5.5, [2, 3]));
     case 'backspin_cut':
-      return fit(pickMusicalBars(fromBarSec, 4.0, 5.5, [2, 3]));
+      return fit(pickMusicalBars(fromBarSec, 5.5, 7.5, [3, 4]));
     case 'echo_freeze_throw':
     case 'echo_out':
     case 'wash_out':
-      return fit(pickMusicalBars(fromBarSec, 5.0, 7.5, [2, 3, 4]));
     case 'reverb_tail':
     case 'riser_drop':
-      return fit(pickMusicalBars(fromBarSec, 5.5, 8.0, [3, 4]));
+      return fit(pickMusicalBars(fromBarSec, 8.2, 12.0, [4, 6]));
     case 'stutter_drop':
     case 'rhythmic_gate':
     case 'half_time_drop':
-      return fit(pickMusicalBars(fromBarSec, 5.5, 7.5, [3, 4]));
+      return fit(pickMusicalBars(fromBarSec, 8.0, 11.5, [4, 6]));
     case 'sub_swap_sculpt':
     case 'filter_sweep':
-      return fit(pickMusicalBars(fromBarSec, 6.5, 9.5, [4, 6]));
+      return fit(pickMusicalBars(fromBarSec, 10.5, 15.0, [4, 6, 8]));
     case 'tempo_bridge':
-      return fit(pickMusicalBars(fromBarSec, 6.5, 10.0, [4, 6]));
+      return fit(pickMusicalBars(fromBarSec, 9.5, 13.5, [4, 6]));
     default:
       return fallbackBars;
   }
@@ -714,22 +721,29 @@ export function decideAutoMixTransition(
       camelotCompat >= 0.65 &&
       vocalCollisionProb <= 0.34
     ) {
-      if (
-        recentStrategies[0] === 'beatmatch_blend' &&
-        recentStrategies[1] === 'beatmatch_blend'
-      ) {
+      if (recentStrategies[0] === 'beatmatch_blend') {
+        const rotate = Math.round(fromMir.bpm + toMir.bpm) + recentStrategies.length;
         transitionType = pickCreativeAlternative(
-          isClubTrack
-            ? ['sub_swap_sculpt', 'filter_sweep', 'loop_transition', 'rhythmic_gate']
-            : ['sub_swap_sculpt', 'filter_sweep', 'loop_transition', 'echo_out'],
-          recentStrategies
+          [
+            'sub_swap_sculpt',
+            'filter_sweep',
+            'echo_freeze_throw',
+            'riser_drop',
+            'wash_out',
+            'energy_lift',
+          ],
+          recentStrategies,
+          rotate
         );
         bars = resolveBarsForStrategy(
           transitionType,
           fromBarSec,
           safeFromDuration,
-          pickMusicalBars(fromBarSec, 9, 13, [4, 6])
+          pickMusicalBars(fromBarSec, 10.5, 14.5, [4, 6, 8])
         );
+        if (shouldPickGrooveEntry(transitionType)) {
+          entrySec = pickImpactEntryPoint(toMir, safeToDuration, maxBeatmatchSkip);
+        }
         reason = `Variation DJ créative : ${SIGNATURE_NAMES[transitionType]}`;
       } else {
         transitionType = 'beatmatch_blend';
@@ -1013,19 +1027,19 @@ export function decideAutoMixTransition(
       ? 0.4
       : transitionType === 'vinyl_brake' || transitionType === 'backspin_cut'
         ? safeFromDuration >= 60
-          ? 4.0
-          : 3.0
+          ? 5.2
+          : 3.5
         : isImpactStrategy(transitionType) ||
             transitionType === 'echo_out' ||
             transitionType === 'reverb_tail'
           ? safeFromDuration >= 60
-            ? 5.0
-            : 3.5
+            ? 8.0
+            : 4.5
           : safeFromDuration >= 90
-            ? 7.5
+            ? 9.5
             : safeFromDuration >= 60
-              ? 6.0
-              : 3.5;
+              ? 8.0
+              : 4.0;
   const durationSec = Number(
     clamp(rawDuration, minMusicalSec, maxAllowedSec).toFixed(2)
   );
@@ -1059,21 +1073,12 @@ export function decideAutoMixTransition(
     clamp(alignedTrigger, minTrigger, maxTrigger).toFixed(2)
   );
 
-  const isBeatmatchedType =
-    transitionType === 'beatmatch_blend' ||
-    transitionType === 'eq_transition' ||
-    transitionType === 'filter_sweep' ||
-    transitionType === 'intro_skip' ||
-    transitionType === 'outro_shorten' ||
-    transitionType === 'energy_lift' ||
-    transitionType === 'loop_transition' ||
-    transitionType === 'sub_swap_sculpt' ||
-    transitionType === 'tempo_bridge';
+  const isBeatmatchedType = isBeatmatchedStrategyType(transitionType);
 
   const targetPlaybackRate =
     transitionType === 'tempo_bridge'
       ? Number(clamp(Math.sqrt(rawRatio), 0.944, 1.058).toFixed(4))
-      : isBeatmatchedType
+      : isBeatmatchedType && diffRatio <= MAX_BEATMATCH_RATIO
         ? Number(
             clamp(rawRatio, 1 - MAX_BEATMATCH_RATIO, 1 + MAX_BEATMATCH_RATIO).toFixed(4)
           )
@@ -1223,7 +1228,7 @@ export function selectBestTransitionPlan(params: {
   }
 
   const baseSpec = getStrategySpec(baseDecision.transitionType);
-  const candidateBars = [...new Set([2, 3, 4, 6, 8, 16])]
+  const candidateBars = [...new Set([3, 4, 6, 8, 16])]
     .filter((b) => b >= baseSpec.minBars && b <= baseSpec.maxBars);
   const allPairs = generateAlignedPairCandidates(
     fromMir,
@@ -1233,16 +1238,30 @@ export function selectBestTransitionPlan(params: {
     candidateBars.length > 0 ? candidateBars : [baseDecision.bars]
   );
 
+  const isVinylOrWhip =
+    baseDecision.transitionType === 'vinyl_brake' ||
+    baseDecision.transitionType === 'backspin_cut';
   const isImpactOrShortCut =
     baseSpec.isCleanCut || baseDecision.transitionType === 'reverb_tail';
-  const minPairSec = fromDurationSec >= 45 ? (isImpactOrShortCut ? 4.8 : 6.0) : 2.0;
+  const minPairSec =
+    fromDurationSec >= 45
+      ? isVinylOrWhip
+        ? 5.2
+        : isImpactOrShortCut
+          ? 8.0
+          : baseDecision.transitionType === 'tempo_bridge'
+            ? 9.5
+            : 10.0
+      : 2.0;
   const maxPairSec =
     fromDurationSec >= 45
-      ? isImpactOrShortCut
-        ? 8.8
-        : baseDecision.transitionType === 'tempo_bridge'
-          ? 10.0
-          : 14.5
+      ? isVinylOrWhip
+        ? 8.0
+        : isImpactOrShortCut
+          ? 13.0
+          : baseDecision.transitionType === 'tempo_bridge'
+            ? 14.0
+            : 17.5
       : fromDurationSec * 0.45;
   const durationFilteredPairs = allPairs.filter(
     (p) => p.durationSec >= minPairSec && p.durationSec <= maxPairSec
@@ -1295,14 +1314,31 @@ export function selectBestTransitionPlan(params: {
       fromDurationSec,
       hasCleanLoop: Boolean(baseDecision.loopWindow),
     });
-    const strategy = eligible.some((s) => s.name === baseDecision.transitionType)
+    const nonCrossfadeEligible = eligible.filter(
+      (s) =>
+        s.name !== 'crossfade' &&
+        s.name !== 'silence_removal' &&
+        s.name !== 'no_transition'
+    );
+    const fallbackPool =
+      nonCrossfadeEligible.length > 0 ? nonCrossfadeEligible : eligible;
+    const strategy = eligible.some(
+      (s) => s.name === baseDecision.transitionType && s.name !== 'crossfade'
+    )
       ? baseDecision.transitionType
       : pickCreativeAlternative(
-          eligible.map((s) => s.name),
-          recentStrategies
+          fallbackPool.map((s) => s.name),
+          recentStrategies,
+          Math.abs(Math.round(options.seed ?? 0)) + recentStrategies.length
         );
     const spec = getStrategySpec(strategy);
     if (!spec.isCleanCut && vocalReport.verdict === 'rejected') continue;
+
+    const planTargetPlaybackRate =
+      strategy === 'tempo_bridge' ||
+      (isBeatmatchedStrategyType(strategy) && diffRatio <= MAX_BEATMATCH_RATIO)
+        ? pair.targetPlaybackRate
+        : 1;
 
     const noveltyIdx = recentStrategies.indexOf(strategy);
     const noveltyScore =
@@ -1329,7 +1365,7 @@ export function selectBestTransitionPlan(params: {
       toDeck: options.toDeck ?? 'B',
       startAtSec: pair.outgoingStartSec,
       durationSec: pair.durationSec,
-      targetPlaybackRate: pair.targetPlaybackRate,
+      targetPlaybackRate: planTargetPlaybackRate,
       echoDelaySec,
       vocalCollisionProb: vocalReport.probability,
       deferredStartProgress: getDeferredProgressForPlan(strategy),
@@ -1348,7 +1384,7 @@ export function selectBestTransitionPlan(params: {
       bars: pair.bars,
       durationSec: pair.durationSec,
       strategy,
-      targetPlaybackRate: pair.targetPlaybackRate,
+      targetPlaybackRate: planTargetPlaybackRate,
       pitchLock: strategy !== 'vinyl_brake' && strategy !== 'backspin_cut',
       score: breakdown,
       vocalCollisionProbability: vocalReport.probability,

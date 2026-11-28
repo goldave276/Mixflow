@@ -176,17 +176,17 @@ describe('autoMixBot Facade & ±6% Beatmatch Engine', () => {
     expect(echoMid.outGain).toBeGreaterThan(0.5);
     expect(echoMid.inGain).toBeGreaterThan(0.5);
 
-    // Démarrage différé sur stratégies d'impact (10 techniques créatives — recalibré v10 sans temps mort)
-    expect(getDeferredIncomingStartProgress('echo_out')).toBe(0.32);
-    expect(getDeferredIncomingStartProgress('wash_out')).toBe(0.38);
-    expect(getDeferredIncomingStartProgress('echo_freeze_throw')).toBe(0.38);
-    expect(getDeferredIncomingStartProgress('instant_cut')).toBe(0.45);
-    expect(getDeferredIncomingStartProgress('vinyl_brake')).toBe(0.44);
-    expect(getDeferredIncomingStartProgress('riser_drop')).toBe(0.44);
-    expect(getDeferredIncomingStartProgress('rhythmic_gate')).toBe(0.44);
-    expect(getDeferredIncomingStartProgress('backspin_cut')).toBe(0.44);
-    expect(getDeferredIncomingStartProgress('half_time_drop')).toBe(0.46);
-    expect(getDeferredIncomingStartProgress('stutter_drop')).toBe(0.54);
+    // Démarrage différé sur stratégies d'impact (aligné exactement sur l'ouverture d'inGain dans transitionCurves.ts)
+    expect(getDeferredIncomingStartProgress('echo_out')).toBe(0.38);
+    expect(getDeferredIncomingStartProgress('wash_out')).toBe(0.48);
+    expect(getDeferredIncomingStartProgress('echo_freeze_throw')).toBe(0.48);
+    expect(getDeferredIncomingStartProgress('instant_cut')).toBe(0.5);
+    expect(getDeferredIncomingStartProgress('vinyl_brake')).toBe(0.52);
+    expect(getDeferredIncomingStartProgress('riser_drop')).toBe(0.54);
+    expect(getDeferredIncomingStartProgress('rhythmic_gate')).toBe(0.54);
+    expect(getDeferredIncomingStartProgress('backspin_cut')).toBe(0.56);
+    expect(getDeferredIncomingStartProgress('half_time_drop')).toBe(0.58);
+    expect(getDeferredIncomingStartProgress('stutter_drop')).toBe(0.66);
     expect(getDeferredIncomingStartProgress('sub_swap_sculpt')).toBe(0);
     expect(getDeferredIncomingStartProgress('beatmatch_blend')).toBe(0);
     expect(getDeferredIncomingStartProgress('filter_sweep')).toBe(0);

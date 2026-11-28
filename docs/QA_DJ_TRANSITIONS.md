@@ -11,11 +11,12 @@ Ce document consigne la grille d’évaluation audio manuelle (§13 de `docs/PLA
 | Lot 3 (`28/11`) | 7 | 0 | 7 | Suppression du cyclage sur 3 presets et des entrées systématiques à `0 s` via l’historique LRU à 10 coups, les recettes procédurales `CreativeRecipe` et la détection groove-B (`ANALYSIS_VERSION = 9`). |
 | Lot 4 (`28/11`, post-v9) | 10 | 0 | 10 | Correction déclenchement précoce (`0.60–0.69` → `0.74–0.93` en vrai outro), détection `mixInSec` sur 2 mesures (`<= 36 s`) pour supprimer `entrySec = 0`, gating EDM agressif (`danceAvg < 0.55`), resserrement des fenêtres (`4–10 s`) et `ANALYSIS_VERSION = 10` (17 lignes exportées, 7 pré-v9 + 10 uniques v9). |
 | Lot 5 (`28/11`, v10) | 5 | 0 | 5 | Confirmation v10 (`0` `wrong_strategy`, `0` `vocal_clash`, 5 stratégies musicales distinctes) ; ajout des 8 tags directionnels (`A/B trop tôt/tard`, `fenêtre courte/longue`, `début/fin mauvais`) et resserrement de `selectBestTransitionPlan` (plafond outro `88 %`, durée `[4.8..8.8 s]` en impact, priorité groove vs `post_silence`). |
-| **Total cumulé** | **73** | **10** | **63** | **73 / 150** annotations réelles uniques collectées. |
+| Lot 6 (`28/11`, v10.1) | 51 | 9 | 42 | Outro `74–88 %` validé (`0` `trigger_a_early/late`, `0` `window_too_long`) ; correctifs v11 sur les 4 défauts restants : rampe retour `playbackRate -> 1.0` systématique (`bad_bpm_sync_out`), synchronisation exacte du démarrage B sur `inGain` + extinction des queues echo/reverb à `p >= 0.96` (`bad_transition_end`), élargissement fenêtres `>= 8 s` (`window_too_short`), exclusion `crossfade` auto & relief DJ (`too_simple`). |
+| **Total cumulé** | **124** | **19** | **105** | **124 / 150** annotations réelles uniques collectées. |
 
 ### État de la porte IA / ONNX (Étape 12)
 - **Seuil requis** : `>= 150` transitions réelles annotées (dont `>= 30` `bad`).
-- **État actuel** : **73 / 150** (`10 good`, `63 bad`).
+- **État actuel** : **124 / 150** (`19 good`, `105 bad`) — reste **26** transitions avant entraînement.
 - **Décision** : l’entraînement Python/ONNX reste **volontairement bloqué** jusqu’à atteindre au moins 150 retours terrain annotés ; `mlPredictor.ts` demeure uniquement assistif en lecture de profil.
 
 ---

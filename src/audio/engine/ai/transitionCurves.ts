@@ -31,13 +31,13 @@ function applyRecipeMorph(
   let outGain = pt.outGain;
   let inGain = pt.inGain;
 
-  // Modulation de résonance procédurale selon l'ADN de la transition (plafonnée pour éviter toute stridence)
+  // Modulation de résonance procédurale selon l'ADN de la transition (résonance musicale maîtrisée)
   if (outFilterQ > 0.75) {
     const maxQ =
       transitionType === 'wash_out' ||
       transitionType === 'filter_sweep' ||
       transitionType === 'echo_freeze_throw'
-        ? 2.6
+        ? 3.4
         : 5.8;
     outFilterQ = Number(
       clamp(0.707 + (outFilterQ - 0.707) * recipe.resonanceIntensity, 0.707, maxQ).toFixed(2)
@@ -183,11 +183,13 @@ export function computeDspAutomation(
         ...flatBase,
         outGain: Number((0.58 * (1 - smoothStep(r))).toFixed(4)),
         inGain: 1,
-        outHpfHz: Number((340 + r * 610).toFixed(1)),
+        outHpfHz: Number((340 + r * 520).toFixed(1)),
+        outFilterQ: Number((0.707 + 0.9 * Math.sin(r * Math.PI)).toFixed(2)),
         outMidDb: Number((-9 - r * 5).toFixed(2)),
         outHighDb: Number((-7 * r).toFixed(2)),
-        outEchoSend: p >= 0.72 && p <= 0.94 ? 0.25 : 0,
-        outReverbSend: p >= 0.75 ? Number((0.18 * (1 - r)).toFixed(3)) : 0,
+        outEchoSend: p >= 0.72 && p <= 0.88 ? 0.25 : 0,
+        outEchoFeedback: 0.45,
+        outReverbSend: p >= 0.72 ? Number((0.2 * (1 - r)).toFixed(3)) : 0,
       });
     }
 
@@ -212,6 +214,7 @@ export function computeDspAutomation(
           inGain: Number((0.68 + 0.32 * s).toFixed(4)),
           outHpfHz: Number((20 + s * 320).toFixed(1)),
           inHpfHz: Number((320 - s * 300).toFixed(1)),
+          outFilterQ: Number((0.707 + 0.8 * s).toFixed(2)),
           outMidDb: Number((-10 * s).toFixed(2)),
           inMidDb: Number((-9 * (1 - s)).toFixed(2)),
           outLowDb: Number((-10 * s).toFixed(2)),
@@ -223,10 +226,13 @@ export function computeDspAutomation(
         ...flatBase,
         outGain: Number((0.56 * (1 - smoothStep(r))).toFixed(4)),
         inGain: 1,
-        outHpfHz: Number((340 + r * 560).toFixed(1)),
+        outHpfHz: Number((340 + r * 480).toFixed(1)),
+        outFilterQ: Number((1.5 - 0.7 * r).toFixed(2)),
         outMidDb: -10,
         outLowDb: -10,
-        outReverbSend: p >= 0.75 ? Number((0.16 * (1 - r)).toFixed(3)) : 0,
+        outEchoSend: p <= 0.9 ? Number((0.22 * (1 - r)).toFixed(3)) : 0,
+        outEchoFeedback: 0.42,
+        outReverbSend: p >= 0.72 ? Number((0.18 * (1 - r)).toFixed(3)) : 0,
       });
     }
 
@@ -276,6 +282,7 @@ export function computeDspAutomation(
           inGain: Number(Math.sin(r * Math.PI * 0.5).toFixed(4)),
           outHpfHz: Number((900 + r * 800).toFixed(1)),
           inHpfHz: Number((180 - r * 160).toFixed(1)),
+          inLpfHz: Number((2200 + r * 14500).toFixed(1)),
           outFilterQ: 2.2,
           outMidDb: Number((-3 - r * 6).toFixed(2)),
           outHighDb: Number((-5 * r).toFixed(2)),
@@ -283,28 +290,36 @@ export function computeDspAutomation(
           outEchoFeedback: 0.52,
         });
       }
+      const tail = clamp((p - 0.62) / 0.34, 0, 1);
       return {
         ...flatBase,
         outGain: 0,
         inGain: 1,
+        inLpfHz: Number(clamp(16700 + tail * 3300, 16700, 20000).toFixed(1)),
         outHpfHz: 1800,
         outMidDb: -10,
         outHighDb: -8,
+        outEchoFeedback: Number((0.45 * (1 - smoothStep(tail))).toFixed(3)),
       };
     }
 
     case 'reverb_tail': {
-      // Fondu égal-puissance velouté avec queue de réverbération maîtrisée en cloche
+      // Fondu sculpté LPF chaleureux + écho doux + bloom HPF entrant sans coupure finale
       const s = smoothStep(p);
       return applyVoiceDucking({
         ...flatBase,
         outGain: Number(Math.cos(s * Math.PI * 0.5).toFixed(4)),
         inGain: Number(Math.sin(s * Math.PI * 0.5).toFixed(4)),
-        outReverbSend: Number((0.58 * Math.sin(p * Math.PI)).toFixed(3)),
-        inReverbSend: Number((0.16 * (1 - s)).toFixed(3)),
+        outLpfHz: Number((20000 - Math.pow(s, 0.75) * 17400).toFixed(1)),
+        inHpfHz: Number((220 - 200 * smoothStep(p / 0.65)).toFixed(1)),
+        outFilterQ: Number((0.707 + 1.2 * Math.sin(p * Math.PI)).toFixed(2)),
+        outReverbSend: Number((0.68 * Math.sin(p * Math.PI)).toFixed(3)),
+        inReverbSend: Number((0.18 * (1 - s)).toFixed(3)),
+        outEchoSend: Number((0.28 * Math.sin(p * Math.PI)).toFixed(3)),
+        outEchoFeedback: 0.44,
         outHpfHz: Number((20 + s * 260).toFixed(1)),
-        outLowDb: Number((-8 * s).toFixed(2)),
-        inLowDb: Number((-8 * (1 - s)).toFixed(2)),
+        outLowDb: Number((-9 * s).toFixed(2)),
+        inLowDb: Number((-9 * (1 - s)).toFixed(2)),
       });
     }
 
@@ -925,5 +940,18 @@ export function computeDspAutomation(
     }
   };
 
-  return applyRecipeMorph(computeBase(), p, transitionType, recipe);
+  const base = computeBase();
+  // Descente propre de toutes les queues d'écho/réverbe sur [0.84..0.96] jusqu'à 0 à p >= 0.96 (zéro coupure nette en fin de transition)
+  if (p > 0.84 && transitionType !== 'no_transition' && transitionType !== 'silence_removal') {
+    const tailFade = p >= 0.96 ? 0 : 1 - smoothStep((p - 0.84) / 0.12);
+    const closedPoint: DspAutomationPoint = {
+      ...base,
+      outEchoSend: Number((base.outEchoSend * tailFade).toFixed(3)),
+      outEchoFeedback: Number((base.outEchoFeedback * tailFade).toFixed(3)),
+      outReverbSend: Number((base.outReverbSend * tailFade).toFixed(3)),
+      inReverbSend: Number((base.inReverbSend * tailFade).toFixed(3)),
+    };
+    return applyRecipeMorph(closedPoint, p, transitionType, recipe);
+  }
+  return applyRecipeMorph(base, p, transitionType, recipe);
 }

@@ -108,6 +108,10 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
   - `src/audio/engine/ai/feedbackDataset.ts` : 10 nouveaux tags actifs (`Transition trop simple`, `Mauvaise synchro BPM sortie`, `A trop tôt/tard`, `B trop tôt/tard`, `Fenêtre courte/longue`, `Début/Fin mauvais`) avec rétrocompatibilité JSONL complète ; notation conservée uniquement en barre haute (`DeckPlayer`).
   - `src/audio/dualDeckEngine.ts`, `src/components/DeckPlayer.tsx`, `src/App.tsx` : bouton `⚡ Écouter transition` (`jumpToPlannedTransition(5)`) préchargeant Deck B et sautant 5 s avant le déclenchement planifié.
   - `src/audio/engine/ai/transitionCandidates.ts` & `decisionEngine.ts` : plafond outro `88 %` (fin `0.74..0.88` au lieu de `0.95`), filtrage durée musicale dans `selectBestTransitionPlan` (`4.8–8.8 s` impact / `6–14.5 s` blend), et pénalité `-12` sur `post_silence` lorsqu'un vrai groove `mix_in` existe.
+- **Correctifs v11 — Lot 6 JSONL (`mixflow-ai-dataset-2026-11-28 (5).jsonl`, +51 uniques `9 👍 / 42 👎` → 124/150)** :
+  - `src/audio/dualDeckEngine.ts` : rampe de retour fluide de `toDeck.audio.playbackRate` vers `1.0` sur `p = [0.55..0.94]` même quand `targetRate === 1` après PLL (zéro snap BPM à la sortie).
+  - `src/audio/engine/ai/decisionEngine.ts`, `autoMixBot.ts`, `strategyRegistry.ts` : alignement exact de `getDeferredProgressForPlan` / `getDeferredIncomingStartProgress` sur `inGain`, `targetPlaybackRate = 1` hors stratégies beatmatch (`<= 6 %` ou `tempo_bridge`), exclusion du fallback `crossfade` auto, et élargissement des fenêtres (`>= 8 s` impact / `10–17.5 s` blend).
+  - `src/audio/engine/ai/transitionCurves.ts` : extinction complète des queues écho/réverbération à `p >= 0.96`, `maxQ = 3.4` sur filtres créatifs et sculpture EQ/filtre enrichie sur `reverb_tail`, `echo_out`, `beatmatch_blend`, `eq_transition`.
 
 ### 27/11/2026 — audit initial
 

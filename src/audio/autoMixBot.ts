@@ -156,19 +156,14 @@ export function computeTargetPlaybackRate(
  * Deck B reste calé à son point d'entrée jusqu'au point de bascule pour zéro temps mort.
  */
 export function getDeferredIncomingStartProgress(strategy: AutoStrategy): number {
-  if (strategy === 'echo_out') return 0.32;
-  if (strategy === 'wash_out' || strategy === 'echo_freeze_throw') return 0.38;
-  if (strategy === 'instant_cut') return 0.45;
-  if (
-    strategy === 'vinyl_brake' ||
-    strategy === 'riser_drop' ||
-    strategy === 'rhythmic_gate' ||
-    strategy === 'backspin_cut'
-  ) {
-    return 0.44;
-  }
-  if (strategy === 'half_time_drop') return 0.46;
-  if (strategy === 'stutter_drop') return 0.54;
+  if (strategy === 'echo_out') return 0.38;
+  if (strategy === 'wash_out' || strategy === 'echo_freeze_throw') return 0.48;
+  if (strategy === 'instant_cut') return 0.5;
+  if (strategy === 'vinyl_brake') return 0.52;
+  if (strategy === 'riser_drop' || strategy === 'rhythmic_gate') return 0.54;
+  if (strategy === 'backspin_cut') return 0.56;
+  if (strategy === 'half_time_drop') return 0.58;
+  if (strategy === 'stutter_drop') return 0.66;
   return 0;
 }
 

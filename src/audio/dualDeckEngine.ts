@@ -1760,10 +1760,41 @@ export class DualDeckEngine {
             if (Math.abs(toDeck.audio.playbackRate - lockedRate) > 0.002) {
               toDeck.audio.playbackRate = lockedRate;
             }
-          } else if (progress >= 0.515 && targetRate !== 1) {
-            const { fromRate, toRate } = computeTempoRampRates(progress, targetRate);
-            toDeck.audio.playbackRate = toRate;
-            fromDeck.audio.playbackRate = fromRate;
+          } else if (progress < 0.55) {
+            const currentToRate = toDeck.audio.playbackRate || 1;
+            if (Math.abs(currentToRate - targetRate) > 0.001) {
+              toDeck.audio.playbackRate = Number(
+                (currentToRate + (targetRate - currentToRate) * 0.25).toFixed(4)
+              );
+            }
+          } else if (targetRate !== 1) {
+            const rampProgress = Math.min(
+              1,
+              0.515 + ((progress - 0.55) / 0.39) * 0.485
+            );
+            const { fromRate, toRate } = computeTempoRampRates(rampProgress, targetRate);
+            toDeck.audio.playbackRate = progress >= 0.94 ? 1 : toRate;
+            fromDeck.audio.playbackRate = curves.outGain > 0.04 ? fromRate : 1;
+          } else {
+            const currentToRate = toDeck.audio.playbackRate || 1;
+            if (Math.abs(currentToRate - 1) > 0.0005) {
+              const t = Math.min(1, Math.max(0, (progress - 0.55) / 0.39));
+              const eased = t * t * (3 - 2 * t);
+              toDeck.audio.playbackRate =
+                progress >= 0.94
+                  ? 1
+                  : Number((currentToRate + (1 - currentToRate) * eased).toFixed(4));
+            }
+          }
+        } else {
+          const currentToRate = toDeck.audio.playbackRate || 1;
+          if (Math.abs(currentToRate - 1) > 0.001 && progress >= 0.55) {
+            const t = Math.min(1, Math.max(0, (progress - 0.55) / 0.39));
+            const eased = t * t * (3 - 2 * t);
+            toDeck.audio.playbackRate =
+              progress >= 0.94
+                ? 1
+                : Number((currentToRate + (1 - currentToRate) * eased).toFixed(4));
           }
         }
       }
