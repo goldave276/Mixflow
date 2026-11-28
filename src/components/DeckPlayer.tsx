@@ -31,6 +31,7 @@ export interface DeckPlayerProps {
   readonly onJumpToTransition: () => Promise<void> | void;
   readonly onGenerateAiPreview: () => Promise<void> | void;
   readonly aiPreview: AudioIntelligencePreview | null;
+  readonly aiPreviewContext: CompletedTransitionContext | null;
   readonly isGeneratingAiPreview: boolean;
   readonly onSeek: (timeSec: number) => void;
   readonly onVolumeChange: (volume: number) => void;
@@ -80,6 +81,7 @@ export function DeckPlayer({
   onJumpToTransition,
   onGenerateAiPreview,
   aiPreview,
+  aiPreviewContext,
   isGeneratingAiPreview,
   onSeek,
   onVolumeChange,
@@ -133,6 +135,9 @@ export function DeckPlayer({
   const lastTransition = engineState.lastCompletedTransition;
   const lastTransitionRecord = lastTransition
     ? (feedbackRecords.find((r) => r.id === lastTransition.transitionId) ?? null)
+    : null;
+  const aiPreviewRecord = aiPreviewContext
+    ? (feedbackRecords.find((r) => r.id === aiPreviewContext.transitionId) ?? null)
     : null;
   const showQuickFeedback =
     lastTransition !== null && dismissedTransitionId !== lastTransition.transitionId;
@@ -282,6 +287,66 @@ export function DeckPlayer({
           </div>
           <audio controls preload="none" src={aiPreview.previewUrl} />
           <small>{aiPreview.selectedProfile}</small>
+          {aiPreviewContext && (
+            <div className="quick-feedback-bar ai-preview-feedback">
+              <div className="quick-feedback-row">
+                <span className="quick-feedback-label">Noter ce Preview IA</span>
+                <div className="quick-feedback-actions">
+                  <button
+                    type="button"
+                    className={`btn btn-secondary btn-sm mode-toggle ${
+                      aiPreviewRecord?.rating === 'good' ? 'active' : ''
+                    }`}
+                    aria-pressed={aiPreviewRecord?.rating === 'good'}
+                    aria-label="Noter le Preview IA comme propre"
+                    onClick={() => onRateTransition(aiPreviewContext, 'good', [])}
+                  >
+                    👍
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-secondary btn-sm mode-toggle ${
+                      aiPreviewRecord?.rating === 'bad' ? 'active' : ''
+                    }`}
+                    aria-pressed={aiPreviewRecord?.rating === 'bad'}
+                    aria-label="Noter le Preview IA comme mauvais"
+                    onClick={() =>
+                      onRateTransition(
+                        aiPreviewContext,
+                        'bad',
+                        aiPreviewRecord?.tags ?? []
+                      )
+                    }
+                  >
+                    👎
+                  </button>
+                </div>
+              </div>
+              {aiPreviewRecord?.rating === 'bad' && (
+                <div className="diag-formats-grid">
+                  {ACTIVE_FEEDBACK_TAGS.map((tag) => {
+                    const active = aiPreviewRecord.tags.includes(tag);
+                    const nextTags = active
+                      ? aiPreviewRecord.tags.filter((item) => item !== tag)
+                      : [...aiPreviewRecord.tags, tag];
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        className={`btn btn-secondary btn-sm mode-toggle ${
+                          active ? 'active' : ''
+                        }`}
+                        aria-pressed={active}
+                        onClick={() => onRateTransition(aiPreviewContext, 'bad', nextTags)}
+                      >
+                        {FEEDBACK_TAG_LABELS[tag]}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 

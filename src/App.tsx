@@ -175,6 +175,8 @@ export function App() {
     readonly TransitionFeedbackRecord[]
   >(() => loadFeedbackRecords());
   const [aiPreview, setAiPreview] = useState<AudioIntelligencePreview | null>(null);
+  const [aiPreviewContext, setAiPreviewContext] =
+    useState<CompletedTransitionContext | null>(null);
   const [isGeneratingAiPreview, setIsGeneratingAiPreview] = useState(false);
   const [isTrainingBackend, setIsTrainingBackend] = useState(false);
   const [backendModelReady, setBackendModelReady] = useState(false);
@@ -327,6 +329,8 @@ export function App() {
     }
     setIsGeneratingAiPreview(true);
     setGlobalError(null);
+    setAiPreview(null);
+    setAiPreviewContext(null);
     try {
       const [blobA, blobB] = await Promise.all([
         readAudioBlob(currentEntry.asset.opfsPath),
@@ -343,7 +347,7 @@ export function App() {
             normalizeTrackLabel(record.fromLabel) === normalizeTrackLabel(currentEntry.title) &&
             normalizeTrackLabel(record.toLabel) === normalizeTrackLabel(nextEntry.title)
         );
-      const currentDecisionContext = engineState.transition
+      const previewContext = engineState.transition
         ? extractTransitionContext({
             transitionId: `preview_${currentEntry.itemId}_${nextEntry.itemId}`,
             fromLabel: currentEntry.title,
@@ -355,7 +359,7 @@ export function App() {
             plan: engineState.transition,
           })
         : null;
-      const predictionContext = currentDecisionContext ?? feedbackContext;
+      const predictionContext = previewContext ?? feedbackContext;
       if (backendModelReady && predictionContext) {
         try {
           const prediction = await audioIntelligenceClient.predictTransitionFeedback(
@@ -375,6 +379,7 @@ export function App() {
         preferenceGoodProbability,
       });
       setAiPreview(preview);
+      setAiPreviewContext(previewContext);
     } catch (error) {
       setGlobalError(
         error instanceof Error
@@ -994,6 +999,7 @@ export function App() {
           onJumpToTransition={() => engine.jumpToPlannedTransition(5)}
           onGenerateAiPreview={() => void handleGenerateAiPreview()}
           aiPreview={aiPreview}
+          aiPreviewContext={aiPreviewContext}
           isGeneratingAiPreview={isGeneratingAiPreview}
           onSeek={(t) => engine.seekActive(t)}
           onVolumeChange={handleVolumeChange}
