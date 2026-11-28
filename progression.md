@@ -53,6 +53,17 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
 
 ## Journal
 
+### 28/11/2026 — plan d’exécution DJ Brain pour Gemini
+
+- Création de `docs/PLAN_GEMINI_DJ_BRAIN.md`.
+- Le document détaille l’architecture cible, les contrats de plan, les commandes DJ, la sélection des fenêtres A/B, la détection de collision vocale, le scoring, l’exécution double deck, les tests, la QA audio et le seuil avant IA entraînée.
+- **Étape 1 (Baseline DJ Brain vérifié)** :
+  - `npm run typecheck` : OK (`tsc --noEmit`, `0` erreur).
+  - `npm test` : **14 fichiers / 95 tests** verts.
+  - `npm run build` : OK (`vite build`, `dist/assets/index-CYoBqV6J.js` `353.80 kB`).
+  - `TransitionType` (`src/audio/engine/types.ts`) : **24 stratégies** déclarées, `0` échec préexistant.
+- Aucun code applicatif modifié.
+
 ### 27/11/2026 — audit initial
 
 - Inspection du dépôt et de l’architecture existante.
