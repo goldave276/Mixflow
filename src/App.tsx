@@ -418,46 +418,68 @@ export function App() {
     setGlobalError(null);
     try {
       const directResult = await audioIntelligenceClient.trainTransitionFeedback(feedbackRecords);
-      const embeddingCache = new Map<string, Promise<readonly number[] | null>>();
-      const loadEmbedding = (entry: QueueEntry): Promise<readonly number[] | null> => {
-        const key = entry.asset.assetId;
-        const cached = embeddingCache.get(key);
-        if (cached) return cached;
-        const pending = readAudioBlob(entry.asset.opfsPath)
-          .then((blob) => {
-            if (!blob) return null;
-            return audioIntelligenceClient.analyzeBlob(blob, {
-              includeEmbedding: true,
-              fileName: entry.asset.fileName,
-            });
-          })
-          .then((result) => result?.embedding ?? null)
-          .catch(() => null);
-        embeddingCache.set(key, pending);
-        return pending;
-      };
-
-      const pairExamples: PairPreferenceExample[] = [];
+      // A feedback row is not necessarily a distinct usable audio pair. Do
+      // this cheap local check before loading CLAP on the backend: CLAP is the
+      // expensive part and can exhaust the memory of a small Render instance.
+      const matchedPairsByKey = new Map<
+        string,
+        { readonly record: (typeof feedbackRecords)[number]; readonly from: QueueEntry; readonly to: QueueEntry }
+      >();
       for (const record of feedbackRecords) {
         const from = findQueueEntryByLabel(record.fromLabel, queueEntries);
         const to = findQueueEntryByLabel(record.toLabel, queueEntries);
         if (!from || !to) continue;
-        const [leftEmbedding, rightEmbedding] = await Promise.all([
-          loadEmbedding(from),
-          loadEmbedding(to),
-        ]);
-        if (!leftEmbedding || !rightEmbedding) continue;
-        pairExamples.push({ leftEmbedding, rightEmbedding, label: record.rating });
+        matchedPairsByKey.set(`${from.asset.assetId}:${to.asset.assetId}`, { record, from, to });
       }
 
-      let audioModelMessage = 'modèle audio non entraîné (paires audio insuffisantes)';
-      if (
-        pairExamples.length >= 4 &&
-        pairExamples.some((example) => example.label === 'good') &&
-        pairExamples.some((example) => example.label === 'bad')
-      ) {
-        const audioResult = await audioIntelligenceClient.trainPreferences(pairExamples);
-        audioModelMessage = `CLAP ${audioResult.examples} paires`;
+      const matchedPairs = [...matchedPairsByKey.values()];
+      const hasGoodPair = matchedPairs.some(({ record }) => record.rating === 'good');
+      const hasBadPair = matchedPairs.some(({ record }) => record.rating === 'bad');
+      const canTrainClap = matchedPairs.length >= 4 && hasGoodPair && hasBadPair;
+      let audioModelMessage = canTrainClap
+        ? `CLAP en préparation (${matchedPairs.length} paires audio distinctes)`
+        : `CLAP ignoré (${matchedPairs.length}/4 paires audio distinctes disponibles)`;
+
+      if (canTrainClap) {
+        const embeddingCache = new Map<string, Promise<readonly number[] | null>>();
+        const loadEmbedding = (entry: QueueEntry): Promise<readonly number[] | null> => {
+          const key = entry.asset.assetId;
+          const cached = embeddingCache.get(key);
+          if (cached) return cached;
+          const pending = readAudioBlob(entry.asset.opfsPath)
+            .then((blob) => {
+              if (!blob) return null;
+              return audioIntelligenceClient.analyzeBlob(blob, {
+                includeEmbedding: true,
+                fileName: entry.asset.fileName,
+              });
+            })
+            .then((result) => result?.embedding ?? null)
+            .catch(() => null);
+          embeddingCache.set(key, pending);
+          return pending;
+        };
+
+        const pairExamples: PairPreferenceExample[] = [];
+        for (const { record, from, to } of matchedPairs) {
+          const [leftEmbedding, rightEmbedding] = await Promise.all([
+            loadEmbedding(from),
+            loadEmbedding(to),
+          ]);
+          if (!leftEmbedding || !rightEmbedding) continue;
+          pairExamples.push({ leftEmbedding, rightEmbedding, label: record.rating });
+        }
+
+        if (
+          pairExamples.length >= 4 &&
+          pairExamples.some((example) => example.label === 'good') &&
+          pairExamples.some((example) => example.label === 'bad')
+        ) {
+          const audioResult = await audioIntelligenceClient.trainPreferences(pairExamples);
+          audioModelMessage = `CLAP ${audioResult.examples} paires`;
+        } else {
+          audioModelMessage = `CLAP ignoré (${pairExamples.length}/4 paires audio analysées)`;
+        }
       }
 
       setBackendModelReady(true);
