@@ -9,6 +9,12 @@ export type TransitionType =
   | 'vinyl_brake'
   | 'stutter_drop'
   | 'tempo_bridge'
+  | 'riser_drop'
+  | 'rhythmic_gate'
+  | 'half_time_drop'
+  | 'backspin_cut'
+  | 'sub_swap_sculpt'
+  | 'echo_freeze_throw'
   | 'crossfade'
   | 'energy_lift'
   | 'energy_drop'
@@ -126,6 +132,17 @@ export interface LoopWindow {
   readonly endSec: number;
 }
 
+export interface CreativeRecipe {
+  readonly filterStyle: 'hpf_sweep' | 'lpf_dive' | 'bandpass_radio' | 'dual_scissor';
+  readonly echoDivision: 0.25 | 0.375 | 0.5 | 0.75;
+  readonly resonanceIntensity: number;
+  readonly airPocketWidth: 0 | 0.05 | 0.08;
+  readonly riserIntensity: number;
+  readonly gateBeats: 0.25 | 0.5;
+  readonly entryFlavor: 'groove_slam' | 'radio_tease' | 'filter_bloom' | 'sub_impact';
+  readonly signatureLabel: string;
+}
+
 export interface AutoMixDecision {
   readonly transitionType: TransitionType;
   readonly bars: number;
@@ -137,6 +154,7 @@ export interface AutoMixDecision {
   readonly semitoneShift: -1 | 0 | 1;
   readonly echoDelaySec: number;
   readonly loopWindow?: LoopWindow;
+  readonly recipe?: CreativeRecipe;
   readonly score: TransitionScoreBreakdown;
   readonly vocalCollisionProb: number;
   readonly confidence: number;
@@ -168,4 +186,7 @@ export interface DspAutomationPoint {
   readonly outPreservesPitch: boolean;
   readonly loopActive: boolean;
   readonly stutterDivision: 0 | 1 | 2 | 4;
+  readonly riserGain: number;
+  readonly riserFreqHz: number;
+  readonly subImpactTrigger: boolean;
 }

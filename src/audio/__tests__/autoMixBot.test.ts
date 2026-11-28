@@ -176,16 +176,22 @@ describe('autoMixBot Facade & ±6% Beatmatch Engine', () => {
     expect(echoMid.outGain).toBeGreaterThan(0.5);
     expect(echoMid.inGain).toBeGreaterThan(0.5);
 
-    // Démarrage différé sur stratégies d'impact (wash_out, vinyl_brake, stutter_drop, echo_out, instant_cut)
+    // Démarrage différé sur stratégies d'impact (10 techniques créatives)
     expect(getDeferredIncomingStartProgress('echo_out')).toBe(0.38);
     expect(getDeferredIncomingStartProgress('wash_out')).toBe(0.48);
+    expect(getDeferredIncomingStartProgress('echo_freeze_throw')).toBe(0.48);
     expect(getDeferredIncomingStartProgress('instant_cut')).toBe(0.5);
-    expect(getDeferredIncomingStartProgress('vinyl_brake')).toBe(0.62);
+    expect(getDeferredIncomingStartProgress('vinyl_brake')).toBe(0.52);
+    expect(getDeferredIncomingStartProgress('riser_drop')).toBe(0.54);
+    expect(getDeferredIncomingStartProgress('rhythmic_gate')).toBe(0.54);
+    expect(getDeferredIncomingStartProgress('backspin_cut')).toBe(0.56);
+    expect(getDeferredIncomingStartProgress('half_time_drop')).toBe(0.58);
     expect(getDeferredIncomingStartProgress('stutter_drop')).toBe(0.66);
+    expect(getDeferredIncomingStartProgress('sub_swap_sculpt')).toBe(0);
     expect(getDeferredIncomingStartProgress('beatmatch_blend')).toBe(0);
     expect(getDeferredIncomingStartProgress('filter_sweep')).toBe(0);
 
-    // Courbes créatives v8 : Q résonant, vinyl_brake pitch OFF + ralentissement, stutter_drop subdivisions
+    // Courbes créatives v8/v9 : Q résonant, vinyl_brake, backspin_cut, half_time_drop, riser_drop, sub_swap_sculpt
     const washPeak = computeTransitionCurves(0.45, 'wash_out');
     expect(washPeak.outFilterQ).toBeGreaterThan(2.5);
     expect(washPeak.outEchoSend).toBeGreaterThan(0.5);
@@ -194,6 +200,23 @@ describe('autoMixBot Facade & ±6% Beatmatch Engine', () => {
     const brakeMid = computeTransitionCurves(0.52, 'vinyl_brake');
     expect(brakeMid.outPreservesPitch).toBe(false);
     expect(brakeMid.outRateMultiplier).toBeLessThan(0.75);
+
+    const backspinPeak = computeTransitionCurves(0.48, 'backspin_cut');
+    expect(backspinPeak.outPreservesPitch).toBe(false);
+    expect(backspinPeak.outRateMultiplier).toBeGreaterThan(1.3);
+
+    const halfTimeSlow = computeTransitionCurves(0.45, 'half_time_drop');
+    expect(halfTimeSlow.outPreservesPitch).toBe(true);
+    expect(halfTimeSlow.outRateMultiplier).toBeLessThan(0.85);
+
+    const riserBuild = computeTransitionCurves(0.4, 'riser_drop');
+    const riserSlam = computeTransitionCurves(0.56, 'riser_drop');
+    expect(riserBuild.riserGain).toBeGreaterThan(0.05);
+    expect(riserSlam.subImpactTrigger).toBe(true);
+
+    const radioTease = computeTransitionCurves(0.3, 'sub_swap_sculpt');
+    expect(radioTease.inHpfHz).toBeGreaterThan(700);
+    expect(radioTease.inLpfHz).toBeLessThan(6000);
 
     expect(computeTransitionCurves(0.15, 'stutter_drop').stutterDivision).toBe(1);
     expect(computeTransitionCurves(0.38, 'stutter_drop').stutterDivision).toBe(2);

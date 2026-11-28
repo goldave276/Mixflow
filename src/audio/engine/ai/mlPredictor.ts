@@ -192,10 +192,54 @@ export function predictBestTransition(
       {
         type: 'tempo_bridge',
         score:
-          (diffRatio > 0.06 && diffRatio <= 0.125 ? 2.3 : -2.2) +
+          (diffRatio > 0.06 && diffRatio <= 0.14 ? 2.3 : -2.2) +
           camelotCompat * 0.8 +
           danceAvg * 0.9 -
           vocalCollision * 1.1,
+      },
+      {
+        type: 'riser_drop',
+        score:
+          (diffRatio > 0.1 ? 2.1 : 0.8) +
+          vocalCollision * 1.3 +
+          danceAvg * 0.9 -
+          acousticAvg * 1.2,
+      },
+      {
+        type: 'rhythmic_gate',
+        score:
+          danceAvg * 1.4 +
+          (fromMir.bpmConfidence >= 0.2 ? 1.0 : -0.8) -
+          acousticAvg * 1.1,
+      },
+      {
+        type: 'half_time_drop',
+        score:
+          (diffRatio > 0.08 ? 1.8 : 0.4) +
+          (dynamicAvg >= 8 ? 0.8 : 0) -
+          acousticAvg * 0.7,
+      },
+      {
+        type: 'backspin_cut',
+        score:
+          (diffRatio > 0.12 ? 2.0 : 0.5) +
+          vocalCollision * 1.2 -
+          acousticAvg * 1.0,
+      },
+      {
+        type: 'sub_swap_sculpt',
+        score:
+          (diffRatio <= 0.14 ? 1.7 : 0.5) +
+          danceAvg * 1.1 +
+          (1 - camelotCompat) * 0.8 -
+          acousticAvg * 0.9,
+      },
+      {
+        type: 'echo_freeze_throw',
+        score:
+          vocalCollision * 1.8 +
+          (diffRatio > 0.06 ? 1.7 : 0.9) -
+          acousticAvg * 0.6,
       },
       {
         type: 'crossfade',

@@ -339,20 +339,37 @@ export function analyzeTrackStructure(
       Math.min(numBars - 1, Math.floor((introStartSec - firstBeatSec) / safeBarSec))
     );
     const firstFeature = barFeatures[firstBar];
-    const maxMixInTime = Math.min(18, safeDuration * 0.16);
+    const maxMixInTime = Math.min(24, safeDuration * 0.18);
     const startsWithBeat =
       firstFeature !== undefined &&
-      firstFeature.bassRms >= bodyBass * 0.55 &&
-      firstFeature.totalRms >= bodyTotal * 0.5;
+      firstFeature.bassRms >= bodyBass * 0.72 &&
+      firstFeature.totalRms >= bodyTotal * 0.72;
 
     if (!startsWithBeat) {
+      let bestFallbackBar = -1;
+      let bestFallbackScore = 0;
       for (let b = firstBar + 1; b < numBars; b++) {
         const bf = barFeatures[b];
         if (!bf || bf.startSec > maxMixInTime) break;
-        if (bf.bassRms >= bodyBass * 0.55 && bf.totalRms >= bodyTotal * 0.5) {
+        if (bf.bassRms >= bodyBass * 0.68 && bf.totalRms >= bodyTotal * 0.65) {
           mixInSec = Number(Math.max(introStartSec, bf.startSec).toFixed(2));
+          bestFallbackBar = -1;
           break;
         }
+        const prev = barFeatures[b - 1];
+        const jump = prev
+          ? (bf.bassRms - prev.bassRms) / Math.max(1e-4, bodyBass) +
+            (bf.totalRms - prev.totalRms) / Math.max(1e-4, bodyTotal)
+          : 0;
+        if (bf.bassRms >= bodyBass * 0.5 && jump > bestFallbackScore) {
+          bestFallbackScore = jump;
+          bestFallbackBar = b;
+        }
+      }
+      if (bestFallbackBar >= 0 && barFeatures[bestFallbackBar]) {
+        mixInSec = Number(
+          Math.max(introStartSec, barFeatures[bestFallbackBar]!.startSec).toFixed(2)
+        );
       }
     }
   }

@@ -160,6 +160,11 @@ export class DualDeckEngine {
   private masterAnalyser: AnalyserNode | null = null;
   private masterGain: GainNode | null = null;
   private sharedReverbConvolver: ConvolverNode | null = null;
+  private sharedNoiseBuffer: AudioBuffer | null = null;
+  private riserFilter: BiquadFilterNode | null = null;
+  private riserGainNode: GainNode | null = null;
+  private activeRiserSource: AudioBufferSourceNode | null = null;
+  private subImpactFired = false;
 
   private masterVolume: number;
   private shuffle: boolean;
@@ -289,6 +294,11 @@ export class DualDeckEngine {
       this.masterAnalyser = null;
       this.masterGain = null;
       this.sharedReverbConvolver = null;
+      this.sharedNoiseBuffer = null;
+      this.riserFilter = null;
+      this.riserGainNode = null;
+      this.activeRiserSource = null;
+      this.subImpactFired = false;
       this.resetDeckAudioNodes(this.deckA);
       this.resetDeckAudioNodes(this.deckB);
     }
@@ -319,6 +329,24 @@ export class DualDeckEngine {
       convolver.buffer = createStudioReverbBuffer(this.ctx, 2.4);
       convolver.connect(compressor);
 
+      // Chaîne légère Noise Riser passe-bande pour les transitions d'impact (zéro fichier externe)
+      const noiseLen = Math.max(1024, Math.floor(this.ctx.sampleRate * 2));
+      const noiseBuf = this.ctx.createBuffer(1, noiseLen, this.ctx.sampleRate);
+      const noiseData = noiseBuf.getChannelData(0);
+      let seed = 0x517cc1b7;
+      for (let i = 0; i < noiseLen; i++) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        noiseData[i] = (seed / 0xffffffff) * 2 - 1;
+      }
+      const riserFilter = this.ctx.createBiquadFilter();
+      riserFilter.type = 'bandpass';
+      riserFilter.frequency.value = 400;
+      riserFilter.Q.value = 3.2;
+      const riserGain = this.ctx.createGain();
+      riserGain.gain.value = 0;
+      riserFilter.connect(riserGain);
+      riserGain.connect(compressor);
+
       // Volume utilisateur après l'analyser : le spectre reste lisible même à bas volume.
       const masterGain = this.ctx.createGain();
       masterGain.gain.value = this.masterVolume * this.masterVolume;
@@ -333,6 +361,9 @@ export class DualDeckEngine {
       this.masterAnalyser = analyser;
       this.masterGain = masterGain;
       this.sharedReverbConvolver = convolver;
+      this.sharedNoiseBuffer = noiseBuf;
+      this.riserFilter = riserFilter;
+      this.riserGainNode = riserGain;
 
       this.wireDeckNodes(this.deckA, this.ctx, compressor);
       this.wireDeckNodes(this.deckB, this.ctx, compressor);
@@ -758,10 +789,61 @@ export class DualDeckEngine {
     this.emitState(true);
   }
 
+  private stopRiserAndFx(): void {
+    if (this.activeRiserSource) {
+      try {
+        this.activeRiserSource.stop();
+      } catch {
+        // Déjà arrêté
+      }
+      this.activeRiserSource.disconnect();
+      this.activeRiserSource = null;
+    }
+    if (this.riserGainNode && this.ctx) {
+      this.riserGainNode.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02);
+    }
+    this.subImpactFired = false;
+  }
+
+  private ensureRiserRunning(): void {
+    if (!this.ctx || !this.sharedNoiseBuffer || !this.riserFilter || this.activeRiserSource) {
+      return;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.sharedNoiseBuffer;
+    src.loop = true;
+    src.connect(this.riserFilter);
+    src.start();
+    this.activeRiserSource = src;
+  }
+
+  private triggerSubImpact(): void {
+    if (!this.ctx || !this.masterCompressor || this.subImpactFired) return;
+    this.subImpactFired = true;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(95, now);
+    osc.frequency.exponentialRampToValueAtTime(42, now + 0.35);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.22, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.38);
+    osc.connect(gain);
+    gain.connect(this.masterCompressor);
+    osc.onended = () => {
+      osc.disconnect();
+      gain.disconnect();
+    };
+    osc.start(now);
+    osc.stop(now + 0.4);
+  }
+
   /** Arrêt complet : annule toute transition, décharge le deck entrant, remet à 0. */
   public stop(): void {
     this.playbackEpoch++;
     this.stopLoop();
+    this.stopRiserAndFx();
     this.transitionActive = false;
     this.transitionIncomingStarted = false;
     this.transitionIncomingStarting = false;
@@ -793,6 +875,7 @@ export class DualDeckEngine {
 
     this.playbackEpoch++;
     this.errorMsg = null;
+    this.stopRiserAndFx();
     this.transitionActive = false;
     this.transitionIncomingStarted = false;
     this.transitionIncomingStarting = false;
@@ -909,6 +992,7 @@ export class DualDeckEngine {
     // Seek pendant une transition : annuler proprement le deck entrant pour éviter toute désynchro.
     if (this.transitionActive || this.isStartingTransition) {
       this.playbackEpoch++;
+      this.stopRiserAndFx();
       this.transitionActive = false;
       this.transitionIncomingStarted = false;
       this.transitionIncomingStarting = false;
@@ -1116,13 +1200,15 @@ export class DualDeckEngine {
       const initialCurves = computeTransitionCurves(
         0,
         plan.strategy,
-        plan.vocalCollisionProb ?? 0
+        plan.vocalCollisionProb ?? 0,
+        plan.recipe
       );
       const now = this.ctx.currentTime;
-      const echoDelay = computeEchoDelaySec(fromDeck.entry?.asset.analysis?.bpm, 0.5);
+      const echoDelay = plan.echoDelaySec || computeEchoDelaySec(fromDeck.entry?.asset.analysis?.bpm, 0.5);
       const toTrim =
         nextEntry.asset.analysis?.mir?.loudness.recommendedTrimGain ?? 1;
 
+      this.subImpactFired = false;
       fromDeck.delayNode?.delayTime.setValueAtTime(echoDelay, now);
       fromDeck.echoFeedbackGain?.gain.cancelScheduledValues(now);
       fromDeck.echoFeedbackGain?.gain.setValueAtTime(initialCurves.outEchoFeedback, now);
@@ -1252,7 +1338,8 @@ export class DualDeckEngine {
     }
 
     // Basculer activeDeckId avant resetDeckProcessing pour réappliquer userFx sur le nouveau deck actif.
-    this.recentStrategies = [completedPlan.strategy, ...this.recentStrategies].slice(0, 3);
+    this.stopRiserAndFx();
+    this.recentStrategies = [completedPlan.strategy, ...this.recentStrategies].slice(0, 10);
     this.stutterAnchorSec = null;
     this.activeDeckId = incomingDeck.deckId;
     this.unloadDeck(outgoingDeck);
@@ -1372,7 +1459,8 @@ export class DualDeckEngine {
       const curves = computeTransitionCurves(
         progress,
         this.plannedTransition.strategy,
-        this.plannedTransition.vocalCollisionProb ?? 0
+        this.plannedTransition.vocalCollisionProb ?? 0,
+        this.plannedTransition.recipe
       );
 
       // Démarrage différé de Deck B (echo_out / instant_cut) pile sur le point de bascule
@@ -1416,12 +1504,29 @@ export class DualDeckEngine {
       fromDeck.reverbSendGain?.gain.setTargetAtTime(curves.outReverbSend, now, 0.03);
       toDeck.reverbSendGain?.gain.setTargetAtTime(curves.inReverbSend, now, 0.03);
 
-      // Frein platine vinyle temps réel (vinyl_brake)
-      if (this.plannedTransition.strategy === 'vinyl_brake') {
+      // Synthèse Riser passe-bande & Sub-Bass Impact boom pour les drops d'enchaînement
+      if (curves.riserGain > 0.002) {
+        this.ensureRiserRunning();
+        this.riserFilter?.frequency.setTargetAtTime(curves.riserFreqHz, now, 0.025);
+        this.riserGainNode?.gain.setTargetAtTime(curves.riserGain, now, 0.025);
+      } else if (this.riserGainNode) {
+        this.riserGainNode.gain.setTargetAtTime(0, now, 0.02);
+      }
+      if (curves.subImpactTrigger && !this.subImpactFired) {
+        this.triggerSubImpact();
+      }
+
+      // Variation dynamique de vitesse/pitch temps réel (vinyl_brake, half_time_drop, backspin_cut)
+      const currentStrategy = this.plannedTransition.strategy;
+      if (
+        currentStrategy === 'vinyl_brake' ||
+        currentStrategy === 'half_time_drop' ||
+        currentStrategy === 'backspin_cut'
+      ) {
         setPitchPreservation(fromDeck.audio, curves.outPreservesPitch);
         fromDeck.audio.playbackRate = Math.max(
           0.22,
-          Math.min(1.15, curves.outRateMultiplier)
+          Math.min(1.85, curves.outRateMultiplier)
         );
       }
 
@@ -1473,7 +1578,8 @@ export class DualDeckEngine {
           strategy === 'intro_skip' ||
           strategy === 'outro_shorten' ||
           strategy === 'energy_lift' ||
-          strategy === 'loop_transition';
+          strategy === 'loop_transition' ||
+          strategy === 'sub_swap_sculpt';
 
         if (isBeatmatchedStrategy) {
           const targetRate = this.plannedTransition.targetPlaybackRate;
@@ -1566,22 +1672,10 @@ export class DualDeckEngine {
       return 'AutoMix désactivé';
     }
     if (this.transitionActive && this.plannedTransition) {
-      switch (this.plannedTransition.strategy) {
-        case 'vinyl_brake':
-          return 'Mix · Vinyl Brake';
-        case 'wash_out':
-          return 'Mix · Wash-Out Dub';
-        case 'stutter_drop':
-          return 'Mix · Stutter Drop';
-        case 'tempo_bridge':
-          return 'Mix · Tempo Bridge';
-        case 'loop_transition':
-          return 'Mix · Loop Filter';
-        case 'filter_sweep':
-          return 'Mix · Filter Sweep';
-        default:
-          return `Mix · ${this.plannedTransition.strategy}`;
+      if (this.plannedTransition.recipe?.signatureLabel) {
+        return `Mix · ${this.plannedTransition.recipe.signatureLabel}`;
       }
+      return `Mix · ${this.plannedTransition.strategy}`;
     }
     if (this.isPreloadingNext || this.plannedTransition) {
       return 'Prochain titre prêt';
@@ -1637,6 +1731,7 @@ export class DualDeckEngine {
 
   public dispose(): void {
     this.stopLoop();
+    this.stopRiserAndFx();
     this.isStartingTransition = false;
     this.preloadPromise = null;
     this.recreateAudioElement(this.deckA);
@@ -1646,11 +1741,16 @@ export class DualDeckEngine {
     this.masterAnalyser?.disconnect();
     this.masterGain?.disconnect();
     this.sharedReverbConvolver?.disconnect();
+    this.riserFilter?.disconnect();
+    this.riserGainNode?.disconnect();
     this.masterCompressor = null;
     this.masterLimiter = null;
     this.masterAnalyser = null;
     this.masterGain = null;
     this.sharedReverbConvolver = null;
+    this.sharedNoiseBuffer = null;
+    this.riserFilter = null;
+    this.riserGainNode = null;
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

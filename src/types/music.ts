@@ -2,6 +2,7 @@
  * Contrats TypeScript stricts (zéro `any`) pour MixFlow PWA (100% Local Offline-First).
  */
 import type {
+  CreativeRecipe,
   FullMirProfile,
   TransitionScoreBreakdown,
   TransitionType,
@@ -122,6 +123,7 @@ export interface BotTransitionPlan {
   readonly targetPlaybackRate: number;
   readonly echoDelaySec: number;
   readonly loopWindow?: { readonly startSec: number; readonly endSec: number };
+  readonly recipe?: CreativeRecipe;
   readonly score?: TransitionScoreBreakdown;
   readonly confidence?: number;
   readonly vocalCollisionProb?: number;

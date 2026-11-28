@@ -16,7 +16,7 @@ import {
   parseCamelotKey,
   sortTracksHarmonically,
 } from './engine/mir/harmony';
-import type { DspAutomationPoint, FullMirProfile } from './engine/types';
+import type { CreativeRecipe, DspAutomationPoint, FullMirProfile } from './engine/types';
 
 export type TransitionCurvePoint = DspAutomationPoint;
 
@@ -151,9 +151,12 @@ export function computeTargetPlaybackRate(
  */
 export function getDeferredIncomingStartProgress(strategy: AutoStrategy): number {
   if (strategy === 'echo_out') return 0.38;
-  if (strategy === 'wash_out') return 0.48;
+  if (strategy === 'wash_out' || strategy === 'echo_freeze_throw') return 0.48;
   if (strategy === 'instant_cut') return 0.5;
-  if (strategy === 'vinyl_brake') return 0.62;
+  if (strategy === 'vinyl_brake') return 0.52;
+  if (strategy === 'riser_drop' || strategy === 'rhythmic_gate') return 0.54;
+  if (strategy === 'backspin_cut') return 0.56;
+  if (strategy === 'half_time_drop') return 0.58;
   if (strategy === 'stutter_drop') return 0.66;
   return 0;
 }
@@ -278,6 +281,11 @@ export function computeBeatAlignedEntrySec(params: BeatAlignedEntryParams): numb
     strategy === 'wash_out' ||
     strategy === 'vinyl_brake' ||
     strategy === 'stutter_drop' ||
+    strategy === 'riser_drop' ||
+    strategy === 'rhythmic_gate' ||
+    strategy === 'half_time_drop' ||
+    strategy === 'backspin_cut' ||
+    strategy === 'echo_freeze_throw' ||
     strategy === 'reverb_tail' ||
     strategy === 'crossfade' ||
     strategy === 'instant_cut' ||
@@ -355,6 +363,7 @@ export function buildTransitionPlan(
     targetPlaybackRate: config.enabled ? decision.targetPlaybackRate : 1,
     echoDelaySec: decision.echoDelaySec,
     loopWindow: decision.loopWindow,
+    recipe: decision.recipe,
     score: decision.score,
     confidence: decision.confidence,
     vocalCollisionProb: decision.vocalCollisionProb,
@@ -368,7 +377,8 @@ export function buildTransitionPlan(
 export function computeTransitionCurves(
   rawProgress: number,
   strategy: AutoStrategy,
-  vocalCollisionProb = 0
+  vocalCollisionProb = 0,
+  recipe?: CreativeRecipe
 ): TransitionCurvePoint {
-  return computeDspAutomation(rawProgress, strategy, vocalCollisionProb);
+  return computeDspAutomation(rawProgress, strategy, vocalCollisionProb, recipe);
 }

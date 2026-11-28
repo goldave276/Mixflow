@@ -231,6 +231,19 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
   - `ANALYSIS_VERSION` passée à `8` pour réanalyser le cache local.
 - **Vérification v8** : `npm run build` (`tsc --noEmit && vite build`) OK ; `npm test` **14 fichiers / 93 tests** verts.
 
+### 28/11/2026 (Suite 2) — Studio DJ Procédural v9 (6 nouvelles techniques + Recettes uniques + Anti-répétition 10 coups + Entrée Groove B)
+
+- **Diagnostic sur `mixflow-ai-dataset-2026-11-28 (2).jsonl` (7 transitions v8)** :
+  - Boucle de 3 presets (`wash_out → vinyl_brake → echo_out`) liée à une mémoire courte (3 coups), `stutter_drop` bloqué sur titres chantés, et `entrySec = 0` récurrent (`6/7 bad_entry_b`) par pénalité vocale contre un Deck A pourtant coupé à 0.
+- **6 nouvelles stratégies Web Audio natives (24 au total)** :
+  - `riser_drop` (noise riser passe-bande + poche d’air + sub-bass boom 95→42 Hz), `rhythmic_gate` (beat-chopper cosinus `1/8–1/16`), `half_time_drop` (slow-motion `1.0 → 0.72` pitch préservé + LPF sous-marin), `backspin_cut` (pitch-whip `1.0 → 1.82`), `sub_swap_sculpt` (teaser radio B + bass drop-out A), `echo_freeze_throw` (dub freeze `3/8` + coupe sèche A).
+- **ADN procédural `CreativeRecipe` & Non-répétition** :
+  - `composeCreativeRecipe` génère une signature unique par transition (`filterStyle`, `echoDivision`, `resonanceIntensity`, `airPocketWidth`, `riserIntensity`, `gateBeats`, `entryFlavor`).
+  - `recentStrategies` étendu à **10 transitions** avec rotation LRU stricte (`pickCreativeAlternative`) pour ne jamais répéter la même figure.
+  - Détection renforcée du vrai groove entrant (`structure.ts` seuils `0.72/0.72` + `pickImpactEntryPoint`) pour viser l’entrée rythmique de B au lieu d’un `0:00` mou.
+  - `ANALYSIS_VERSION` passée à `9`.
+- **Vérification v9** : `npm run build` (`tsc --noEmit && vite build`) OK ; `npm test` **14 fichiers / 95 tests** verts.
+
 #### Checklist QA manuelle à exécuter (navigateur cible, fichiers réels)
 
 1. Volume : 0 % silencieux, 100 % sans clipping, valeur conservée après rechargement.
