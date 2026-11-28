@@ -36,6 +36,10 @@ function buildFallbackAnalysis(durationSec: number): TrackAnalysis {
     // Version courante volontaire : évite une boucle de re-décodage à chaque boot
     // pour un fichier que le navigateur ne sait pas décoder (profil sans `mir`).
     analysisVersion: ANALYSIS_VERSION,
+    analysisKind: 'fallback',
+    analysisWarnings: [
+      'Analyse MIR indisponible : BPM, tonalité et points de transition sont estimés.',
+    ],
     bpm: 120,
     confidence: 0.25,
     firstBeatSec: 0,

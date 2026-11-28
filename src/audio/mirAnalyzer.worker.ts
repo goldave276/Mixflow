@@ -26,6 +26,7 @@ self.onmessage = (event: MessageEvent<AnalyzerWorkerRequest>) => {
     id,
     analysis: {
       analysisVersion: ANALYSIS_VERSION,
+      analysisKind: 'mir',
       bpm: mir.bpm,
       confidence: mir.bpmConfidence,
       firstBeatSec: mir.firstBeatSec,

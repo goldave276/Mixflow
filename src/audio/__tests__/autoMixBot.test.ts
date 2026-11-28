@@ -112,6 +112,32 @@ describe('autoMixBot Facade & ±6% Beatmatch Engine', () => {
     );
   });
 
+  it('refuse le beatmatch créatif quand une analyse fallback est explicitement signalée', () => {
+    const fallbackA: TrackAnalysis = {
+      ...makeAnalysis(120, 0),
+      analysisKind: 'fallback',
+    };
+    const fallbackB: TrackAnalysis = {
+      ...makeAnalysis(120, 0),
+      analysisKind: 'fallback',
+    };
+
+    const plan = buildTransitionPlan({
+      fromDeck: 'A',
+      toDeck: 'B',
+      config: defaultConfig,
+      fromDurationSec: 180,
+      toDurationSec: 180,
+      fromAnalysis: fallbackA,
+      toAnalysis: fallbackB,
+    });
+
+    expect(plan.strategy).toBe('crossfade');
+    expect(plan.targetPlaybackRate).toBe(1);
+    expect(plan.reason).toContain('Analyse audio incomplète');
+    expect(plan.choreography).toBeUndefined();
+  });
+
   it('aligne l entrée de Deck B exactement (bars/2) mesures avant son Drop', () => {
     const fromA = makeAnalysis(120, 0, '2A', 4, 16);
     const toB = makeAnalysis(120, 0, '7A', 8, 32);

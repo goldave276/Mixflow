@@ -5,6 +5,7 @@ import type {
   CreativeRecipe,
   DeckId,
   FullMirProfile,
+  TransitionChoreography,
   TransitionPlan,
   TransitionScoreBreakdown,
   TransitionType,
@@ -36,6 +37,9 @@ export interface AudioCuePoints {
 
 export interface TrackAnalysis {
   readonly analysisVersion?: number;
+  /** Provenance du profil : un fallback ne doit jamais piloter un beatmatch créatif. */
+  readonly analysisKind?: 'mir' | 'fallback';
+  readonly analysisWarnings?: readonly string[];
   readonly bpm: number;
   readonly confidence: number;
   /** Phase du premier temps fort détecté dans [0, beatSec), en secondes */
@@ -126,6 +130,7 @@ export interface BotTransitionPlan {
   readonly echoDelaySec: number;
   readonly loopWindow?: { readonly startSec: number; readonly endSec: number };
   readonly recipe?: CreativeRecipe;
+  readonly choreography?: TransitionChoreography;
   readonly plan?: TransitionPlan;
   readonly score?: TransitionScoreBreakdown;
   readonly confidence?: number;

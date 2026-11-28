@@ -208,6 +208,80 @@ export interface TransitionCandidate {
   readonly explanation: readonly string[];
 }
 
+export type ChoreographyHandoffMode =
+  | 'beatmatched_sculpt'
+  | 'tempo_bridge_morph'
+  | 'space_handoff'
+  | 'air_pocket_drop'
+  | 'clean_phrase_handover';
+
+export type ExitFilterKind = 'none' | 'hpf_rise' | 'lpf_dive' | 'bandpass_thin';
+export type ExitRhythmMod = 'none' | 'clean_loop' | 'stutter_roll' | 'pulse_gate';
+export type ExitPitchMod = 'locked' | 'tempo_bridge' | 'soft_brake';
+export type EntryFilterKind = 'open' | 'lpf_bloom' | 'hpf_settle' | 'radio_unveil';
+
+export interface ChoreographySimulationAudit {
+  readonly beatClashScore: number;
+  readonly vocalClearanceScore: number;
+  readonly bassCleanScore: number;
+  readonly harmonicCleanScore: number;
+  readonly energyFlowScore: number;
+  readonly windowRealismScore: number;
+  readonly creativityScore: number;
+  readonly noveltyScore: number;
+  readonly empiricalScore: number;
+  readonly totalScore: number;
+}
+
+export interface ChoreographyAlternativeSummary {
+  readonly label: string;
+  readonly totalScore: number;
+  readonly durationSec: number;
+  readonly mode: ChoreographyHandoffMode;
+}
+
+export interface TransitionChoreography {
+  readonly id: string;
+  readonly label: string;
+  readonly closestLegacyStrategy: TransitionType;
+  readonly handoff: {
+    readonly mode: ChoreographyHandoffMode;
+    readonly swapPoint: number;
+    readonly inStartProgress: number;
+    readonly crossWidth: number;
+    readonly airPocketWidth: number;
+  };
+  readonly exitDeckA: {
+    readonly filterKind: ExitFilterKind;
+    readonly filterPeakHz: number;
+    readonly filterQ: number;
+    readonly lowCutDb: number;
+    readonly midCarveDb: number;
+    readonly highRollDb: number;
+    readonly echoPeakSend: number;
+    readonly echoFeedback: number;
+    readonly echoDivision: 0.25 | 0.375 | 0.5 | 0.75;
+    readonly reverbPeakSend: number;
+    readonly rhythmMod: ExitRhythmMod;
+    readonly gateBeats: 0.25 | 0.5;
+    readonly pitchMod: ExitPitchMod;
+  };
+  readonly entryDeckB: {
+    readonly filterKind: EntryFilterKind;
+    readonly filterStartHz: number;
+    readonly filterQ: number;
+    readonly lowIntroDb: number;
+    readonly midIntroDb: number;
+    readonly reverbBloomSend: number;
+    readonly riserIntensity: number;
+    readonly subImpactOnSwap: boolean;
+  };
+  readonly fingerprint: readonly number[];
+  readonly candidatesEvaluated: number;
+  readonly audit: ChoreographySimulationAudit;
+  readonly topAlternatives: readonly ChoreographyAlternativeSummary[];
+}
+
 export interface TransitionPlan extends TransitionCandidate {
   readonly fromTrackId: string;
   readonly toTrackId: string;
@@ -215,6 +289,7 @@ export interface TransitionPlan extends TransitionCandidate {
   readonly confidence: number;
   readonly effects: DjEffectSummary;
   readonly reason: string;
+  readonly choreography?: TransitionChoreography;
   readonly actions: readonly DjAction[];
 }
 
@@ -230,6 +305,7 @@ export interface AutoMixDecision {
   readonly echoDelaySec: number;
   readonly loopWindow?: LoopWindow;
   readonly recipe?: CreativeRecipe;
+  readonly choreography?: TransitionChoreography;
   readonly plan?: TransitionPlan;
   readonly score: TransitionScoreBreakdown;
   readonly vocalCollisionProb: number;

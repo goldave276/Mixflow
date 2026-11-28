@@ -1,0 +1,1059 @@
+import { computeCamelotCompatibility } from '../mir/harmony';
+import type {
+  ChoreographyAlternativeSummary,
+  ChoreographyHandoffMode,
+  ChoreographySimulationAudit,
+  DspAutomationPoint,
+  EntryFilterKind,
+  ExitFilterKind,
+  ExitPitchMod,
+  ExitRhythmMod,
+  FullMirProfile,
+  LoopWindow,
+  TransitionChoreography,
+  TransitionType,
+} from '../types';
+import { scoreTransitionCandidateWithModel } from './mlPredictor';
+import type { AlignedPairCandidate } from './transitionCandidates';
+import { computeOctaveFoldedMatch, scoreTransition } from './transitionScorer';
+
+function clamp(v: number, min: number, max: number): number {
+  if (!Number.isFinite(v)) return min;
+  return Math.max(min, Math.min(max, v));
+}
+
+function smoothStep(x: number): number {
+  const t = clamp(x, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+/** PRNG déterministe rapide (mulberry32). */
+function mulberry32(seed: number): () => number {
+  let state = (seed >>> 0) || 1;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function pick<T>(arr: readonly T[], rng: () => number): T {
+  return arr[Math.floor(rng() * arr.length) % arr.length]!;
+}
+
+function sampleVocalProbAt(mir: FullMirProfile, timeSec: number): number {
+  for (const seg of mir.vocals.segments) {
+    if (timeSec >= seg.startSec && timeSec <= seg.endSec) {
+      return seg.vocalProb;
+    }
+  }
+  return mir.vocals.overallVocalRatio * 0.6;
+}
+
+function sampleEnergyAt(mir: FullMirProfile, timeSec: number): number {
+  if (mir.energyCurve.length === 0) return mir.emotionalEnergy;
+  const barSec = mir.barSec > 0.4 ? mir.barSec : 2;
+  const idx = clamp(
+    Math.floor((timeSec - mir.firstBeatSec) / barSec),
+    0,
+    mir.energyCurve.length - 1
+  );
+  return mir.energyCurve[idx] ?? mir.emotionalEnergy;
+}
+
+function dbToLinear(db: number): number {
+  return Math.pow(10, db / 20);
+}
+
+function hpfVocalAttenuation(hpfHz: number): number {
+  if (hpfHz <= 350) return 1;
+  if (hpfHz >= 2200) return 0.18;
+  return clamp(1 - ((hpfHz - 350) / 1850) * 0.82, 0.18, 1);
+}
+
+function lpfVocalAttenuation(lpfHz: number): number {
+  if (lpfHz >= 4500) return 1;
+  if (lpfHz <= 450) return 0.25;
+  return clamp(0.25 + ((lpfHz - 450) / 4050) * 0.75, 0.25, 1);
+}
+
+interface ChoreographyBlueprint {
+  readonly label: string;
+  readonly closestLegacyStrategy: TransitionType;
+  readonly handoff: TransitionChoreography['handoff'];
+  readonly exitDeckA: TransitionChoreography['exitDeckA'];
+  readonly entryDeckB: TransitionChoreography['entryDeckB'];
+}
+
+function buildFingerprint(bp: ChoreographyBlueprint): readonly number[] {
+  const modeIdx: Record<ChoreographyHandoffMode, number> = {
+    beatmatched_sculpt: 0,
+    tempo_bridge_morph: 0.25,
+    space_handoff: 0.5,
+    air_pocket_drop: 0.75,
+    clean_phrase_handover: 1,
+  };
+  const exFilterIdx: Record<ExitFilterKind, number> = {
+    none: 0,
+    hpf_rise: 0.33,
+    lpf_dive: 0.67,
+    bandpass_thin: 1,
+  };
+  const enFilterIdx: Record<EntryFilterKind, number> = {
+    open: 0,
+    lpf_bloom: 0.33,
+    hpf_settle: 0.67,
+    radio_unveil: 1,
+  };
+  const rhythmIdx: Record<ExitRhythmMod, number> = {
+    none: 0,
+    clean_loop: 0.33,
+    pulse_gate: 0.67,
+    stutter_roll: 1,
+  };
+  const pitchIdx: Record<ExitPitchMod, number> = {
+    locked: 0,
+    tempo_bridge: 0.5,
+    soft_brake: 1,
+  };
+  return [
+    modeIdx[bp.handoff.mode],
+    exFilterIdx[bp.exitDeckA.filterKind],
+    enFilterIdx[bp.entryDeckB.filterKind],
+    rhythmIdx[bp.exitDeckA.rhythmMod],
+    pitchIdx[bp.exitDeckA.pitchMod],
+    Number(bp.exitDeckA.echoPeakSend.toFixed(2)),
+    Number(bp.exitDeckA.reverbPeakSend.toFixed(2)),
+    bp.handoff.airPocketWidth > 0 ? 1 : 0,
+    bp.entryDeckB.riserIntensity > 0 ? 1 : 0,
+  ];
+}
+
+function computeMinFingerprintDistance(
+  fp: readonly number[],
+  recent: readonly (readonly number[])[]
+): number {
+  if (recent.length === 0) return 1;
+  let minDist = Infinity;
+  const check = recent.slice(0, 6);
+  for (let r = 0; r < check.length; r++) {
+    const prev = check[r]!;
+    let sumSq = 0;
+    const len = Math.min(fp.length, prev.length);
+    for (let i = 0; i < len; i++) {
+      const d = (fp[i] ?? 0) - (prev[i] ?? 0);
+      sumSq += d * d;
+    }
+    const normDist = Math.sqrt(sumSq / Math.max(1, len));
+    // Pondérer plus fortement la distance aux 2 dernières transitions
+    const recencyWeight = r === 0 ? 1 : r === 1 ? 1.15 : 1.3;
+    minDist = Math.min(minDist, normDist * recencyWeight);
+  }
+  return clamp(minDist, 0, 1);
+}
+
+/**
+ * Évalue en temps réel les paramètres DSP complets d'une chorégraphie générative
+ * à la progression `rawProgress ∈ [0, 1]` sans aucun preset figé.
+ */
+export function evaluateChoreographyDsp(
+  rawProgress: number,
+  choreography: TransitionChoreography,
+  vocalCollisionProb = 0
+): DspAutomationPoint {
+  const p = clamp(rawProgress, 0, 1);
+  const { handoff, exitDeckA, entryDeckB } = choreography;
+  const swap = clamp(handoff.swapPoint, 0.25, 0.78);
+  const inStart = clamp(handoff.inStartProgress, 0, swap);
+  const halfCross = clamp(handoff.crossWidth * 0.5, 0.03, 0.35);
+  const airHalf = clamp(handoff.airPocketWidth * 0.5, 0, 0.045);
+
+  let outGain = 1;
+  let inGain = 0;
+
+  if (
+    handoff.mode === 'space_handoff' ||
+    handoff.mode === 'air_pocket_drop' ||
+    handoff.mode === 'clean_phrase_handover'
+  ) {
+    // Séparation rythmique stricte : A sort juste avant le point de bascule, B entre au moment prévu.
+    const outFadeStart = Math.max(0.08, swap - halfCross * 1.4 - airHalf);
+    const outFadeEnd = Math.max(outFadeStart + 0.04, swap - airHalf);
+    if (p < outFadeStart) {
+      outGain = 1;
+    } else if (p < outFadeEnd) {
+      outGain = 1 - smoothStep((p - outFadeStart) / (outFadeEnd - outFadeStart));
+    } else {
+      outGain = 0;
+    }
+
+    const inOpenStart = Math.max(inStart, swap + airHalf * 0.6 - halfCross * 0.35);
+    const inOpenEnd = Math.min(0.92, inOpenStart + Math.max(0.06, halfCross * 0.9));
+    if (p < inOpenStart) {
+      inGain = 0;
+    } else if (p < inOpenEnd) {
+      inGain = smoothStep((p - inOpenStart) / (inOpenEnd - inOpenStart));
+    } else {
+      inGain = 1;
+    }
+
+    if (airHalf > 0 && p >= swap - airHalf && p <= swap + airHalf) {
+      outGain = 0;
+      inGain = 0;
+    }
+  } else {
+    // Beatmatched / tempo-bridge : entrée filtrée de B puis bascule centrée sur `swap`
+    const sStart = Math.max(inStart + 0.05, swap - halfCross);
+    const sEnd = Math.min(0.88, swap + halfCross);
+    if (p < sStart) {
+      const introSpan = Math.max(0.08, sStart - inStart);
+      inGain =
+        p <= inStart ? 0 : 0.68 * smoothStep((p - inStart) / introSpan);
+      outGain = 1;
+    } else if (p <= sEnd) {
+      const t = smoothStep((p - sStart) / Math.max(0.05, sEnd - sStart));
+      outGain = 1 - 0.44 * t;
+      inGain = 0.68 + 0.32 * t;
+    } else {
+      const t = smoothStep((p - sEnd) / Math.max(0.06, 0.96 - sEnd));
+      outGain = 0.56 * (1 - t);
+      inGain = 1;
+    }
+  }
+
+  // Filtre de sortie A
+  let outHpfHz = 20;
+  let outLpfHz = 20000;
+  let outFilterQ = 0.707;
+  const exitProgress = smoothStep(
+    clamp(p / Math.min(0.95, swap + halfCross * 1.4), 0, 1)
+  );
+  if (exitDeckA.filterKind === 'hpf_rise') {
+    outHpfHz = 20 + Math.pow(exitProgress, 1.25) * (exitDeckA.filterPeakHz - 20);
+    outFilterQ = 0.707 + (exitDeckA.filterQ - 0.707) * Math.sin(exitProgress * Math.PI);
+  } else if (exitDeckA.filterKind === 'lpf_dive') {
+    outLpfHz = 20000 - Math.pow(exitProgress, 0.8) * (20000 - exitDeckA.filterPeakHz);
+    outFilterQ = 0.707 + (exitDeckA.filterQ - 0.707) * Math.sin(exitProgress * Math.PI);
+  } else if (exitDeckA.filterKind === 'bandpass_thin') {
+    outHpfHz = 20 + exitProgress * 760;
+    outLpfHz = 20000 - Math.pow(exitProgress, 0.75) * (20000 - exitDeckA.filterPeakHz);
+    outFilterQ = 0.707 + (exitDeckA.filterQ - 0.707) * Math.sin(exitProgress * Math.PI);
+  }
+
+  // EQ de sortie A & d'entrée B (bass-swap sans jamais superposer deux basses ni deux voix)
+  const swapEase = smoothStep(
+    clamp((p - (swap - 0.1)) / Math.max(0.08, 0.2), 0, 1)
+  );
+  const outLowDb = clamp(exitDeckA.lowCutDb * swapEase, -18, 0);
+  const outMidDbBase = clamp(exitDeckA.midCarveDb * swapEase, -16, 0);
+  const outHighDb = clamp(exitDeckA.highRollDb * exitProgress, -12, 0);
+
+  let inLowDb = clamp(entryDeckB.lowIntroDb * (1 - swapEase), -18, 0);
+  let inMidDbBase = clamp(entryDeckB.midIntroDb * (1 - swapEase), -16, 0);
+  if (handoff.mode === 'beatmatched_sculpt' || handoff.mode === 'tempo_bridge_morph') {
+    // Protéger contre tout recouvrement médium épais quand les deux gains sont élevés
+    if (outGain > 0.75 && inGain > 0.6 && outMidDbBase > -5 && inMidDbBase > -5) {
+      inMidDbBase = Math.min(inMidDbBase, -6);
+    }
+  } else {
+    inLowDb = p < swap ? clamp(entryDeckB.lowIntroDb * (1 - swapEase), -14, 0) : 0;
+  }
+
+  // Voice ducking adaptatif sur les zones de transition active
+  const vocalRisk = clamp(vocalCollisionProb, 0, 1);
+  const extraDuckDb =
+    vocalRisk > 0.18 ? -9 * clamp((vocalRisk - 0.18) / 0.48, 0, 1) : 0;
+  const outMidDb = clamp(outMidDbBase + extraDuckDb * swapEase, -16, 0);
+  const inMidDb = clamp(inMidDbBase + extraDuckDb * (1 - swapEase), -16, 0);
+
+  // Filtre d'entrée B
+  let inHpfHz = 20;
+  let inLpfHz = 20000;
+  let inFilterQ = 0.707;
+  const entrySpan = Math.max(0.12, swap + 0.16 - inStart);
+  const entryEase = smoothStep(clamp((p - inStart) / entrySpan, 0, 1));
+  if (entryDeckB.filterKind === 'lpf_bloom') {
+    inLpfHz = entryDeckB.filterStartHz + entryEase * (20000 - entryDeckB.filterStartHz);
+    inFilterQ = 0.707 + (entryDeckB.filterQ - 0.707) * (1 - entryEase);
+  } else if (entryDeckB.filterKind === 'hpf_settle') {
+    inHpfHz = entryDeckB.filterStartHz - entryEase * (entryDeckB.filterStartHz - 20);
+    inFilterQ = 0.707 + (entryDeckB.filterQ - 0.707) * (1 - entryEase);
+  } else if (entryDeckB.filterKind === 'radio_unveil') {
+    const unveil = smoothStep(clamp((p - (swap - 0.08)) / 0.22, 0, 1));
+    inLpfHz = 2400 + unveil * 17600;
+    inHpfHz = 260 - unveil * 240;
+  }
+
+  // Espace A (Echo + Reverb) en cloche avant/pendant la bascule + extinction propre [0.84..0.96]
+  const spacePeakP = clamp(swap - 0.05, 0.22, 0.68);
+  const spaceBell =
+    p <= spacePeakP
+      ? smoothStep(clamp(p / spacePeakP, 0, 1))
+      : 1 - smoothStep(clamp((p - spacePeakP) / Math.max(0.12, 0.9 - spacePeakP), 0, 1));
+  const tailFade =
+    p >= 0.96 ? 0 : p > 0.84 ? 1 - smoothStep((p - 0.84) / 0.12) : 1;
+
+  const outEchoSend = clamp(exitDeckA.echoPeakSend * spaceBell * tailFade, 0, 0.82);
+  const outEchoFeedback = clamp(exitDeckA.echoFeedback * tailFade, 0, 0.74);
+  const outReverbSend = clamp(exitDeckA.reverbPeakSend * spaceBell * tailFade, 0, 0.82);
+  const inReverbSend = clamp(
+    entryDeckB.reverbBloomSend * (1 - entryEase) * tailFade,
+    0,
+    0.55
+  );
+
+  // Modulation rythmique A (pulse_gate doux, stutter_roll ou clean_loop)
+  let loopActive = false;
+  let stutterDivision: 0 | 1 | 2 | 4 = 0;
+  if (exitDeckA.rhythmMod === 'clean_loop') {
+    loopActive = p < Math.min(0.84, swap + 0.18);
+  } else if (exitDeckA.rhythmMod === 'stutter_roll' && p < swap - airHalf) {
+    loopActive = true;
+    const preRatio = p / Math.max(0.15, swap - airHalf);
+    stutterDivision = preRatio < 0.45 ? 1 : preRatio < 0.78 ? 2 : 4;
+  } else if (
+    exitDeckA.rhythmMod === 'pulse_gate' &&
+    p >= Math.max(0.1, swap - 0.36) &&
+    p < swap - airHalf
+  ) {
+    const cycles = exitDeckA.gateBeats === 0.25 ? 16 : 8;
+    const phase = (p * cycles) % 1;
+    // Gate musical (min gain 0.18 pour garder le groove sans clics agressifs)
+    const gateEnv = phase < 0.58 ? 1 : 0.18;
+    outGain *= gateEnv;
+  }
+
+  // Modulation pitch/vitesse A (soft_brake protégé >= 0.55x anti-mute Chromium)
+  let outRateMultiplier = 1;
+  let outPreservesPitch = true;
+  if (
+    exitDeckA.pitchMod === 'soft_brake' &&
+    p >= Math.max(0.18, swap - 0.24) &&
+    p <= swap + 0.04
+  ) {
+    const bt = smoothStep(
+      clamp((p - Math.max(0.18, swap - 0.24)) / 0.24, 0, 1)
+    );
+    outRateMultiplier = 1 - bt * 0.44; // min 0.56 >= 0.55
+    outPreservesPitch = false;
+  }
+
+  // Riser et Sub-Impact à la bascule
+  let riserGain = 0;
+  let riserFreqHz = 400;
+  if (entryDeckB.riserIntensity > 0 && p >= 0.12 && p < swap) {
+    const r = smoothStep(clamp((p - 0.12) / Math.max(0.1, swap - 0.12), 0, 1));
+    riserGain = clamp(0.32 * entryDeckB.riserIntensity * r, 0, 0.34);
+    riserFreqHz = 380 + r * 5200;
+  }
+  const subImpactTrigger =
+    entryDeckB.subImpactOnSwap && p >= swap - 0.02 && p <= swap + 0.04;
+
+  // Garde-fou final anti-boue (jamais deux pistes plein volume sans creux médium)
+  if (outGain > 0.8 && inGain > 0.8 && outMidDb > -4 && inMidDb > -4) {
+    outGain = 0.78;
+  }
+
+  return {
+    outGain: Number(clamp(outGain, 0, 1).toFixed(4)),
+    inGain: Number(clamp(inGain, 0, 1).toFixed(4)),
+    outHpfHz: Number(clamp(outHpfHz, 20, 18000).toFixed(1)),
+    inHpfHz: Number(clamp(inHpfHz, 20, 18000).toFixed(1)),
+    outLpfHz: Number(clamp(outLpfHz, 240, 20000).toFixed(1)),
+    inLpfHz: Number(clamp(inLpfHz, 240, 20000).toFixed(1)),
+    outFilterQ: Number(clamp(outFilterQ, 0.707, 4.2).toFixed(2)),
+    inFilterQ: Number(clamp(inFilterQ, 0.707, 4.2).toFixed(2)),
+    outLowDb: Number(clamp(outLowDb, -18, 6).toFixed(2)),
+    inLowDb: Number(clamp(inLowDb, -18, 6).toFixed(2)),
+    outMidDb: Number(clamp(outMidDb, -18, 6).toFixed(2)),
+    inMidDb: Number(clamp(inMidDb, -18, 6).toFixed(2)),
+    outHighDb: Number(clamp(outHighDb, -18, 6).toFixed(2)),
+    inHighDb: 0,
+    outEchoSend: Number(outEchoSend.toFixed(3)),
+    inEchoSend: 0,
+    outEchoFeedback: Number(outEchoFeedback.toFixed(3)),
+    outReverbSend: Number(outReverbSend.toFixed(3)),
+    inReverbSend: Number(inReverbSend.toFixed(3)),
+    outRateMultiplier: Number(clamp(outRateMultiplier, 0.55, 1.85).toFixed(4)),
+    outPreservesPitch,
+    loopActive,
+    stutterDivision,
+    riserGain: Number(riserGain.toFixed(4)),
+    riserFreqHz: Number(riserFreqHz.toFixed(1)),
+    subImpactTrigger,
+  };
+}
+
+export interface AuditChoreographyParams {
+  readonly blueprint: ChoreographyBlueprint;
+  readonly fromMir: FullMirProfile;
+  readonly toMir: FullMirProfile;
+  readonly pair: AlignedPairCandidate;
+  readonly fromDurationSec: number;
+  readonly hasGrooveCandidate: boolean;
+  readonly diffRatio: number;
+  readonly camelotCompat: number;
+  readonly energyDelta: number;
+  readonly danceAvg: number;
+  readonly acousticAvg: number;
+  readonly recentChoreographies: readonly (readonly number[])[];
+  readonly seed: number;
+}
+
+/**
+ * Simule la chorégraphie sur 16 tranches temporelles contre les données MIR réelles de A & B
+ * et attribue un audit multi-critères complet sur 100 points.
+ */
+export function auditChoreographyCandidate(params: AuditChoreographyParams): {
+  readonly fingerprint: readonly number[];
+  readonly audit: ChoreographySimulationAudit;
+} {
+  const {
+    blueprint,
+    fromMir,
+    toMir,
+    pair,
+    fromDurationSec,
+    hasGrooveCandidate,
+    diffRatio,
+    camelotCompat,
+    energyDelta,
+    danceAvg,
+    acousticAvg,
+    recentChoreographies,
+    seed,
+  } = params;
+
+  const tempChoreography: TransitionChoreography = {
+    id: 'sim',
+    label: blueprint.label,
+    closestLegacyStrategy: blueprint.closestLegacyStrategy,
+    handoff: blueprint.handoff,
+    exitDeckA: blueprint.exitDeckA,
+    entryDeckB: blueprint.entryDeckB,
+    fingerprint: [],
+    candidatesEvaluated: 0,
+    audit: {
+      beatClashScore: 100,
+      vocalClearanceScore: 100,
+      bassCleanScore: 100,
+      harmonicCleanScore: 100,
+      energyFlowScore: 100,
+      windowRealismScore: 100,
+      creativityScore: 100,
+      noveltyScore: 100,
+      empiricalScore: 50,
+      totalScore: 0,
+    },
+    topAlternatives: [],
+  };
+
+  const slices = 16;
+  const sliceSec = pair.durationSec / slices;
+  let beatOverlapSec = 0;
+  let vocalClashAccum = 0;
+  let bassMudAccum = 0;
+  let harmonicOverlapAccum = 0;
+  let silentDropSec = 0;
+
+  for (let i = 0; i < slices; i++) {
+    const p = (i + 0.5) / slices;
+    const pt = evaluateChoreographyDsp(p, tempChoreography, 0.25);
+
+    const tA = pair.outgoingStartSec + p * pair.durationSec;
+    const tB =
+      pair.incomingStartSec +
+      Math.max(0, p - blueprint.handoff.inStartProgress) *
+        pair.durationSec *
+        pair.targetPlaybackRate;
+
+    const vocA = sampleVocalProbAt(fromMir, tA);
+    const vocB = sampleVocalProbAt(toMir, tB);
+
+    const aMidPres =
+      pt.outGain *
+      dbToLinear(pt.outMidDb) *
+      hpfVocalAttenuation(pt.outHpfHz) *
+      lpfVocalAttenuation(pt.outLpfHz);
+    const bMidPres =
+      pt.inGain *
+      dbToLinear(pt.inMidDb) *
+      hpfVocalAttenuation(pt.inHpfHz) *
+      lpfVocalAttenuation(pt.inLpfHz);
+
+    if (vocA > 0.3 && vocB > 0.3 && aMidPres > 0.22 && bMidPres > 0.22) {
+      vocalClashAccum += vocA * vocB * aMidPres * bMidPres * sliceSec;
+    }
+
+    const aBeatPres = pt.outGain * (pt.outHpfHz < 700 ? 1 : 0.45);
+    const bBeatPres = pt.inGain * (pt.inHpfHz < 700 ? 1 : 0.45);
+    if (aBeatPres > 0.24 && bBeatPres > 0.24) {
+      beatOverlapSec += sliceSec;
+    }
+
+    const aLowPres = pt.outGain * dbToLinear(pt.outLowDb) * (pt.outHpfHz < 160 ? 1 : 0.15);
+    const bLowPres = pt.inGain * dbToLinear(pt.inLowDb) * (pt.inHpfHz < 160 ? 1 : 0.15);
+    if (aLowPres > 0.42 && bLowPres > 0.42) {
+      bassMudAccum += aLowPres * bLowPres * sliceSec;
+    }
+
+    if (pt.outGain > 0.28 && pt.inGain > 0.28) {
+      harmonicOverlapAccum += pt.outGain * pt.inGain * sliceSec;
+    }
+
+    const totalEnergy =
+      pt.outGain * sampleEnergyAt(fromMir, tA) +
+      pt.inGain * sampleEnergyAt(toMir, tB) +
+      pt.outEchoSend * 0.25 +
+      pt.riserGain * 0.4;
+    if (totalEnergy < 0.08) {
+      silentDropSec += sliceSec;
+    }
+  }
+
+  // 1. Beat-Clash Physics
+  let beatClashScore = 100;
+  if (diffRatio > 0.06 && blueprint.exitDeckA.pitchMod !== 'tempo_bridge') {
+    if (beatOverlapSec > 1.2) {
+      beatClashScore = clamp(100 - (beatOverlapSec - 1.0) * 28, 0, 100);
+    }
+  } else if (blueprint.handoff.mode === 'beatmatched_sculpt' && beatOverlapSec < 2.0) {
+    beatClashScore = 82;
+  }
+
+  // 2. Real Vocal Clearance
+  const vocalClearanceScore = clamp(100 - vocalClashAccum * 65, 5, 100);
+
+  // 3. Bass Mud Cleanliness
+  const bassCleanScore = clamp(100 - bassMudAccum * 42, 10, 100);
+
+  // 4. Harmonic Cleanliness
+  let harmonicCleanScore = 100;
+  if (camelotCompat < 0.65) {
+    harmonicCleanScore = clamp(100 - harmonicOverlapAccum * (1 - camelotCompat) * 22, 15, 100);
+  }
+
+  // 5. Energy & Mood Coherence
+  let energyFlowScore = 92;
+  if (silentDropSec > 0.75) {
+    energyFlowScore -= (silentDropSec - 0.75) * 35;
+  }
+  if (
+    (blueprint.entryDeckB.riserIntensity > 0.1 ||
+      blueprint.exitDeckA.rhythmMod === 'stutter_roll') &&
+    energyDelta < 0.08
+  ) {
+    energyFlowScore -= 28;
+  }
+  if (blueprint.exitDeckA.filterKind === 'lpf_dive' && energyDelta > 0.16) {
+    energyFlowScore -= 14;
+  }
+  if (blueprint.exitDeckA.filterKind === 'lpf_dive' && energyDelta <= -0.1) {
+    energyFlowScore += 6;
+  }
+  if (
+    (blueprint.exitDeckA.rhythmMod === 'stutter_roll' ||
+      blueprint.exitDeckA.rhythmMod === 'pulse_gate') &&
+    danceAvg < 0.52
+  ) {
+    energyFlowScore -= 22;
+  }
+  if (acousticAvg >= 0.58 && blueprint.entryDeckB.riserIntensity > 0) {
+    energyFlowScore -= 26;
+  }
+  energyFlowScore = clamp(energyFlowScore, 10, 100);
+
+  // 6. Window & Cue Realism
+  const basePairScore = scoreTransition(
+    fromMir,
+    toMir,
+    pair.outgoingStartSec,
+    pair.incomingStartSec,
+    Math.min(pair.durationSec, Math.max(2, beatOverlapSec || 6))
+  ).totalScore;
+  let windowRealismScore = basePairScore;
+  if (fromDurationSec >= 45 && pair.durationSec < 6.0) {
+    windowRealismScore -= (6.0 - pair.durationSec) * 18;
+  } else if (pair.durationSec > 13.8 && pair.bars < 16) {
+    windowRealismScore -= (pair.durationSec - 13.8) * 6;
+  }
+  if (
+    hasGrooveCandidate &&
+    pair.incomingKind === 'post_silence' &&
+    pair.incomingStartSec <= (toMir.cues.introStartSec || 0) + 1.5
+  ) {
+    windowRealismScore -= 16;
+  }
+  if (fromDurationSec >= 90 && pair.outgoingStartSec / fromDurationSec < 0.73) {
+    windowRealismScore -= 25;
+  }
+  windowRealismScore = clamp(windowRealismScore, 5, 100);
+
+  // 7. Creativity (multi-layer sculpture > flat crossfade)
+  let layerCount = 0;
+  if (blueprint.exitDeckA.filterKind !== 'none') layerCount++;
+  if (blueprint.exitDeckA.echoPeakSend > 0.25) layerCount++;
+  if (blueprint.exitDeckA.reverbPeakSend > 0.22) layerCount++;
+  if (blueprint.exitDeckA.rhythmMod !== 'none') layerCount++;
+  if (blueprint.entryDeckB.filterKind !== 'open') layerCount++;
+  if (blueprint.handoff.airPocketWidth > 0) layerCount++;
+  if (blueprint.entryDeckB.riserIntensity > 0) layerCount++;
+  if (blueprint.entryDeckB.subImpactOnSwap) layerCount++;
+  const creativityScore = clamp(52 + Math.min(4, layerCount) * 12, 50, 100);
+
+  // 8. True Novelty via 9D fingerprint Euclidean distance
+  const fp = buildFingerprint(blueprint);
+  const dist = computeMinFingerprintDistance(fp, recentChoreographies);
+  const noveltyScore = clamp(30 + dist * 70, 20, 100);
+
+  // 9. Soft empirical prior from Stage 12 dataset
+  const avgVoc =
+    (sampleVocalProbAt(fromMir, pair.outgoingStartSec) +
+      sampleVocalProbAt(toMir, pair.incomingStartSec)) /
+    2;
+  const empirical = scoreTransitionCandidateWithModel({
+    strategy: blueprint.closestLegacyStrategy,
+    diffRatio,
+    camelotCompat,
+    vocalCollisionProb: clamp(avgVoc, 0, 1),
+    energyDelta,
+    durationSec: pair.durationSec,
+    hasLoop:
+      blueprint.exitDeckA.rhythmMod === 'clean_loop' ||
+      blueprint.exitDeckA.rhythmMod === 'stutter_roll',
+  });
+  const empiricalScore = clamp(empirical.probability * 100, 10, 95);
+
+  // Déterministe tiny tie-break from seed + label
+  const seedNudge = ((Math.abs(Math.round(seed)) + blueprint.label.length * 7) % 11) * 0.04;
+
+  const totalScore = clamp(
+    beatClashScore * 0.24 +
+      vocalClearanceScore * 0.22 +
+      bassCleanScore * 0.1 +
+      harmonicCleanScore * 0.12 +
+      energyFlowScore * 0.1 +
+      windowRealismScore * 0.12 +
+      creativityScore * 0.04 +
+      noveltyScore * 0.04 +
+      empiricalScore * 0.02 +
+      seedNudge,
+    0,
+    100
+  );
+
+  return {
+    fingerprint: fp,
+    audit: {
+      beatClashScore: Number(beatClashScore.toFixed(1)),
+      vocalClearanceScore: Number(vocalClearanceScore.toFixed(1)),
+      bassCleanScore: Number(bassCleanScore.toFixed(1)),
+      harmonicCleanScore: Number(harmonicCleanScore.toFixed(1)),
+      energyFlowScore: Number(energyFlowScore.toFixed(1)),
+      windowRealismScore: Number(windowRealismScore.toFixed(1)),
+      creativityScore: Number(creativityScore.toFixed(1)),
+      noveltyScore: Number(noveltyScore.toFixed(1)),
+      empiricalScore: Number(empiricalScore.toFixed(1)),
+      totalScore: Number(totalScore.toFixed(2)),
+    },
+  };
+}
+
+export interface ComposeAndAuditionParams {
+  readonly fromMir: FullMirProfile;
+  readonly toMir: FullMirProfile;
+  readonly pairs: readonly AlignedPairCandidate[];
+  readonly fromDurationSec: number;
+  readonly toDurationSec: number;
+  readonly cleanLoop?: LoopWindow;
+  readonly recentChoreographies?: readonly (readonly number[])[];
+  readonly seed?: number;
+}
+
+export interface ComposedTransitionResult {
+  readonly pair: AlignedPairCandidate;
+  readonly choreography: TransitionChoreography;
+  readonly loopWindow?: LoopWindow;
+  readonly targetPlaybackRate: number;
+}
+
+function buildDynamicBlueprint(params: {
+  readonly mode: ChoreographyHandoffMode;
+  readonly rng: () => number;
+  readonly canLoop: boolean;
+  readonly canStutter: boolean;
+  readonly isClub: boolean;
+  readonly energyDelta: number;
+  readonly camelotCompat: number;
+  readonly diffRatio: number;
+  readonly vocalBias: number;
+}): ChoreographyBlueprint {
+  const {
+    mode,
+    rng,
+    canLoop,
+    canStutter,
+    isClub,
+    energyDelta,
+    camelotCompat,
+    diffRatio,
+    vocalBias,
+  } = params;
+
+  const swapPoint =
+    mode === 'beatmatched_sculpt' || mode === 'tempo_bridge_morph'
+      ? Number((0.46 + rng() * 0.1).toFixed(2))
+      : Number((0.4 + rng() * 0.14).toFixed(2));
+  const inStartProgress =
+    mode === 'beatmatched_sculpt' || mode === 'tempo_bridge_morph'
+      ? 0
+      : Number(clamp(swapPoint - 0.04, 0.34, 0.56).toFixed(2));
+  const crossWidth =
+    mode === 'beatmatched_sculpt' || mode === 'tempo_bridge_morph'
+      ? Number((0.24 + rng() * 0.16).toFixed(2))
+      : Number((0.12 + rng() * 0.08).toFixed(2));
+  const airPocketWidth: 0 | 0.05 | 0.07 =
+    mode === 'air_pocket_drop' ? (rng() > 0.5 ? 0.07 : 0.05) : 0;
+
+  const filterChoices: readonly ExitFilterKind[] =
+    energyDelta <= -0.1
+      ? ['lpf_dive', 'hpf_rise', 'bandpass_thin']
+      : ['hpf_rise', 'bandpass_thin', 'lpf_dive'];
+  const filterKind = pick(filterChoices, rng);
+  const filterPeakHz =
+    filterKind === 'hpf_rise'
+      ? Math.round(950 + rng() * 1450)
+      : filterKind === 'lpf_dive'
+        ? Math.round(420 + rng() * 780)
+        : Math.round(2200 + rng() * 1500);
+  const filterQ = Number((1.6 + rng() * 1.8).toFixed(2));
+
+  const echoDivisions: readonly (0.25 | 0.375 | 0.5 | 0.75)[] = [
+    0.25, 0.375, 0.5, 0.75,
+  ];
+  const echoDivision = pick(echoDivisions, rng);
+  const needsSpace =
+    mode === 'space_handoff' || mode === 'air_pocket_drop' || camelotCompat < 0.65;
+  const echoPeakSend = needsSpace
+    ? Number((0.42 + rng() * 0.28).toFixed(2))
+    : Number((0.18 + rng() * 0.32).toFixed(2));
+  const echoFeedback = Number((0.42 + rng() * 0.22).toFixed(2));
+  const reverbPeakSend =
+    filterKind === 'lpf_dive' || mode === 'space_handoff'
+      ? Number((0.35 + rng() * 0.35).toFixed(2))
+      : Number((0.14 + rng() * 0.28).toFixed(2));
+
+  let rhythmMod: ExitRhythmMod = 'none';
+  if (canLoop && rng() > 0.45) {
+    rhythmMod = 'clean_loop';
+  } else if (canStutter && energyDelta >= 0.1 && rng() > 0.45) {
+    rhythmMod = 'stutter_roll';
+  } else if (isClub && energyDelta >= -0.05 && vocalBias < 0.45 && rng() > 0.72) {
+    rhythmMod = 'pulse_gate';
+  }
+
+  let pitchMod: ExitPitchMod = 'locked';
+  if (mode === 'tempo_bridge_morph') {
+    pitchMod = 'tempo_bridge';
+  } else if (
+    diffRatio > 0.12 &&
+    isClub &&
+    energyDelta <= -0.08 &&
+    rng() > 0.75
+  ) {
+    pitchMod = 'soft_brake';
+  }
+
+  const entryChoices: readonly EntryFilterKind[] =
+    camelotCompat < 0.65 || energyDelta <= -0.08
+      ? ['lpf_bloom', 'hpf_settle', 'radio_unveil']
+      : ['lpf_bloom', 'hpf_settle', 'radio_unveil', 'open'];
+  const entryFilterKind = pick(entryChoices, rng);
+  const filterStartHz =
+    entryFilterKind === 'lpf_bloom'
+      ? Math.round(900 + rng() * 1400)
+      : entryFilterKind === 'hpf_settle'
+        ? Math.round(220 + rng() * 320)
+        : 2400;
+
+  const riserIntensity =
+    energyDelta >= 0.12 && isClub && mode === 'air_pocket_drop' && rng() > 0.35
+      ? Number((0.35 + rng() * 0.3).toFixed(2))
+      : 0;
+  const subImpactOnSwap = isClub && airPocketWidth > 0 && rng() > 0.4;
+
+  const closestLegacyStrategy: TransitionType =
+    mode === 'tempo_bridge_morph'
+      ? 'tempo_bridge'
+      : rhythmMod === 'clean_loop'
+        ? 'loop_transition'
+        : rhythmMod === 'stutter_roll'
+          ? 'stutter_drop'
+          : mode === 'beatmatched_sculpt'
+            ? filterKind === 'hpf_rise' && echoPeakSend < 0.32
+              ? 'filter_sweep'
+              : 'beatmatch_blend'
+            : filterKind === 'lpf_dive' && energyDelta <= -0.1
+              ? 'energy_drop'
+              : reverbPeakSend > 0.5 && echoPeakSend < 0.32
+                ? 'reverb_tail'
+                : 'echo_out';
+
+  const filterLabel =
+    filterKind === 'hpf_rise'
+      ? `HPF ${Math.round(filterPeakHz / 100) / 10}kHz`
+      : filterKind === 'lpf_dive'
+        ? `LPF ${filterPeakHz}Hz`
+        : 'Radio Bandpass';
+  const divLabel =
+    echoDivision === 0.25
+      ? '1/4'
+      : echoDivision === 0.375
+        ? '3/8'
+        : echoDivision === 0.5
+          ? '1/2'
+          : '3/4';
+  const spaceLabel =
+    echoPeakSend >= 0.35
+      ? `Écho ${divLabel}`
+      : reverbPeakSend >= 0.35
+        ? 'Reverb Velours'
+        : 'Bass-Swap';
+  const rhythmLabel =
+    rhythmMod === 'clean_loop'
+      ? ' + Boucle'
+      : rhythmMod === 'stutter_roll'
+        ? ' + Stutter'
+        : rhythmMod === 'pulse_gate'
+          ? ' + Gate'
+          : '';
+  const swapLabel =
+    airPocketWidth > 0
+      ? 'Poche d’air'
+      : mode === 'tempo_bridge_morph'
+        ? 'Pont Tempo'
+        : mode === 'beatmatched_sculpt'
+          ? 'Calé BPM'
+          : 'Espace';
+  const entryLabel =
+    entryFilterKind === 'lpf_bloom'
+      ? 'LPF Bloom B'
+      : entryFilterKind === 'hpf_settle'
+        ? 'HPF Settle B'
+        : entryFilterKind === 'radio_unveil'
+          ? 'Radio Unveil B'
+          : 'Groove Direct B';
+
+  return {
+    label: `${filterLabel} + ${spaceLabel}${rhythmLabel} → ${swapLabel} → ${entryLabel}`,
+    closestLegacyStrategy,
+    handoff: {
+      mode,
+      swapPoint,
+      inStartProgress,
+      crossWidth,
+      airPocketWidth,
+    },
+    exitDeckA: {
+      filterKind,
+      filterPeakHz,
+      filterQ,
+      lowCutDb: mode === 'beatmatched_sculpt' ? -13 : -10,
+      midCarveDb: vocalBias > 0.4 ? -10 : -7,
+      highRollDb: -5,
+      echoPeakSend,
+      echoFeedback,
+      echoDivision,
+      reverbPeakSend,
+      rhythmMod,
+      gateBeats: rng() > 0.5 ? 0.25 : 0.5,
+      pitchMod,
+    },
+    entryDeckB: {
+      filterKind: entryFilterKind,
+      filterStartHz,
+      filterQ: Number((0.9 + rng() * 1.4).toFixed(2)),
+      lowIntroDb: mode === 'beatmatched_sculpt' || mode === 'tempo_bridge_morph' ? -13 : -6,
+      midIntroDb: vocalBias > 0.4 ? -9 : -6,
+      reverbBloomSend: Number((0.12 + rng() * 0.22).toFixed(2)),
+      riserIntensity,
+      subImpactOnSwap,
+    },
+  };
+}
+
+/**
+ * Invente 28 à 36 chorégraphies sur-mesure à partir des paramètres réels de A & B,
+ * les simule toutes sur la timeline, élimine tout clash et retient la meilleure création.
+ */
+export function composeAndAuditionTransition(
+  params: ComposeAndAuditionParams
+): ComposedTransitionResult {
+  const {
+    fromMir,
+    toMir,
+    pairs,
+    fromDurationSec,
+    toDurationSec,
+    cleanLoop,
+    recentChoreographies = [],
+    seed = 1,
+  } = params;
+
+  const { diffRatio } = computeOctaveFoldedMatch(fromMir.bpm, toMir.bpm);
+  const camelotCompat = computeCamelotCompatibility(
+    fromMir.camelotKey,
+    toMir.camelotKey
+  );
+  const energyDelta = toMir.emotionalEnergy - fromMir.emotionalEnergy;
+  const danceAvg = (fromMir.danceability + toMir.danceability) / 2;
+  const acousticAvg = (fromMir.acousticness + toMir.acousticness) / 2;
+  const isClub = danceAvg >= 0.54 && acousticAvg < 0.48;
+  const bpmBeatmatchCompatible =
+    diffRatio <= 0.06 && fromMir.bpmConfidence >= 0.18 && toMir.bpmConfidence >= 0.18;
+  const tempoBridgeEligible =
+    diffRatio > 0.06 &&
+    diffRatio <= 0.12 &&
+    fromMir.bpmConfidence >= 0.18 &&
+    toMir.bpmConfidence >= 0.18 &&
+    acousticAvg < 0.52 &&
+    danceAvg >= 0.45 &&
+    camelotCompat >= 0.65;
+
+  const toIntro = clamp(toMir.cues.introStartSec, 0, Math.max(0, toDurationSec - 4));
+  const hasGrooveCandidate = pairs.some(
+    (p) => p.incomingKind !== 'post_silence' && p.incomingStartSec > toIntro + 1.5
+  );
+
+  // Filtrer d'abord les paires à fenêtre réaliste (>= 6 s et <= 14 s sauf vrai 16 bars instrumental)
+  const healthyPairs = pairs.filter((p) => {
+    if (fromDurationSec >= 45 && p.durationSec < 8.0) return false;
+    if (p.bars >= 16) return bpmBeatmatchCompatible && p.durationSec <= 28;
+    return p.durationSec <= 14.5;
+  });
+  const pairPool = (healthyPairs.length > 0 ? healthyPairs : pairs).slice(0, 12);
+
+  const modes: ChoreographyHandoffMode[] = [];
+  if (bpmBeatmatchCompatible) {
+    modes.push('beatmatched_sculpt', 'clean_phrase_handover', 'space_handoff');
+  } else if (tempoBridgeEligible) {
+    modes.push('tempo_bridge_morph', 'space_handoff', 'air_pocket_drop');
+  } else {
+    modes.push('space_handoff', 'air_pocket_drop', 'clean_phrase_handover');
+  }
+
+  const rng = mulberry32(seed || 17);
+  const candidateCount = 32;
+
+  interface EvaluatedCandidate {
+    readonly pair: AlignedPairCandidate;
+    readonly blueprint: ChoreographyBlueprint;
+    readonly fingerprint: readonly number[];
+    readonly audit: ChoreographySimulationAudit;
+  }
+
+  const evaluated: EvaluatedCandidate[] = [];
+
+  for (let i = 0; i < candidateCount; i++) {
+    const pair = pairPool[i % pairPool.length]!;
+    const mode = modes[i % modes.length]!;
+    const avgVoc =
+      (sampleVocalProbAt(fromMir, pair.outgoingStartSec) +
+        sampleVocalProbAt(toMir, pair.incomingStartSec)) /
+      2;
+
+    const blueprint = buildDynamicBlueprint({
+      mode,
+      rng,
+      canLoop: Boolean(cleanLoop) && bpmBeatmatchCompatible,
+      canStutter: isClub && energyDelta >= 0.1,
+      isClub,
+      energyDelta,
+      camelotCompat,
+      diffRatio,
+      vocalBias: avgVoc,
+    });
+
+    const { fingerprint, audit } = auditChoreographyCandidate({
+      blueprint,
+      fromMir,
+      toMir,
+      pair,
+      fromDurationSec,
+      hasGrooveCandidate,
+      diffRatio,
+      camelotCompat,
+      energyDelta,
+      danceAvg,
+      acousticAvg,
+      recentChoreographies,
+      seed: seed + i * 31,
+    });
+
+    evaluated.push({ pair, blueprint, fingerprint, audit });
+  }
+
+  evaluated.sort((a, b) => b.audit.totalScore - a.audit.totalScore);
+
+  const bestScore = evaluated[0]?.audit.totalScore ?? 0;
+  const nearTop = evaluated.filter((e) => bestScore - e.audit.totalScore <= 1.2).slice(0, 3);
+  const winnerIdx = Math.abs(Math.round(seed)) % Math.max(1, nearTop.length);
+  const winner = nearTop[winnerIdx] ?? evaluated[0]!;
+
+  const topAlternatives: ChoreographyAlternativeSummary[] = [];
+  const seenLabels = new Set<string>([winner.blueprint.label]);
+  for (const item of evaluated) {
+    if (seenLabels.has(item.blueprint.label)) continue;
+    seenLabels.add(item.blueprint.label);
+    topAlternatives.push({
+      label: item.blueprint.label,
+      totalScore: item.audit.totalScore,
+      durationSec: item.pair.durationSec,
+      mode: item.blueprint.handoff.mode,
+    });
+    if (topAlternatives.length >= 3) break;
+  }
+
+  const choreography: TransitionChoreography = {
+    id: `chor_${(seed >>> 0).toString(16)}_${Math.round(winner.audit.totalScore * 10)}`,
+    label: winner.blueprint.label,
+    closestLegacyStrategy: winner.blueprint.closestLegacyStrategy,
+    handoff: winner.blueprint.handoff,
+    exitDeckA: winner.blueprint.exitDeckA,
+    entryDeckB: winner.blueprint.entryDeckB,
+    fingerprint: winner.fingerprint,
+    candidatesEvaluated: evaluated.length,
+    audit: winner.audit,
+    topAlternatives,
+  };
+
+  const usesLoop =
+    winner.blueprint.exitDeckA.rhythmMod === 'clean_loop' ||
+    winner.blueprint.exitDeckA.rhythmMod === 'stutter_roll';
+  const loopWindow: LoopWindow | undefined = usesLoop
+    ? cleanLoop ??
+      (winner.blueprint.exitDeckA.rhythmMod === 'stutter_roll'
+        ? {
+            startSec: winner.pair.outgoingStartSec,
+            endSec: Number(
+              (winner.pair.outgoingStartSec + Math.max(1.2, Math.min(3.2, fromMir.barSec || 2))).toFixed(2)
+            ),
+          }
+        : undefined)
+    : undefined;
+
+  const targetPlaybackRate =
+    winner.blueprint.handoff.mode === 'tempo_bridge_morph'
+      ? Number(clamp(Math.sqrt(winner.pair.targetPlaybackRate), 0.944, 1.058).toFixed(4))
+      : bpmBeatmatchCompatible
+        ? winner.pair.targetPlaybackRate
+        : 1;
+
+  return {
+    pair: winner.pair,
+    choreography,
+    loopWindow,
+    targetPlaybackRate,
+  };
+}

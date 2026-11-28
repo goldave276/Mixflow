@@ -16,12 +16,12 @@ import type {
   TransitionPlan,
   TransitionType,
 } from '../types';
+import { composeAndAuditionTransition } from './generativeComposer';
 import {
   predictBestTransition,
   scoreTransitionCandidateWithModel,
 } from './mlPredictor';
 import {
-  getEligibleStrategies,
   getStrategySpec,
   type StrategyPreconditionContext,
 } from './strategyRegistry';
@@ -36,6 +36,7 @@ export interface DecideAutoMixOptions {
   readonly seed?: number;
   readonly forceSafe?: boolean;
   readonly lockedStrategy?: TransitionType | null;
+  readonly recentChoreographies?: readonly (readonly number[])[];
 }
 
 function getDeferredProgressForPlan(strategy: TransitionType): number {
@@ -1170,7 +1171,11 @@ export function decideAutoMixTransition(
 
   const locked = options.lockedStrategy ?? null;
   if (options.forceSafe) {
-    transitionType = bpmBeatmatchCompatible ? 'eq_transition' : 'crossfade';
+    const safeBeatmatch =
+      bpmBeatmatchCompatible &&
+      fromMir.bpmConfidence >= 0.6 &&
+      toMir.bpmConfidence >= 0.6;
+    transitionType = safeBeatmatch ? 'eq_transition' : 'crossfade';
     bars = pickMusicalBars(fromBarSec, 10, 14, [4, 6, 8]);
     const safeOptimal = pickOptimalEntryPoint(
       fromMir,
@@ -1439,291 +1444,162 @@ export function selectBestTransitionPlan(params: {
     recentStrategies,
     options
   );
-  if (options.forceSafe || options.lockedStrategy) {
+  if (
+    options.forceSafe ||
+    options.lockedStrategy ||
+    baseDecision.transitionType === 'no_transition' ||
+    baseDecision.transitionType === 'silence_removal'
+  ) {
     return baseDecision.plan!;
   }
 
-  const { diffRatio } = computeOctaveFoldedMatch(fromMir.bpm, toMir.bpm);
-  const baseSpec = getStrategySpec(baseDecision.transitionType);
   const fromBarSec =
     fromMir.barSec > 0.4 ? fromMir.barSec : (60 / clamp(fromMir.bpm, 60, 175)) * 4;
-  const barFilterSet = fromBarSec > 2.5 ? [2, 3, 4, 6, 8, 16] : [3, 4, 6, 8, 16];
-  const candidateBars = [...new Set(barFilterSet)].filter(
-    (b) => (b >= baseSpec.minBars || fromBarSec > 2.5) && b <= baseSpec.maxBars
-  );
+  const candidateBars =
+    fromBarSec > 2.5 ? [2, 3, 4, 6, 8, 16] : [3, 4, 6, 8, 16];
   const allPairs = generateAlignedPairCandidates(
     fromMir,
     toMir,
     fromDurationSec,
     toDurationSec,
-    candidateBars.length > 0 ? candidateBars : [baseDecision.bars]
+    candidateBars
   );
-
-  const isVinylOrWhip =
-    baseDecision.transitionType === 'vinyl_brake' ||
-    baseDecision.transitionType === 'backspin_cut';
-  const isInstantCut = baseDecision.transitionType === 'instant_cut';
-  const isUnbeatmatchedFilter =
-    baseDecision.transitionType === 'filter_sweep' && diffRatio > MAX_BEATMATCH_RATIO;
-  const isReverbTail = baseDecision.transitionType === 'reverb_tail';
-  const isImpactOrShortCut = baseSpec.isCleanCut;
-  const minPairSec =
-    fromDurationSec >= 45
-      ? isInstantCut
-        ? 2.5
-        : isReverbTail
-          ? 6.0
-          : isUnbeatmatchedFilter
-            ? 8.0
-            : isVinylOrWhip
-              ? 5.2
-              : isImpactOrShortCut || baseDecision.transitionType === 'echo_out'
-                ? 8.0
-                : baseDecision.transitionType === 'tempo_bridge'
-                  ? 9.5
-                  : 8.5
-      : 2.0;
-  const maxPairSec =
-    fromDurationSec >= 45
-      ? isInstantCut
-        ? 6.0
-        : isUnbeatmatchedFilter
-          ? 9.8
-          : isReverbTail
-            ? 9.8
-            : isVinylOrWhip
-              ? 8.0
-              : isImpactOrShortCut
-                ? 12.5
-                : baseDecision.transitionType === 'tempo_bridge'
-                  ? 14.0
-                  : 17.5
-      : fromDurationSec * 0.45;
-  const durationFilteredPairs = allPairs.filter(
-    (p) => p.durationSec >= minPairSec && p.durationSec <= maxPairSec
-  );
-  const midPairSec = (minPairSec + maxPairSec) / 2;
-  const closestPairs = [...allPairs].sort(
-    (a, b) => Math.abs(a.durationSec - midPairSec) - Math.abs(b.durationSec - midPairSec)
-  );
-  const pairs = (
-    durationFilteredPairs.length > 0 ? durationFilteredPairs : closestPairs
-  ).slice(0, 18);
-
-  if (pairs.length === 0) {
+  if (allPairs.length === 0) {
     return baseDecision.plan!;
   }
 
-  const toIntro = clamp(toMir.cues.introStartSec, 0, Math.max(0, toDurationSec - 4));
-  const hasGrooveCandidate = pairs.some(
-    (p) => p.incomingKind !== 'post_silence' && p.incomingStartSec > toIntro + 1.5
+  const { diffRatio } = computeOctaveFoldedMatch(fromMir.bpm, toMir.bpm);
+  const outroEndLimit = Math.min(
+    fromDurationSec,
+    fromMir.cues.outroEndSec || fromDurationSec
+  );
+  const cleanLoop =
+    baseDecision.loopWindow ??
+    findBestInstrumentalLoopWindow(
+      fromMir,
+      allPairs[0]?.outgoingStartSec ?? baseDecision.triggerAtSec,
+      fromBarSec,
+      outroEndLimit
+    );
+
+  const composed = composeAndAuditionTransition({
+    fromMir,
+    toMir,
+    pairs: allPairs,
+    fromDurationSec,
+    toDurationSec,
+    cleanLoop,
+    recentChoreographies: options.recentChoreographies,
+    seed:
+      Math.abs(Math.round(options.seed ?? 0)) +
+      recentStrategies.length * 13 +
+      (options.recentChoreographies?.length ?? 0) * 19,
+  });
+
+  const { pair, choreography, targetPlaybackRate } = composed;
+  const strategy = choreography.closestLegacyStrategy;
+  const spec = getStrategySpec(strategy);
+  const isCleanCut =
+    choreography.handoff.mode === 'space_handoff' ||
+    choreography.handoff.mode === 'air_pocket_drop' ||
+    choreography.handoff.mode === 'clean_phrase_handover';
+
+  const vocalReport = analyzeVocalCollision(
+    fromMir,
+    toMir,
+    pair.outgoingStartSec,
+    pair.incomingStartSec,
+    pair.durationSec,
+    isCleanCut
   );
 
-  const camelotCompat = computeCamelotCompatibility(fromMir.camelotKey, toMir.camelotKey);
-  const acousticAvg = (fromMir.acousticness + toMir.acousticness) / 2;
-  const danceAvg = (fromMir.danceability + toMir.danceability) / 2;
-  const dynamicAvg =
-    (fromMir.loudness.dynamicRangeDb + toMir.loudness.dynamicRangeDb) / 2;
-  const energyDelta = toMir.emotionalEnergy - fromMir.emotionalEnergy;
+  const noveltyScore = choreography.audit.noveltyScore;
+  const breakdown = scoreTransition(
+    fromMir,
+    toMir,
+    pair.outgoingStartSec,
+    pair.incomingStartSec,
+    isCleanCut ? Math.min(pair.durationSec, 2.5) : pair.durationSec,
+    noveltyScore
+  );
 
-  const zeroWinQuarantine = new Set<TransitionType>([
-    'echo_freeze_throw',
-    'wash_out',
-    'riser_drop',
-    'vinyl_brake',
-    'backspin_cut',
-    'sub_swap_sculpt',
-    'rhythmic_gate',
-    'half_time_drop',
-    'eq_transition',
-    'energy_lift',
-    'tempo_bridge',
-  ]);
+  const echoDelaySec = Number(
+    clamp(
+      (60 / clamp(fromMir.bpm, 64, 172)) * choreography.exitDeckA.echoDivision,
+      0.12,
+      0.85
+    ).toFixed(4)
+  );
+  const effectiveLoopWindow =
+    choreography.exitDeckA.rhythmMod === 'clean_loop' ||
+    choreography.exitDeckA.rhythmMod === 'stutter_roll'
+      ? composed.loopWindow
+      : undefined;
 
-  interface RankedPlan {
-    readonly total: number;
-    readonly plan: TransitionPlan;
-  }
-  const ranked: RankedPlan[] = [];
+  const actions = spec.buildActions({
+    fromDeck: options.fromDeck ?? 'A',
+    toDeck: options.toDeck ?? 'B',
+    startAtSec: pair.outgoingStartSec,
+    durationSec: pair.durationSec,
+    targetPlaybackRate,
+    echoDelaySec,
+    vocalCollisionProb: vocalReport.probability,
+    deferredStartProgress: choreography.handoff.inStartProgress,
+    loopWindow: effectiveLoopWindow,
+    choreography,
+  });
 
-  for (const pair of pairs) {
-    const vocalReport = analyzeVocalCollision(
-      fromMir,
-      toMir,
-      pair.outgoingStartSec,
-      pair.incomingStartSec,
-      pair.durationSec,
-      baseSpec.isCleanCut
-    );
-    const precondCtx: StrategyPreconditionContext = {
-      diffRatio,
-      vocalRisk: vocalReport.probability,
-      energyDelta,
-      acousticAvg,
-      danceAvg,
-      dynamicAvg,
-      camelotCompat,
-      fromDurationSec,
-      hasCleanLoop: Boolean(baseDecision.loopWindow),
-    };
-    const eligible = getEligibleStrategies(precondCtx);
-    const nonCrossfadeEligible = eligible.filter(
-      (s) =>
-        s.name !== 'crossfade' &&
-        s.name !== 'silence_removal' &&
-        s.name !== 'no_transition'
-    );
-    const provenEligible = nonCrossfadeEligible.filter(
-      (s) => !zeroWinQuarantine.has(s.name)
-    );
-    const fallbackPool =
-      provenEligible.length > 0
-        ? provenEligible
-        : nonCrossfadeEligible.length > 0
-          ? nonCrossfadeEligible
-          : eligible;
+  const effects = summarizePlanEffects(
+    strategy,
+    vocalReport.probability,
+    undefined,
+    choreography
+  );
 
-    const strategy = eligible.some(
-      (s) => s.name === baseDecision.transitionType && s.name !== 'crossfade'
-    )
-      ? baseDecision.transitionType
-      : selectBestStrategyWithModel({
-          candidates: fallbackPool.map((s) => s.name),
-          precondCtx,
-          recentStrategies,
-          fromBarSec,
-          safeFromDuration: fromDurationSec,
-          defaultBars: pair.bars,
-          diffRatio,
-          camelotCompat,
-          vocalCollisionProb: vocalReport.probability,
-          energyDelta,
-          danceAvg,
-          hasCleanLoop: Boolean(baseDecision.loopWindow),
-          endingQuality: fromMir.endingQuality,
-          entrySec: pair.incomingStartSec,
-          toIntro,
-          seed: Math.abs(Math.round(options.seed ?? 0)) + recentStrategies.length,
-        });
+  const altLine =
+    choreography.topAlternatives.length > 0
+      ? `Alternatives écartées : ${choreography.topAlternatives
+          .map((a) => `${a.label} (${a.totalScore.toFixed(1)})`)
+          .join(' · ')}.`
+      : '';
 
-    const spec = getStrategySpec(strategy);
-    if (!spec.isCleanCut && vocalReport.verdict === 'rejected') continue;
-
-    // Empêcher instant_cut ou filter_sweep hors-beatmatch d'hériter d'une fenêtre trop longue
-    let effectiveBars = pair.bars;
-    let effectiveDurationSec = pair.durationSec;
-    if (strategy === 'instant_cut' && effectiveDurationSec > 6.0) {
-      effectiveBars = Math.max(1, pickMusicalBars(fromBarSec, 3.0, 5.5, [1, 2]));
-      effectiveDurationSec = Number(clamp(effectiveBars * fromBarSec, 2.5, 5.8).toFixed(2));
-    } else if (
-      strategy === 'filter_sweep' &&
-      diffRatio > MAX_BEATMATCH_RATIO &&
-      effectiveDurationSec > 9.8
-    ) {
-      effectiveBars = Math.max(3, pickMusicalBars(fromBarSec, 8.0, 9.8, [3, 4, 6]));
-      effectiveDurationSec = Number(clamp(effectiveBars * fromBarSec, 8.0, 9.8).toFixed(2));
-    }
-
-    const effectiveLoopWindow =
-      strategy === 'loop_transition' || strategy === 'stutter_drop'
-        ? baseDecision.loopWindow
-        : undefined;
-
-    const planTargetPlaybackRate =
-      strategy === 'tempo_bridge' ||
-      (diffRatio <= MAX_BEATMATCH_RATIO && canStrategyFollowTempo(strategy))
-        ? pair.targetPlaybackRate
-        : 1;
-
-    const noveltyIdx = recentStrategies.indexOf(strategy);
-    const noveltyScore =
-      noveltyIdx === -1 ? 100 : Math.max(0, 100 - (recentStrategies.length - noveltyIdx) * 12);
-    const breakdown = scoreTransition(
-      fromMir,
-      toMir,
-      pair.outgoingStartSec,
-      pair.incomingStartSec,
-      effectiveDurationSec,
-      noveltyScore
-    );
-    const modelScore = scoreTransitionCandidateWithModel({
-      strategy,
-      diffRatio,
-      camelotCompat,
-      vocalCollisionProb: vocalReport.probability,
-      energyDelta,
-      durationSec: effectiveDurationSec,
-      hasLoop: Boolean(effectiveLoopWindow),
-    });
-
-    const recipe = composeCreativeRecipe(
-      strategy,
-      fromMir,
-      toMir,
-      recentStrategies.length + Math.abs(Math.round(options.seed ?? 0))
-    );
-    const echoDelaySec = Number(
-      clamp((60 / clamp(fromMir.bpm, 64, 172)) * recipe.echoDivision, 0.12, 0.85).toFixed(4)
-    );
-    const actions = spec.buildActions({
-      fromDeck: options.fromDeck ?? 'A',
-      toDeck: options.toDeck ?? 'B',
-      startAtSec: pair.outgoingStartSec,
-      durationSec: effectiveDurationSec,
-      targetPlaybackRate: planTargetPlaybackRate,
-      echoDelaySec,
-      vocalCollisionProb: vocalReport.probability,
-      deferredStartProgress: getDeferredProgressForPlan(strategy),
-      loopWindow: effectiveLoopWindow,
-      recipe,
-    });
-    const effects = summarizePlanEffects(strategy, vocalReport.probability, recipe);
-    const outroEndLimit = Math.min(fromDurationSec, fromMir.cues.outroEndSec || fromDurationSec);
-    const plan: TransitionPlan = {
-      fromTrackId: options.fromTrackId ?? 'track-a',
-      toTrackId: options.toTrackId ?? 'track-b',
-      outgoingStartSec: pair.outgoingStartSec,
-      outgoingEndSec: Number(Math.min(outroEndLimit, pair.outgoingStartSec + effectiveDurationSec).toFixed(2)),
-      incomingStartSec: pair.incomingStartSec,
-      incomingEndSec: Number(Math.min(toDurationSec, pair.incomingStartSec + effectiveDurationSec).toFixed(2)),
-      startAtSec: pair.outgoingStartSec,
-      bars: effectiveBars,
-      durationSec: effectiveDurationSec,
-      strategy,
-      targetPlaybackRate: planTargetPlaybackRate,
-      pitchLock: strategy !== 'vinyl_brake' && strategy !== 'backspin_cut',
-      score: breakdown,
-      vocalCollisionProbability: vocalReport.probability,
-      vocalReport,
-      effects,
-      confidence: Number(clamp(baseDecision.confidence * 0.6 + modelScore.probability * 0.4, 0.2, 0.98).toFixed(3)),
-      reason: baseDecision.reason,
-      explanation: [
-        ...baseDecision.explanation,
-        `Score modèle Stage 12 (${strategy}) : ${Math.round(modelScore.probability * 100)} %.`,
-        vocalReport.explanation,
-      ],
-      actions,
-    };
-    const postSilencePenalty =
-      hasGrooveCandidate &&
-      pair.incomingKind === 'post_silence' &&
-      pair.incomingStartSec <= toIntro + 1.5
-        ? 12
-        : 0;
-    ranked.push({
-      total: breakdown.totalScore + modelScore.probability * 20 - postSilencePenalty,
-      plan,
-    });
-  }
-
-  if (ranked.length === 0) {
-    return baseDecision.plan!;
-  }
-
-  ranked.sort((a, b) => b.total - a.total);
-  const topScore = ranked[0]!.total;
-  const nearTop = ranked.filter((r) => topScore - r.total <= 2.5).slice(0, 3);
-  const seedIdx = Math.abs(Math.round(options.seed ?? recentStrategies.length)) % nearTop.length;
-  return (nearTop[seedIdx] ?? ranked[0]!).plan;
+  return {
+    fromTrackId: options.fromTrackId ?? 'track-a',
+    toTrackId: options.toTrackId ?? 'track-b',
+    outgoingStartSec: pair.outgoingStartSec,
+    outgoingEndSec: Number(
+      Math.min(outroEndLimit, pair.outgoingStartSec + pair.durationSec).toFixed(2)
+    ),
+    incomingStartSec: pair.incomingStartSec,
+    incomingEndSec: Number(
+      Math.min(toDurationSec, pair.incomingStartSec + pair.durationSec).toFixed(2)
+    ),
+    startAtSec: pair.outgoingStartSec,
+    bars: pair.bars,
+    durationSec: pair.durationSec,
+    strategy,
+    targetPlaybackRate,
+    pitchLock: choreography.exitDeckA.pitchMod !== 'soft_brake',
+    score: breakdown,
+    vocalCollisionProbability: vocalReport.probability,
+    vocalReport,
+    effects,
+    confidence: Number(
+      clamp(
+        (choreography.audit.totalScore / 100) * 0.7 + baseDecision.confidence * 0.3,
+        0.25,
+        0.98
+      ).toFixed(3)
+    ),
+    reason: choreography.label,
+    choreography,
+    explanation: [
+      `✨ Compositeur génératif : ${choreography.candidatesEvaluated} chorégraphies inventées et simulées → score ${choreography.audit.totalScore}/100.`,
+      `Audit simulation : Rythme ${choreography.audit.beatClashScore} · Voix ${choreography.audit.vocalClearanceScore} · Basses ${choreography.audit.bassCleanScore} · Harmonie ${choreography.audit.harmonicCleanScore} · Nouveauté ${choreography.audit.noveltyScore}.`,
+      `Sortie A (${choreography.handoff.mode}, écart ${(diffRatio * 100).toFixed(1)} %) à ${pair.outgoingStartSec}s sur ${pair.durationSec}s → Entrée B à ${pair.incomingStartSec.toFixed(1)}s (rate ×${targetPlaybackRate}).`,
+      ...(altLine ? [altLine] : []),
+      vocalReport.explanation,
+    ],
+    actions,
+  };
 }

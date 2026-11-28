@@ -11,12 +11,12 @@ Ce fichier est le contrat de travail du projet. Toute nouvelle modification doit
 - Après chaque changement : `npm run typecheck`, `npm test`, puis mise à jour de `progression.md`.
 - Ne pas ajouter Rust/Python/ONNX tant qu’un besoin mesuré ne le justifie pas.
 
-## État de référence audité le 27/11/2026
+## État de référence audité le 28/11/2026
 
 - TypeScript : OK (`npm run typecheck`).
-- Tests : OK, 4 fichiers / 29 tests (`npm test -- --run`).
+- Tests : OK, 20 fichiers / 119 tests (`npm test`).
 - Architecture actuelle : React + TypeScript + Vite, Web Audio API, Workers, OPFS avec fallback IndexedDB.
-- Le code applicatif existant n’a pas été modifié pendant cet audit.
+- Le moteur AutoMix a été corrigé : provenance des analyses, fallback neutre, exécution des chorégraphies et anti-répétition.
 
 ## Priorité immédiate — fermer les fondations produit
 

@@ -11,6 +11,7 @@ import type { TrackAnalysis } from '../../types/music';
 function makeWorkerAnalysis(bpm = 126): TrackAnalysis {
   return {
     analysisVersion: ANALYSIS_VERSION,
+    analysisKind: 'mir',
     bpm,
     confidence: 0.92,
     firstBeatSec: 0.1,
@@ -189,6 +190,7 @@ describe('audioAnalyzer — cache mémoire, décodage Worker et fallback navigat
 
     expect(first.durationSec).toBe(180.26);
     expect(first.analysis.analysisVersion).toBe(ANALYSIS_VERSION);
+    expect(first.analysis.analysisKind).toBe('mir');
     expect(first.analysis.bpm).toBe(128);
     expect(needsReanalysis(first.analysis)).toBe(false);
     expect(decodeAudioDataMock).toHaveBeenCalledTimes(1);
@@ -211,6 +213,7 @@ describe('audioAnalyzer — cache mémoire, décodage Worker et fallback navigat
 
     expect(result.durationSec).toBe(95.432);
     expect(result.analysis.analysisVersion).toBe(ANALYSIS_VERSION);
+    expect(result.analysis.analysisKind).toBe('fallback');
     expect(result.analysis.bpm).toBe(120);
     expect(result.analysis.confidence).toBe(0.25);
     expect(result.analysis.waveformPeaks).toHaveLength(64);
@@ -233,6 +236,7 @@ describe('audioAnalyzer — cache mémoire, décodage Worker et fallback navigat
     expect(revokeObjectURLMock).toHaveBeenCalledTimes(1);
     expect(fallback.durationSec).toBe(64.13);
     expect(fallback.analysis.analysisVersion).toBe(ANALYSIS_VERSION);
+    expect(fallback.analysis.analysisKind).toBe('fallback');
     expect(fallback.analysis.bpm).toBe(120);
     expect(fallback.analysis.mir).toBeUndefined();
     expect(sharedAnalysisCache.size).toBe(0);
@@ -262,6 +266,7 @@ describe('audioAnalyzer — cache mémoire, décodage Worker et fallback navigat
     expect(revokeObjectURLMock).toHaveBeenCalledTimes(1);
     expect(result.durationSec).toBe(42.5);
     expect(result.analysis.analysisVersion).toBe(ANALYSIS_VERSION);
+    expect(result.analysis.analysisKind).toBe('fallback');
     expect(result.analysis.bpm).toBe(120);
     expect(result.analysis.mir).toBeUndefined();
   });
@@ -279,6 +284,7 @@ describe('audioAnalyzer — cache mémoire, décodage Worker et fallback navigat
     expect(revokeObjectURLMock).toHaveBeenCalledTimes(1);
     expect(result.durationSec).toBe(0);
     expect(result.analysis.analysisVersion).toBe(ANALYSIS_VERSION);
+    expect(result.analysis.analysisKind).toBe('fallback');
     expect(result.analysis.cues.outroEndSec).toBeGreaterThanOrEqual(1);
     expect(needsReanalysis(result.analysis)).toBe(false);
   });
@@ -300,6 +306,7 @@ describe('audioAnalyzer — cache mémoire, décodage Worker et fallback navigat
     expect(revokeObjectURLMock).toHaveBeenCalledTimes(1);
     expect(result.durationSec).toBe(2400);
     expect(result.analysis.analysisVersion).toBe(ANALYSIS_VERSION);
+    expect(result.analysis.analysisKind).toBe('fallback');
     expect(result.analysis.mir).toBeUndefined();
   });
 });

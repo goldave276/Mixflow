@@ -1,22 +1,22 @@
 # MixFlow — progression
 
-Dernier audit : **27/11/2026**
+Dernier audit : **28/11/2026**
 
 ## Résumé
 
 Le projet n’est pas au début : il possède déjà un lecteur offline à double deck, une bibliothèque locale, une analyse MIR complète, un moteur de transitions et un cerveau de décision par règles. En revanche, les fondations produit ne sont pas encore complètes au sens de la roadmap : volume/stop, shuffle/repeat et réorganisation de playlist ne sont pas exposés.
 
-Position réaliste : **fin technique des phases 3 à 7, mais validation produit incomplète ; phases 1 et 2 encore ouvertes ; phase 8 non démarrée au sens IA entraînée.**
+Position réaliste : **moteur de transition fonctionnel et testé, mais qualité audio réelle encore à valider ; les analyses fallback sont maintenant explicitement signalées et ne déclenchent plus de beatmatch créatif.**
 
 ## Vérifications effectuées
 
 | Vérification | Résultat |
 | --- | --- |
 | `npm run typecheck` | OK |
-| `npm test` | OK — 14 fichiers, 88 tests (27/11, après correctif terrain 75 BPM / reverb_tail) |
+| `npm test` | OK — 20 fichiers, 119 tests (28/11) |
 | `vite build` | OK |
-| Git au début de l’audit | arbre propre |
-| Modification du code pendant l’audit | aucune |
+| Git au début de l’audit | modifications locales existantes, conservées et auditées |
+| `npm run build` | OK — bundle production généré |
 
 ## État par phase
 
@@ -24,8 +24,8 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
 | --- | --- | --- |
 | 1. Lecteur audio | Partielle (code, gapless & QA UI fermés ; QA fichiers réels restante) | Volume maître (persisté `localStorage`), `stop()`, relevé `canPlayType` Chrome 158 (8 formats), préchargement double-deck & handoff gapless hors AutoMix (`docs/QA_GAPLESS_LIMITS.md`). Reste : validation erreur de décodage et fin de morceau sur fichiers audio corrompus réels. |
 | 2. Playlist | Partielle (code fermé, QA manuelle restante) | Shuffle déterministe (mulberry32, graine persistée, piste courante ancrée), repeat `off/all/one`, boutons ↑/↓ avec persistance (y compris bibliothèque locale via fusion d’ordre). Queue recalée par `itemId` (réordonnancement/changement de playlist sans coupure). Reste : vérification navigateur. |
-| 3. Analyse | Terminée (code & tests) | Incohérence de version corrigée (`ANALYSIS_VERSION` unique = 5), cache mémoire LRU, persistance IndexedDB et tests de non-régression complets (cache chaud, `needsReanalysis`, fallback navigateur sans `AudioContext`, erreur de décodage, erreur Worker, erreur totale). |
-| 4. Transitions | Implémentée, QA manuelle restante | Double deck, préchargement, crossfade et stratégies multiples présents ; tests DSP verts. |
+| 3. Analyse | Terminée côté pipeline, QA audio restante | Incohérence de version corrigée, cache mémoire LRU et Worker ; `TrackAnalysis.analysisKind` distingue désormais MIR complet et fallback. |
+| 4. Transitions | Implémentée, QA manuelle restante | Compositeur génératif de chorégraphies simulées, exécution continue dans `DualDeckEngine`, historique anti-répétition ; tests DSP verts. |
 | 5. Beat matching | Implémentée, benchmark mesuré (QA écoute restante) | PLL/playback rate, octave-folding, pitch preservation et limite ±6 % présents ; dérive mesurée sur 12 paires + 4 E2E PCM (`0.00–8.97 ms` dans ±6 %, convergence depuis `+35 ms` de latence seek) et cas limites documentés dans `docs/QA_BEATMATCH_DRIFT.md`. |
 | 6. Effets DJ | Partielle (contrôles exposés, QA audio restante) | Module pur `src/audio/djFx.ts` + contrôles utilisateur (EQ 3 bandes `[-12, +6] dB`, filtre bipolaire LPF/HPF, Echo BPM-sync, Reverb `0..75 %`, bouton Réinitialiser) exposés dans `DeckPlayer` et câblés sur `DualDeckEngine` (verrouillés pendant les transitions AutoMix, réappliqués après reset). Reste : QA audio manuelle sans clipping. |
 | 7. DJ Brain | Implémentée par règles | Scoring, prédicteur léger, choix de transition et explications présents. Ce n’est pas encore une IA entraînée. |
@@ -52,6 +52,14 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
 5. Seulement après ces preuves, décider si une IA entraînée apporte une valeur mesurable.
 
 ## Journal
+
+### 28/11/2026 — correction AutoMix qualité et exécution
+
+- Réparation de deux régressions du compositeur génératif : fenêtres longues conservées à `>= 8 s` sur les morceaux longs et taux de beatmatch conservé sur les chorégraphies compatibles.
+- Branchement de la chorégraphie dans chaque tick temps réel (`computeTransitionCurves`) et dans le démarrage différé de Deck B ; les courbes simulées sont maintenant réellement jouées.
+- Historisation automatique des empreintes de chorégraphies terminées pour éviter les répétitions, sans dépendre d’une action manuelle.
+- Ajout de la provenance `analysisKind: 'mir' | 'fallback'` et d’un garde-fou : une analyse fallback produit uniquement un fondu neutre à vitesse `1×`, sans composition créative ni beatmatch.
+- Validation : `npm run typecheck`, `npm test` (**20 fichiers / 119 tests**) et `npm run build` OK.
 
 ### 28/11/2026 — plan d’exécution DJ Brain pour Gemini
 

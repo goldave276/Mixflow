@@ -1,3 +1,4 @@
+import { evaluateChoreographyDsp } from './ai/generativeComposer';
 import { computeDspAutomation } from './ai/transitionCurves';
 import type {
   CreativeRecipe,
@@ -5,6 +6,7 @@ import type {
   DjAction,
   DjEffectSummary,
   LoopWindow,
+  TransitionChoreography,
   TransitionType,
 } from './types';
 
@@ -157,6 +159,7 @@ export interface BuildScheduledDjActionsParams {
   readonly deferredStartProgress: number;
   readonly loopWindow?: LoopWindow;
   readonly recipe?: CreativeRecipe;
+  readonly choreography?: TransitionChoreography;
   readonly steps?: number;
 }
 
@@ -179,6 +182,7 @@ export function buildScheduledDjActions(
     deferredStartProgress,
     loopWindow,
     recipe,
+    choreography,
     steps = 4,
   } = params;
 
@@ -213,7 +217,9 @@ export function buildScheduledDjActions(
   for (let i = 0; i <= numSteps; i++) {
     const p = i / numSteps;
     const atSec = round3(safeStart + p * safeDur);
-    const pt = computeDspAutomation(p, strategy, vocalCollisionProb, recipe);
+    const pt = choreography
+      ? evaluateChoreographyDsp(p, choreography, vocalCollisionProb)
+      : computeDspAutomation(p, strategy, vocalCollisionProb, recipe);
 
     actions.push(
       { type: 'set-gain', deck: fromDeck, value: pt.outGain, atSec },
@@ -293,9 +299,12 @@ export function buildScheduledDjActions(
 export function summarizePlanEffects(
   strategy: TransitionType,
   vocalCollisionProb: number,
-  recipe?: CreativeRecipe
+  recipe?: CreativeRecipe,
+  choreography?: TransitionChoreography
 ): DjEffectSummary {
-  const mid = computeDspAutomation(0.45, strategy, vocalCollisionProb, recipe);
+  const mid = choreography
+    ? evaluateChoreographyDsp(0.45, choreography, vocalCollisionProb)
+    : computeDspAutomation(0.45, strategy, vocalCollisionProb, recipe);
   return {
     fromEqLowDb: mid.outLowDb,
     toEqLowDb: mid.inLowDb,

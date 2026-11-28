@@ -22,8 +22,9 @@ Le moteur AutoMix de MixFlow repose sur un pipeline modulaire en 4 étages, exé
    - `transitionCandidates.ts` : Génération multi-points A/B alignés sur mesures/phrases (`generateOutgoingCandidates`, `generateIncomingCandidates`, `generateAlignedPairCandidates`) en excluant zones silencieuses et phrases chantées pleines.
    - `strategyRegistry.ts` : Registre complet des **24 stratégies** DJ réparties sur 7 familles (`clean`, `energy`, `filter`, `repetition`, `effects`, `cut`, `safety`) avec préconditions, tolérances BPM/voix et générateur d'actions `buildActions`.
    - `transitionScorer.ts` : Barème composite **0..100** sur 8 axes (`tempo 20 %`, `key 15 %`, `phrase 15 %`, `vocal 20 %`, `energy 10 %`, `ending 8 %`, `beginning 8 %`, `novelty 4 %`) + octave-folding (`0.5× / 1× / 2×`).
-   - `mlPredictor.ts` : Modèle léger multi-features évaluant les frontières de phrases candidates (l'entraînement ONNX reste bloqué sous le seuil de 150 transitions annotées).
-   - `decisionEngine.ts` : Sélection déterministe (`selectBestTransitionPlan` et `decideAutoMixTransition`) d'un `TransitionPlan` complet parmi les 24 stratégies enregistrées (`forceSafe`, `lockedStrategy`, `seed`), anti-répétition LRU 10 coups, respect strict **±6 %** max de beatmatch avec préservation du pitch, et production d'une suite ordonnée de `DjAction[]`.
+   - `mlPredictor.ts` : Modèle léger multi-features évaluant les frontières de phrases candidates, calibré hors-ligne sur 152 retours annotés.
+   - `generativeComposer.ts` : Compositeur de chorégraphies paramétriques ; il simule plusieurs handoffs A/B sur 16 tranches, pénalise clash vocal/basses/harmonie et conserve une empreinte pour la nouveauté.
+   - `decisionEngine.ts` : Sélection déterministe (`selectBestTransitionPlan` et `decideAutoMixTransition`) d'un `TransitionPlan` complet parmi les stratégies enregistrées, avec composition simulée, anti-répétition LRU, respect strict **±6 %** max de beatmatch et production d'une suite ordonnée de `DjAction[]`.
    - `djCommands.ts` : Couche de commandes sûre et bornée (`DJ_COMMAND_LIMITS`, `clampDjAction`, `sortAndValidateActions`, `buildScheduledDjActions`, `buildEmergencyResetActions`).
    - `transitionCurves.ts` : Générateur d'automations DSP continues pour les 24 stratégies modulé par `CreativeRecipe`.
    - `analysisCache.ts` : Cache mémoire LRU O(1) (`< 1 ms` à chaud, objectif `< 50 ms`).
@@ -31,7 +32,9 @@ Le moteur AutoMix de MixFlow repose sur un pipeline modulaire en 4 étages, exé
 4. **Moteur Audio Temps Réel (`src/audio/dualDeckEngine.ts`)**
    - Chaîne par deck : `MediaElementSource → trimGain (LUFS) → lowShelf → midPeak (Vocal Carve 1600 Hz) → highShelf → sweepFilter (HPF) → lpfFilter (LPF) → dry gain / echoSend / reverbSend`.
    - Bus Master : `masterCompressor → masterLimiter (-2 dBFS, ratio 12:1) → masterAnalyser → destination`.
-   - Boucle PLL temps réel ajustant micro-vitesse jusqu'au Bass-Swap vertical à 50 % puis glissement imperceptible vers le tempo natif.
+   - Boucle PLL temps réel ajustant micro-vitesse jusqu'au Bass-Swap vertical à 50 % puis glissement imperceptible vers le tempo natif ; la chorégraphie choisie est réévaluée à chaque tick, et son empreinte est mémorisée après handoff.
+
+Les profils `TrackAnalysis` portent également leur provenance (`mir` ou `fallback`). Un profil fallback ne peut pas piloter une transition créative : le moteur se replie sur un fondu neutre à vitesse `1×`.
 
 ## 2. Correspondance Web Audio / Écosystème DSP Natif (C++ / Rust / Python)
 

@@ -11,13 +11,19 @@ import {
   selectBestTransitionPlan,
 } from './engine/ai/decisionEngine';
 import { computeDspAutomation } from './engine/ai/transitionCurves';
+import { evaluateChoreographyDsp } from './engine/ai/generativeComposer';
 import { computeOctaveFoldedMatch } from './engine/ai/transitionScorer';
 import {
   computeCamelotCompatibility,
   parseCamelotKey,
   sortTracksHarmonically,
 } from './engine/mir/harmony';
-import type { CreativeRecipe, DspAutomationPoint, FullMirProfile } from './engine/types';
+import type {
+  CreativeRecipe,
+  DspAutomationPoint,
+  FullMirProfile,
+  TransitionChoreography,
+} from './engine/types';
 
 export type TransitionCurvePoint = DspAutomationPoint;
 
@@ -35,6 +41,7 @@ export interface BuildTransitionPlanParams {
   readonly forceSafe?: boolean;
   readonly lockedStrategy?: AutoStrategy | null;
   readonly seed?: number;
+  readonly recentChoreographies?: readonly (readonly number[])[];
 }
 
 export interface BeatAlignedEntryParams {
@@ -60,6 +67,10 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+function isFallbackAnalysis(analysis: TrackAnalysis | undefined): boolean {
+  return analysis?.analysisKind === 'fallback';
+}
+
 function buildFallbackMir(
   analysis: TrackAnalysis | undefined,
   durationSec: number
@@ -83,7 +94,8 @@ function buildFallbackMir(
 
   return {
     bpm,
-    bpmConfidence: analysis?.confidence ?? 0.5,
+    bpmConfidence:
+      analysis?.analysisKind === 'fallback' ? 0.25 : (analysis?.confidence ?? 0.5),
     firstBeatSec,
     barSec,
     beatGridSec: [firstBeatSec],
@@ -155,7 +167,11 @@ export function computeTargetPlaybackRate(
  * Pour les transitions d'impact (wash_out, vinyl_brake, stutter_drop, echo_out, instant_cut),
  * Deck B reste calé à son point d'entrée jusqu'au point de bascule pour zéro temps mort.
  */
-export function getDeferredIncomingStartProgress(strategy: AutoStrategy): number {
+export function getDeferredIncomingStartProgress(
+  strategy: AutoStrategy,
+  choreography?: TransitionChoreography
+): number {
+  if (choreography) return choreography.handoff.inStartProgress;
   if (strategy === 'echo_out') return 0.38;
   if (strategy === 'wash_out' || strategy === 'echo_freeze_throw') return 0.48;
   if (strategy === 'instant_cut') return 0.5;
@@ -350,19 +366,23 @@ export function buildTransitionPlan(
     forceSafe,
     lockedStrategy,
     seed,
+    recentChoreographies,
   } = params;
 
   const fromMir = fromAnalysis?.mir ?? buildFallbackMir(fromAnalysis, fromDurationSec);
   const toMir = toAnalysis?.mir ?? buildFallbackMir(toAnalysis, toDurationSec);
+  const fallbackAnalysis =
+    isFallbackAnalysis(fromAnalysis) || isFallbackAnalysis(toAnalysis);
 
   const decisionOptions = {
     fromTrackId,
     toTrackId,
     fromDeck,
     toDeck,
-    forceSafe,
+    forceSafe: forceSafe || fallbackAnalysis,
     lockedStrategy,
     seed,
+    recentChoreographies,
   } as const;
 
   const decision = decideAutoMixTransition(
@@ -389,6 +409,13 @@ export function buildTransitionPlan(
   const resolvedEchoDelaySec =
     selectedPlan.actions.find((a) => a.type === 'set-echo')?.delaySec ??
     decision.echoDelaySec;
+  const loopAct = selectedPlan.actions.find((a) => a.type === 'start-loop');
+  const resolvedLoopWindow =
+    loopAct && loopAct.type === 'start-loop'
+      ? { startSec: loopAct.startSec, endSec: loopAct.endSec }
+      : forceSafe || lockedStrategy
+        ? decision.loopWindow
+        : undefined;
 
   return {
     fromDeck,
@@ -398,10 +425,12 @@ export function buildTransitionPlan(
     durationSec: selectedPlan.durationSec,
     triggerAtSec: selectedPlan.outgoingStartSec,
     entrySec: selectedPlan.incomingStartSec,
-    targetPlaybackRate: config.enabled ? selectedPlan.targetPlaybackRate : 1,
+    targetPlaybackRate:
+      config.enabled && !fallbackAnalysis ? selectedPlan.targetPlaybackRate : 1,
     echoDelaySec: resolvedEchoDelaySec,
-    loopWindow: decision.loopWindow,
-    recipe: decision.recipe,
+    loopWindow: resolvedLoopWindow,
+    recipe: selectedPlan.choreography ? undefined : decision.recipe,
+    choreography: selectedPlan.choreography,
     plan: selectedPlan,
     score: selectedPlan.score,
     confidence: selectedPlan.confidence,
@@ -409,7 +438,9 @@ export function buildTransitionPlan(
     explanation: selectedPlan.explanation,
     isActive: false,
     progress: 0,
-    reason: selectedPlan.reason,
+    reason: fallbackAnalysis
+      ? 'Analyse audio incomplète : fondu de sécurité sans beatmatch créatif.'
+      : selectedPlan.reason,
   };
 }
 
@@ -417,7 +448,11 @@ export function computeTransitionCurves(
   rawProgress: number,
   strategy: AutoStrategy,
   vocalCollisionProb = 0,
-  recipe?: CreativeRecipe
+  recipe?: CreativeRecipe,
+  choreography?: TransitionChoreography
 ): TransitionCurvePoint {
+  if (choreography) {
+    return evaluateChoreographyDsp(rawProgress, choreography, vocalCollisionProb);
+  }
   return computeDspAutomation(rawProgress, strategy, vocalCollisionProb, recipe);
 }

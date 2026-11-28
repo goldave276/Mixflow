@@ -82,13 +82,23 @@ export function generateOutgoingCandidates(
     fromMir.barSec > 0.4 ? fromMir.barSec : (60 / clamp(fromMir.bpm, 60, 175)) * 4;
   const maxOut =
     safeDur >= 90
-      ? Math.max(4, Math.min(outroEnd * 0.88, outroEnd - Math.max(14, barSec * 4)))
+      ? Math.min(
+          Math.max(4, outroEnd - 6),
+          Math.max(
+            safeDur * 0.76,
+            Math.min(outroEnd * 0.88, outroEnd - Math.max(14, barSec * 4))
+          )
+        )
       : Math.max(4, outroEnd - Math.min(8, Math.max(3, barSec * 2)));
   const minOut =
     safeDur >= 90
       ? Math.min(
-          Math.max(4, maxOut - Math.max(12, barSec * 4)),
-          Math.max(outroEnd * 0.74, outroEnd - Math.max(56, outroEnd * 0.18))
+          maxOut,
+          Math.max(
+            safeDur * 0.74,
+            outroEnd * 0.74,
+            outroEnd - Math.max(56, outroEnd * 0.18)
+          )
         )
       : Math.min(
           maxOut,
@@ -221,11 +231,11 @@ export function generateIncomingCandidates(
       const bodyAvg = bodySum / Math.max(1, hi - lo);
       const startAvg =
         ((toMir.energyCurve[0] ?? bodyAvg) + (toMir.energyCurve[1] ?? bodyAvg)) / 2;
-      if (startAvg < bodyAvg * 0.85) {
+      if (startAvg < bodyAvg * 0.9) {
         for (let i = 1; i < toMir.energyCurve.length; i++) {
           const sec = toMir.firstBeatSec + i * barSec;
           if (sec > maxEntryWindow) break;
-          if (sec >= toIntro + 2 && (toMir.energyCurve[i] ?? 0) >= bodyAvg * 0.78) {
+          if (sec >= toIntro + 2 && (toMir.energyCurve[i] ?? 0) >= bodyAvg * 0.75) {
             push(sec, 'mix_in');
             break;
           }

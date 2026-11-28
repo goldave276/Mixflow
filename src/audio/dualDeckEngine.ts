@@ -193,6 +193,7 @@ export class DualDeckEngine {
   private plannedTransition: BotTransitionPlan | null = null;
   private lastCompletedTransition: CompletedTransitionContext | null = null;
   private recentStrategies: AutoStrategy[] = [];
+  private recentChoreographies: (readonly number[])[] = [];
   private nextForceSafe = false;
   private nextLockedStrategy: AutoStrategy | null = null;
   private transitionExpectedFromBaseSec = 0;
@@ -674,12 +675,49 @@ export class DualDeckEngine {
       fromAnalysis: activeDeck.entry.asset.analysis,
       toAnalysis: nextEntry.asset.analysis,
       recentStrategies: this.recentStrategies,
+      recentChoreographies: this.recentChoreographies,
       fromTrackId: activeDeck.entry.asset.assetId,
       toTrackId: nextEntry.asset.assetId,
       forceSafe: this.nextForceSafe,
       lockedStrategy: this.nextLockedStrategy,
       seed: (this.sessionSeed + this.transitionSeq + this.shuffleSeed) >>> 0,
     });
+  }
+
+  /**
+   * Invente une nouvelle chorégraphie sur-mesure différente pour la prochaine transition
+   * (en écartant l'empreinte sonore courante) et recale le deck préchargé si besoin.
+   */
+  public reInnovatePlannedTransition(): void {
+    if (this.transitionActive || this.isStartingTransition) return;
+    const prevFp = this.plannedTransition?.choreography?.fingerprint;
+    if (prevFp && prevFp.length > 0) {
+      this.recentChoreographies = [prevFp, ...this.recentChoreographies].slice(0, 8);
+    }
+    this.sessionSeed = generateRandomSeed(this.sessionSeed);
+    this.nextForceSafe = false;
+    this.nextLockedStrategy = null;
+    this.refreshTransitionPlan();
+
+    const plan = this.plannedTransition;
+    const nextIndex = this.getNextIndex(false);
+    const otherDeck = this.getDeck(this.getOtherDeckId(this.activeDeckId));
+    if (
+      plan &&
+      nextIndex >= 0 &&
+      this.preloadedNextIndex === nextIndex &&
+      otherDeck.state === 'ready'
+    ) {
+      const toDuration =
+        Number.isFinite(otherDeck.audio.duration) && otherDeck.audio.duration > 0
+          ? otherDeck.audio.duration
+          : (otherDeck.entry?.asset.durationSec ?? 180);
+      const entryCue = plan.entrySec ?? 0;
+      if (entryCue >= 0 && entryCue < toDuration - 4) {
+        otherDeck.audio.currentTime = entryCue;
+      }
+    }
+    this.emitState(true);
   }
 
   public setNextForceSafe(enabled: boolean): void {
@@ -1337,7 +1375,8 @@ export class DualDeckEngine {
         0,
         plan.strategy,
         plan.vocalCollisionProb ?? 0,
-        plan.recipe
+        plan.recipe,
+        plan.choreography
       );
       const now = this.ctx.currentTime;
       const echoDelay = plan.echoDelaySec || computeEchoDelaySec(fromDeck.entry?.asset.analysis?.bpm, 0.5);
@@ -1382,7 +1421,10 @@ export class DualDeckEngine {
       // Stop/lecture forcée pendant les await (chargement/seek) : abandon propre.
       if (epoch !== this.playbackEpoch) return;
 
-      const deferredStartProgress = getDeferredIncomingStartProgress(plan.strategy);
+      const deferredStartProgress = getDeferredIncomingStartProgress(
+        plan.strategy,
+        plan.choreography
+      );
       try {
         if (deferredStartProgress === 0) {
           await toDeck.audio.play();
@@ -1477,6 +1519,12 @@ export class DualDeckEngine {
     // Basculer activeDeckId avant resetDeckProcessing pour réappliquer userFx sur le nouveau deck actif.
     this.stopRiserAndFx();
     this.recentStrategies = [completedPlan.strategy, ...this.recentStrategies].slice(0, 10);
+    if (completedPlan.choreography?.fingerprint) {
+      this.recentChoreographies = [
+        completedPlan.choreography.fingerprint,
+        ...this.recentChoreographies,
+      ].slice(0, 8);
+    }
     this.nextForceSafe = false;
     this.nextLockedStrategy = null;
     this.stutterAnchorSec = null;
@@ -1626,12 +1674,16 @@ export class DualDeckEngine {
         progress,
         this.plannedTransition.strategy,
         this.plannedTransition.vocalCollisionProb ?? 0,
-        this.plannedTransition.recipe
+        this.plannedTransition.recipe,
+        this.plannedTransition.choreography
       );
 
       // Démarrage différé de Deck B (echo_out / instant_cut) pile sur le point de bascule
       if (!this.transitionIncomingStarted && !this.transitionIncomingStarting) {
-        const startAt = getDeferredIncomingStartProgress(this.plannedTransition.strategy);
+        const startAt = getDeferredIncomingStartProgress(
+          this.plannedTransition.strategy,
+          this.plannedTransition.choreography
+        );
         if (progress >= startAt) {
           void this.startDeferredIncomingDeck(this.playbackEpoch);
         }
@@ -1747,7 +1799,9 @@ export class DualDeckEngine {
           strategy === 'outro_shorten' ||
           strategy === 'energy_lift' ||
           strategy === 'loop_transition' ||
-          strategy === 'sub_swap_sculpt';
+          strategy === 'sub_swap_sculpt' ||
+          (this.plannedTransition.choreography?.handoff.mode === 'beatmatched_sculpt' &&
+            this.plannedTransition.targetPlaybackRate !== 1);
 
         if (isBeatmatchedStrategy) {
           const targetRate = this.plannedTransition.targetPlaybackRate;
