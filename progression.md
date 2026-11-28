@@ -62,6 +62,10 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
   - `npm test` : **14 fichiers / 95 tests** verts.
   - `npm run build` : OK (`vite build`, `dist/assets/index-CYoBqV6J.js` `353.80 kB`).
   - `TransitionType` (`src/audio/engine/types.ts`) : **24 stratégies** déclarées, `0` échec préexistant.
+- **Étape 2 (Contrats DJ Brain formalisés)** :
+  - `src/audio/engine/types.ts` & `src/types/music.ts` : ajout de `VocalKind`, `VocalActivity`, `VocalCollisionWindow`, `VocalCollisionReport`, `DjEffectSummary`, `DjAction`, `TransitionCandidate`, `TransitionPlan`, `noveltyScore?`, et réexport unifié de `DeckId` (zéro `any`).
+  - `src/audio/engine/__tests__/djBrainContracts.test.ts` : vérification round-trip JSON et ordre chronologique des `DjAction`.
+  - Validation : `npm run typecheck` OK, `npm test` **15 fichiers / 96 tests** verts.
 - Aucun code applicatif modifié.
 
 ### 27/11/2026 — audit initial

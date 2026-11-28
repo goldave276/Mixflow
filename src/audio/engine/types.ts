@@ -1,3 +1,5 @@
+export type DeckId = 'A' | 'B';
+
 export type TransitionType =
   | 'beatmatch_blend'
   | 'eq_transition'
@@ -116,6 +118,7 @@ export interface TransitionScoreBreakdown {
   readonly endingQuality: number;
   readonly beginningQuality: number;
   readonly transitionConfidence: number;
+  readonly noveltyScore?: number;
   readonly totalScore: number;
 }
 
@@ -143,6 +146,78 @@ export interface CreativeRecipe {
   readonly signatureLabel: string;
 }
 
+export type VocalKind = 'lead' | 'backing' | 'rap' | 'spoken' | 'choir';
+
+export interface VocalActivity {
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly intensity: number;
+  readonly kind: VocalKind;
+}
+
+export interface VocalCollisionWindow {
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly fromStartSec: number;
+  readonly toStartSec: number;
+  readonly fromKind: VocalKind;
+  readonly toKind: VocalKind;
+  readonly intensity: number;
+}
+
+export interface VocalCollisionReport {
+  readonly probability: number;
+  readonly verdict: 'safe' | 'ducking_required' | 'rejected';
+  readonly windows: readonly VocalCollisionWindow[];
+  readonly explanation: string;
+}
+
+export interface DjEffectSummary {
+  readonly fromEqLowDb: number;
+  readonly toEqLowDb: number;
+  readonly fromFilterHz: number;
+  readonly toFilterHz: number;
+  readonly echoSend: number;
+  readonly reverbSend: number;
+}
+
+export type DjAction =
+  | { readonly type: 'set-gain'; readonly deck: DeckId; readonly value: number; readonly atSec: number }
+  | { readonly type: 'set-eq'; readonly deck: DeckId; readonly lowDb: number; readonly midDb: number; readonly highDb: number; readonly atSec: number }
+  | { readonly type: 'set-filter'; readonly deck: DeckId; readonly mode: 'lowpass' | 'highpass'; readonly hz: number; readonly q: number; readonly atSec: number }
+  | { readonly type: 'set-playback-rate'; readonly deck: DeckId; readonly value: number; readonly atSec: number }
+  | { readonly type: 'set-echo'; readonly deck: DeckId; readonly send: number; readonly delaySec: number; readonly atSec: number }
+  | { readonly type: 'set-reverb'; readonly deck: DeckId; readonly send: number; readonly atSec: number }
+  | { readonly type: 'start-loop'; readonly deck: DeckId; readonly startSec: number; readonly endSec: number; readonly atSec: number }
+  | { readonly type: 'start-deck'; readonly deck: DeckId; readonly atSec: number }
+  | { readonly type: 'cut-deck'; readonly deck: DeckId; readonly atSec: number };
+
+export interface TransitionCandidate {
+  readonly outgoingStartSec: number;
+  readonly outgoingEndSec: number;
+  readonly incomingStartSec: number;
+  readonly incomingEndSec: number;
+  readonly bars: number;
+  readonly durationSec: number;
+  readonly strategy: TransitionType;
+  readonly targetPlaybackRate: number;
+  readonly pitchLock: boolean;
+  readonly score: TransitionScoreBreakdown;
+  readonly vocalCollisionProbability: number;
+  readonly vocalReport?: VocalCollisionReport;
+  readonly explanation: readonly string[];
+}
+
+export interface TransitionPlan extends TransitionCandidate {
+  readonly fromTrackId: string;
+  readonly toTrackId: string;
+  readonly startAtSec: number;
+  readonly confidence: number;
+  readonly effects: DjEffectSummary;
+  readonly reason: string;
+  readonly actions: readonly DjAction[];
+}
+
 export interface AutoMixDecision {
   readonly transitionType: TransitionType;
   readonly bars: number;
@@ -155,6 +230,7 @@ export interface AutoMixDecision {
   readonly echoDelaySec: number;
   readonly loopWindow?: LoopWindow;
   readonly recipe?: CreativeRecipe;
+  readonly plan?: TransitionPlan;
   readonly score: TransitionScoreBreakdown;
   readonly vocalCollisionProb: number;
   readonly confidence: number;

@@ -3,10 +3,14 @@
  */
 import type {
   CreativeRecipe,
+  DeckId,
   FullMirProfile,
+  TransitionPlan,
   TransitionScoreBreakdown,
   TransitionType,
 } from '../audio/engine/types';
+
+export type { DeckId };
 
 export type AsyncState<T, E = string> =
   | { status: 'idle' }
@@ -14,8 +18,6 @@ export type AsyncState<T, E = string> =
   | { status: 'success'; data: T }
   | { status: 'empty' }
   | { status: 'error'; error: E };
-
-export type DeckId = 'A' | 'B';
 
 export type AutoStrategy = TransitionType;
 
@@ -124,6 +126,7 @@ export interface BotTransitionPlan {
   readonly echoDelaySec: number;
   readonly loopWindow?: { readonly startSec: number; readonly endSec: number };
   readonly recipe?: CreativeRecipe;
+  readonly plan?: TransitionPlan;
   readonly score?: TransitionScoreBreakdown;
   readonly confidence?: number;
   readonly vocalCollisionProb?: number;
