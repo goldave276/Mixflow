@@ -1,7 +1,11 @@
 import type {
   FullMirProfile,
   TrackVocalsSummary,
+  VocalActivity,
   VocalClass,
+  VocalCollisionReport,
+  VocalCollisionWindow,
+  VocalKind,
   VocalSegment,
 } from '../types';
 
@@ -158,6 +162,147 @@ function getVocalActivityAtTime(
   return first
     ? { prob: first.vocalProb, cls: first.dominantClass }
     : { prob: vocals.overallVocalRatio, cls: vocals.dominantVocalClass };
+}
+
+function toVocalKind(cls: VocalClass, intensity: number): VocalKind {
+  switch (cls) {
+    case 'rap':
+      return 'rap';
+    case 'spoken':
+      return 'spoken';
+    case 'choir':
+      return 'choir';
+    case 'male_vocal':
+    case 'female_vocal':
+    case 'instrumental':
+    default:
+      return intensity >= 0.42 ? 'lead' : 'backing';
+  }
+}
+
+export function extractVocalActivities(
+  vocals: TrackVocalsSummary
+): readonly VocalActivity[] {
+  const activities: VocalActivity[] = [];
+  for (const seg of vocals.segments) {
+    if (seg.vocalProb < 0.24 && seg.dominantClass === 'instrumental') continue;
+    activities.push({
+      startSec: seg.startSec,
+      endSec: seg.endSec,
+      intensity: seg.vocalProb,
+      kind: toVocalKind(seg.dominantClass, seg.vocalProb),
+    });
+  }
+  return activities;
+}
+
+/**
+ * Évalue finement les fenêtres de collision vocale sur une transition A → B,
+ * distingue les rôles vocaux et retourne un verdict explicable (`safe`, `ducking_required`, `rejected`).
+ */
+export function analyzeVocalCollision(
+  fromMir: FullMirProfile,
+  toMir: FullMirProfile,
+  outgoingStartSec: number,
+  incomingStartSec: number,
+  durationSec: number,
+  isCleanCut = false
+): VocalCollisionReport {
+  const safeDur = Math.max(2, durationSec);
+  const evalDur = isCleanCut ? Math.min(2.5, safeDur) : safeDur;
+  const fromOffsetBase = isCleanCut ? outgoingStartSec + safeDur * 0.52 : outgoingStartSec;
+  const steps = Math.max(6, Math.min(24, Math.round(evalDur / 1.2)));
+  const dt = evalDur / steps;
+
+  const stepRisks: number[] = [];
+  const windows: VocalCollisionWindow[] = [];
+  let riskSum = 0;
+
+  for (let i = 0; i < steps; i++) {
+    const relStart = i * dt;
+    const relMid = (i + 0.5) * dt;
+    const relEnd = (i + 1) * dt;
+    const fromTime = fromOffsetBase + relMid;
+    const toTime = incomingStartSec + relMid;
+
+    const outAct = getVocalActivityAtTime(fromMir.vocals, fromTime);
+    const inAct = getVocalActivityAtTime(toMir.vocals, toTime);
+
+    // Si la sortie A est silencieuse/instrumentale, ne pas pénaliser une collision inexistante
+    if (outAct.prob < 0.2) {
+      stepRisks.push(0.02);
+      riskSum += 0.02;
+      continue;
+    }
+
+    const bothActive = outAct.prob >= 0.24 && inAct.prob >= 0.24;
+    const fromKind = toVocalKind(outAct.cls, outAct.prob);
+    const toKind = toVocalKind(inAct.cls, inAct.prob);
+    const leadOrRapConflict =
+      (fromKind === 'lead' || fromKind === 'rap') &&
+      (toKind === 'lead' || toKind === 'rap');
+
+    const pairRisk = bothActive
+      ? Math.sqrt(outAct.prob * inAct.prob) * (leadOrRapConflict ? 1.12 : 0.92)
+      : outAct.prob * inAct.prob * 0.75;
+    const stepRisk = Number(clamp(pairRisk, 0, 1).toFixed(3));
+    stepRisks.push(stepRisk);
+    riskSum += stepRisk;
+
+    if (bothActive && stepRisk >= 0.26) {
+      const wStart = Number((fromOffsetBase + relStart).toFixed(2));
+      const wEnd = Number((fromOffsetBase + relEnd).toFixed(2));
+      const tStart = Number((incomingStartSec + relStart).toFixed(2));
+      const lastWin = windows[windows.length - 1];
+      if (lastWin && Math.abs(wStart - lastWin.endSec) <= 0.15) {
+        windows[windows.length - 1] = {
+          ...lastWin,
+          endSec: wEnd,
+          intensity: Number(Math.max(lastWin.intensity, stepRisk).toFixed(3)),
+        };
+      } else {
+        windows.push({
+          startSec: wStart,
+          endSec: wEnd,
+          fromStartSec: wStart,
+          toStartSec: tStart,
+          fromKind,
+          toKind,
+          intensity: stepRisk,
+        });
+      }
+    }
+  }
+
+  stepRisks.sort((a, b) => b - a);
+  const topK = Math.max(2, Math.ceil(steps * 0.25));
+  let peakSum = 0;
+  for (let i = 0; i < topK; i++) peakSum += stepRisks[i] ?? 0;
+  const probability = Number(
+    clamp((riskSum / steps) * 0.55 + (peakSum / topK) * 0.45, 0, 1).toFixed(3)
+  );
+
+  const verdict: VocalCollisionReport['verdict'] =
+    probability > 0.62
+      ? 'rejected'
+      : probability >= 0.35
+        ? 'ducking_required'
+        : 'safe';
+
+  const topWin = windows[0];
+  const explanation =
+    verdict === 'rejected' && topWin
+      ? `Collision refusée : voix ${topWin.fromKind} A (${(topWin.endSec - topWin.startSec).toFixed(1)} s) + ${topWin.toKind} B.`
+      : verdict === 'ducking_required' && topWin
+        ? `Risque vocal modéré (${Math.round(probability * 100)} %) : ${topWin.fromKind} A + ${topWin.toKind} B, ducking/EQ requis.`
+        : `Zone vocale propre (risque ${Math.round(probability * 100)} %).`;
+
+  return {
+    probability,
+    verdict,
+    windows,
+    explanation,
+  };
 }
 
 /**

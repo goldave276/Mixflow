@@ -73,6 +73,10 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
 - **Étape 4 (Génération des candidats sortants A et entrants B)** :
   - `src/audio/engine/ai/transitionCandidates.ts` : `generateOutgoingCandidates`, `generateIncomingCandidates` et `generateAlignedPairCandidates` alignés sur grille de mesures/phrases, octave-folding et limite ±6 %, excluant zones hors bornes, silences et phrases vocales intenses.
   - `src/audio/engine/__tests__/transitionCandidates.test.ts` : 2 tests (sans voix, tout vocal, intro longue, outro courte).
+- **Étape 5 (Détection et scoring des fenêtres de collision vocale)** :
+  - `src/audio/engine/mir/vocalDetector.ts` : `extractVocalActivities` et `analyzeVocalCollision` retournant `VocalCollisionReport` (`verdict: 'safe' | 'ducking_required' | 'rejected'`, seuils `0.35` et `0.62`, fenêtres datées par rôle vocal, sans pénaliser A silencieux).
+  - `src/audio/engine/__tests__/vocalCollision.test.ts` : 4 tests (instrumental, lead+rap rejeté, sortie A silencieuse, collision modérée).
+  - Validation : `npm run typecheck` OK, `npm test` **18 fichiers / 105 tests** verts.
 - Aucun code applicatif modifié.
 
 ### 27/11/2026 — audit initial
