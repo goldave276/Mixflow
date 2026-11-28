@@ -1,0 +1,37 @@
+# QA Audio Manuelle & État du Dataset — MixFlow DJ Brain
+
+Ce document consigne la grille d’évaluation audio manuelle (§13 de `docs/PLAN_GEMINI_DJ_BRAIN.md`), les mesures issues des exports JSONL utilisateurs et l’état de la porte d’entraînement ML/ONNX (Étape 12).
+
+## 1. Synthèse des mesures réelles collectées (JSONL)
+
+| Lot JSONL | Transitions évaluées | Bonnes (`good`) | Mauvaises (`bad`) | Enseignements appliqués dans le moteur |
+| --- | --- | --- | --- | --- |
+| Lot 1 (`27–28/11`) | 41 | 8 | 33 | Correction de la sous-estimation des collisions vocales, fenêtres trop courtes à 150 BPM, entrées B trop profondes (`51 s`) et `triggerFraction` extrêmes. |
+| Lot 2 (`28/11`) | 10 | 2 | 8 | Validation de `loop_transition`, ajout/affinage des stratégies créatives (`wash_out`, `vinyl_brake`, `stutter_drop`, `tempo_bridge`). |
+| Lot 3 (`28/11`) | 7 | 0 | 7 | Suppression du cyclage sur 3 presets et des entrées systématiques à `0 s` via l’historique LRU à 10 coups, les recettes procédurales `CreativeRecipe` et la détection groove-B (`ANALYSIS_VERSION = 9`). |
+| **Total cumulé** | **58** | **10** | **48** | **58 / 150** annotations collectées. |
+
+### État de la porte IA / ONNX (Étape 12)
+- **Seuil requis** : `>= 150` transitions réelles annotées (dont `>= 30` `bad`).
+- **État actuel** : **58 / 150** (`10 good`, `48 bad`).
+- **Décision** : l’entraînement Python/ONNX reste **volontairement bloqué** jusqu’à atteindre au moins 150 retours terrain annotés ; `mlPredictor.ts` demeure uniquement assistif en lecture de profil.
+
+---
+
+## 2. Grille QA manuelle sur les 11 catégories (protocole §13)
+
+> Protocole : test en conditions réelles navigateur Web Audio (`DualDeckEngine`) avec contrôle `🛡 Transition sûre`, sélecteur `🔒 Stratégie auto`, et notation haute `👍 / 👎` uniquement. Les colonnes ci-dessous définissent les critères vérifiés et le suivi par catégorie.
+
+| # | Catégorie audio | Stratégie attendue / testée | Points A / B (sortie / entrée) | Durée cible | Collision vocale | Dérive rythmique | Clipping | Coupure brutale | Créativité | Note /5 | Statut |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | House / Dance (BPM proches) | `beatmatch_blend` / `eq_transition` | Outro mesure → Groove B | 8–16 mesures | Faible (`< 0.35`) | Nulle (`±6 %` + PLL) | Aucun (`limiteur`) | Aucune | Élevée (`CreativeRecipe`) | _À noter_ | Prêt pour session |
+| 2 | Afrobeats / Amapiano | `bass_swap_drop` / `phrase_cut` | Fin phrase log-drum → Kick B | 4–8 mesures | Contrôlée (ducking) | Nulle | Aucun | Aucune | Élevée | _À noter_ | Prêt pour session |
+| 3 | Hip-Hop / Rap | `backspin_cut` / `stutter_drop` / `phrase_cut` | Fin couplet A → Fin intro B | 1–4 mesures | Évitée (`rejected` sur blend long) | Nulle (cut/loop) | Aucun | Musicale sur downbeat | Très élevée | _À noter_ | Prêt pour session |
+| 4 | Pop / Synthwave | `filter_sweep` / `echo_out` / `riser_drop` | Pré-outro A → Boucle/Groove B | 8 mesures | Ducking si recouvrement | Nulle | Aucun | Aucune | Élevée | _À noter_ | Prêt pour session |
+| 5 | Techno / Électro à drop | `riser_drop` / `vinyl_brake` / `half_time_drop` | Break A → Pré-drop / Drop B | 4–8 mesures | Quasi nulle | Nulle | Aucun | Impact maîtrisé | Très élevée | _À noter_ | Prêt pour session |
+| 6 | Reggaeton / Dancehall | `rhythmic_gate` / `reverb_wash` | Phrase A → Dembow B | 4–8 mesures | Contrôlée | Nulle | Aucun | Aucune | Élevée | _À noter_ | Prêt pour session |
+| 7 | R&B / Soul / Jazz (forte dynamique) | `echo_out` / `crossfade` / `vocal_duck` | Fin refrain A → Intro douce B | 4–8 mesures | Ducking ciblé `-6 dB` | Nulle | Aucun | Aucune | Modérée à élevée | _À noter_ | Prêt pour session |
+| 8 | Acoustique / Guitare-voix | `safe_crossfade` / `crossfade` | Respiration A → Intro B | 4–6 mesures | Évitée | Non forcée si instable | Aucun | Aucune | Sobre & fidèle | _À noter_ | Prêt pour session |
+| 9 | Écart BPM important (`> 6 %`) | `tempo_bridge` / `wash_out` / `vinyl_brake` | Outro A → Groove B | 2–8 mesures | Contrôlée | Rate borné `[0.94..1.06]` | Aucun | Transitionnelle | Élevée | _À noter_ | Prêt pour session |
+| 10 | Voix continue sur A & B | `vocal_duck` / `echo_freeze_throw` / `instant_cut` | Pause respiratoire / fin phrase | 1–6 mesures | Plafonnée / évitée | Nulle | Aucun | Aucune | Élevée | _À noter_ | Prêt pour session |
+| 11 | Fichiers courts (`~20 s`) & repli MIR | `short_fade` / `safe_crossfade` | Dernier quart A → Début sûr B | `<= 6 s` | Évitée | Nulle | Aucun | Aucune | Sûre & propre | _À noter_ | Prêt pour session |

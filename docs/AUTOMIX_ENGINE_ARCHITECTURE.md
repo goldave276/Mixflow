@@ -13,16 +13,19 @@ Le moteur AutoMix de MixFlow repose sur un pipeline modulaire en 4 étages, exé
 2. **Music Information Retrieval — MIR (`src/audio/engine/mir/`)**
    - `rhythm.ts` : Enveloppe d'onsets basse-fréquence (double LPF 150 Hz), détection d'onsets, autocorrélation pondérée (64–172 BPM), phase du premier temps, `beatGridSec`, `downbeatsSec`, `barsSec`, `phrasesSec` (4/8 mesures) et `danceability`.
    - `harmony.ts` : Profils Krumhansl-Schmuckler -> tonalité musicale, clé **Camelot** (`1A..12B`), compatibilité circulaire, décalage demi-ton minimal (`-1 / 0 / +1`) et tri harmonique de playlist.
-   - `vocalDetector.ts` : Détection multi-bandes par mesure (poitrine `100–300 Hz`, formants `300–1100 Hz`, présence vocale `1100–3400 Hz`, sibilance `4000–8000 Hz`, modulation syllabique `3–7 Hz`) classant `instrumental | male_vocal | female_vocal | rap | spoken | choir` et estimant le risque de **collision vocale** (`0..1`).
+   - `vocalDetector.ts` : Détection multi-bandes par mesure (poitrine `100–300 Hz`, formants `300–1100 Hz`, présence vocale `1100–3400 Hz`, sibilance `4000–8000 Hz`, modulation syllabique `3–7 Hz`) classant `instrumental | male_vocal | female_vocal | rap | spoken | choir`, `extractVocalActivities` et `analyzeVocalCollision` (`VocalCollisionReport` : `safe | ducking_required | rejected`, seuils `0.35` / `0.62`).
    - `structure.ts` : Détection des `silenceRegions`, segmentation par fonction de nouveauté en `intro | verse | chorus | bridge | outro`, et repères musicaux `introStartSec`, `mixInSec`, `dropSec`, `mixOutSec`, `outroEndSec`.
    - `energyModel.ts` : Courbe d'énergie normalisée par mesure, `emotionalEnergy`, `acousticness`, `endingQuality` et `beginningQuality`.
    - `trackAnalyzer.ts` : Orchestrateur complet produisant `FullMirProfile` dans le Web Worker.
 
-3. **Intelligence Artificielle & Décision (`src/audio/engine/ai/` + `cache/`)**
-   - `transitionScorer.ts` : Score composite **0..100** pondérant 8 axes (`tempoCompatibility`, `keyCompatibility`, `phraseCompatibility`, `vocalOverlapScore`, `energyEvolution`, `endingQuality`, `beginningQuality`, `transitionConfidence`) + octave-folding (`0.5× / 1× / 2×`).
-   - `mlPredictor.ts` : Modèle léger multi-features évaluant les frontières de phrases candidates et inférant par softmax le meilleur couple `(mixOut, mixIn)` et le type préféré.
-   - `decisionEngine.ts` : Sélectionne dynamiquement l'une des **14 transitions** (`beatmatch_blend`, `eq_transition`, `filter_sweep`, `echo_out`, `reverb_tail`, `loop_transition`, `crossfade`, `energy_lift`, `energy_drop`, `instant_cut`, `intro_skip`, `outro_shorten`, `silence_removal`, `no_transition`), respecte strictement **±6 %** max de beatmatch avec préservation du pitch, contourne les collisions vocales (`> 0.62`), et produit une explication structurée (`explanation[]`).
-   - `transitionCurves.ts` : Générateur d'automations DSP continues pour les 14 types.
+3. **Intelligence Artificielle & Décision (`src/audio/engine/ai/` + `cache/` + `djCommands.ts`)**
+   - `transitionCandidates.ts` : Génération multi-points A/B alignés sur mesures/phrases (`generateOutgoingCandidates`, `generateIncomingCandidates`, `generateAlignedPairCandidates`) en excluant zones silencieuses et phrases chantées pleines.
+   - `strategyRegistry.ts` : Registre complet des **24 stratégies** DJ réparties sur 7 familles (`clean`, `energy`, `filter`, `repetition`, `effects`, `cut`, `safety`) avec préconditions, tolérances BPM/voix et générateur d'actions `buildActions`.
+   - `transitionScorer.ts` : Barème composite **0..100** sur 8 axes (`tempo 20 %`, `key 15 %`, `phrase 15 %`, `vocal 20 %`, `energy 10 %`, `ending 8 %`, `beginning 8 %`, `novelty 4 %`) + octave-folding (`0.5× / 1× / 2×`).
+   - `mlPredictor.ts` : Modèle léger multi-features évaluant les frontières de phrases candidates (l'entraînement ONNX reste bloqué sous le seuil de 150 transitions annotées).
+   - `decisionEngine.ts` : Sélection déterministe (`selectBestTransitionPlan` et `decideAutoMixTransition`) d'un `TransitionPlan` complet parmi les 24 stratégies enregistrées (`forceSafe`, `lockedStrategy`, `seed`), anti-répétition LRU 10 coups, respect strict **±6 %** max de beatmatch avec préservation du pitch, et production d'une suite ordonnée de `DjAction[]`.
+   - `djCommands.ts` : Couche de commandes sûre et bornée (`DJ_COMMAND_LIMITS`, `clampDjAction`, `sortAndValidateActions`, `buildScheduledDjActions`, `buildEmergencyResetActions`).
+   - `transitionCurves.ts` : Générateur d'automations DSP continues pour les 24 stratégies modulé par `CreativeRecipe`.
    - `analysisCache.ts` : Cache mémoire LRU O(1) (`< 1 ms` à chaud, objectif `< 50 ms`).
 
 4. **Moteur Audio Temps Réel (`src/audio/dualDeckEngine.ts`)**

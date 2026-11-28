@@ -93,6 +93,10 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
 - **Étape 10 (Tests d’intégration du planificateur — 10 scénarios & invariants)** :
   - `src/audio/engine/__tests__/djBrainPlanner.integration.test.ts` : 5 suites couvrant les 10 profils audio obligatoires (instrumentaux, voix continues, rap A/B, intro longue > 30 s, outro courte, écart BPM > 6 %, tonalités incompatibles, acoustique haute dynamique, électro à drop marqué, fichier court 20 s), le déterminisme par `seed`, `forceSafe`, `lockedStrategy`, le repli MIR dégénéré, la sérialisation JSON et les 24 stratégies via `computeDspAutomation`.
   - Validation : `npm run typecheck` OK, `npm test` **20 fichiers / 112 tests** verts.
+- **Étape 11 (Documentation QA manuelle & architecture DJ Brain)** :
+  - `docs/QA_DJ_TRANSITIONS.md` : grille QA audio 11 catégories (§13), synthèse des 58 transitions réelles mesurées (`41 + 10 + 7`), et statut de la porte IA/ONNX (`58 / 150`).
+  - `docs/AUTOMIX_ENGINE_ARCHITECTURE.md` : mise à jour vers les 24 stratégies et les nouveaux modules (`djCommands.ts`, `transitionCandidates.ts`, `strategyRegistry.ts`, `VocalCollisionReport`, `TransitionPlan`, `DjAction`).
+  - Validation finale attendue : `npm run typecheck`, `npm test` (**20 fichiers / 112 tests**), `npm run build` et push `origin/main`.
 
 ### 27/11/2026 — audit initial
 
