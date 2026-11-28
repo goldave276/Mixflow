@@ -27,6 +27,7 @@ export interface DeckPlayerProps {
   readonly onStop: () => void;
   readonly onPrev: () => void;
   readonly onNext: () => void;
+  readonly onJumpToTransition: () => Promise<void> | void;
   readonly onSeek: (timeSec: number) => void;
   readonly onVolumeChange: (volume: number) => void;
   readonly onToggleShuffle: () => void;
@@ -68,6 +69,7 @@ export function DeckPlayer({
   onStop,
   onPrev,
   onNext,
+  onJumpToTransition,
   onSeek,
   onVolumeChange,
   onToggleShuffle,
@@ -85,6 +87,7 @@ export function DeckPlayer({
   const [showFx, setShowFx] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [dismissedTransitionId, setDismissedTransitionId] = useState<string | null>(null);
+  const [isJumpingToTransition, setIsJumpingToTransition] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeDeck = engineState.decks[engineState.activeDeck];
   const nextEntry =
@@ -220,6 +223,23 @@ export function DeckPlayer({
               <span className="up-next-track">
                 À suivre : <strong>{nextEntry.title}</strong> — {nextEntry.artist}
               </span>
+            )}
+            {autoMixEnabled && engineState.transition && !isMixing && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={isJumpingToTransition}
+                aria-label="Écouter directement la transition choisie"
+                title="Sauter 5 s avant la transition choisie"
+                onClick={() => {
+                  setIsJumpingToTransition(true);
+                  Promise.resolve(onJumpToTransition()).finally(() => {
+                    setIsJumpingToTransition(false);
+                  });
+                }}
+              >
+                {isJumpingToTransition ? '⏳ Préparation…' : '⚡ Écouter transition'}
+              </button>
             )}
           </div>
         </div>

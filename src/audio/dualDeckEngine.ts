@@ -1120,6 +1120,65 @@ export class DualDeckEngine {
     await this.playTrackAt(prevIndex >= 0 ? prevIndex : 0);
   }
 
+  /**
+   * Précharge la piste suivante si besoin et place le deck actif `leadSec` secondes
+   * avant le point de déclenchement planifié pour écouter la transition immédiatement.
+   */
+  public async jumpToPlannedTransition(leadSec = 5): Promise<void> {
+    if (
+      !this.config.enabled ||
+      !this.plannedTransition ||
+      this.transitionActive ||
+      this.isStartingTransition
+    ) {
+      return;
+    }
+
+    const activeDeck = this.getDeck(this.activeDeckId);
+    if (!activeDeck.entry) return;
+
+    const epoch = this.playbackEpoch;
+    await this.preloadNextTrackIfNeeded(true);
+
+    if (
+      epoch !== this.playbackEpoch ||
+      !this.config.enabled ||
+      !this.plannedTransition ||
+      this.transitionActive ||
+      this.isStartingTransition
+    ) {
+      return;
+    }
+
+    const plan = this.plannedTransition;
+    const maxTime =
+      Number.isFinite(activeDeck.audio.duration) && activeDeck.audio.duration > 0
+        ? activeDeck.audio.duration
+        : activeDeck.entry.asset.durationSec;
+    const targetSec = Math.max(
+      0,
+      Math.min(Math.max(0, maxTime - 1), plan.triggerAtSec - Math.max(1, leadSec))
+    );
+    activeDeck.audio.currentTime = targetSec;
+
+    if (activeDeck.audio.paused) {
+      try {
+        await this.ensureAudioGraph();
+        if (epoch !== this.playbackEpoch) return;
+        if (this.ctx?.state === 'suspended') {
+          await this.ctx.resume();
+        }
+        await activeDeck.audio.play();
+        if (epoch !== this.playbackEpoch) return;
+        activeDeck.state = 'playing';
+      } catch {
+        activeDeck.state = 'paused';
+      }
+    }
+    this.startLoop();
+    this.emitState(true);
+  }
+
   private preloadNextTrackIfNeeded(force = false): Promise<void> {
     const nextIndex = this.getNextIndex(false);
     if (nextIndex < 0 || nextIndex === this.currentIndex) return Promise.resolve();

@@ -106,6 +106,7 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
   - `src/audio/dualDeckEngine.ts` & `src/App.tsx` : graine renouvelée au rechargement si Shuffle actif, au démarrage depuis l’état vide, sur sélection manuelle de piste (`playTrackAt(idx, true)`), en fin de cycle `repeat: 'all'`, et passage d’une graine de session évolutive vers `buildTransitionPlan`.
 - **Tags directionnels & recalibrage `selectBestTransitionPlan` — Lot 5 JSONL (`mixflow-ai-dataset-2026-11-28 (4).jsonl`, +5 uniques → 73/150)** :
   - `src/audio/engine/ai/feedbackDataset.ts` : 9 nouveaux tags actifs (`Mauvaise synchro BPM sortie`, `A trop tôt/tard`, `B trop tôt/tard`, `Fenêtre courte/longue`, `Début/Fin mauvais`) avec rétrocompatibilité JSONL complète ; notation conservée uniquement en barre haute (`DeckPlayer`).
+  - `src/audio/dualDeckEngine.ts`, `src/components/DeckPlayer.tsx`, `src/App.tsx` : bouton `⚡ Écouter transition` (`jumpToPlannedTransition(5)`) préchargeant Deck B et sautant 5 s avant le déclenchement planifié.
   - `src/audio/engine/ai/transitionCandidates.ts` & `decisionEngine.ts` : plafond outro `88 %` (fin `0.74..0.88` au lieu de `0.95`), filtrage durée musicale dans `selectBestTransitionPlan` (`4.8–8.8 s` impact / `6–14.5 s` blend), et pénalité `-12` sur `post_silence` lorsqu'un vrai groove `mix_in` existe.
 
 ### 27/11/2026 — audit initial

@@ -840,6 +840,7 @@ export function App() {
           onStop={() => engine.stop()}
           onPrev={() => void engine.skipPrevious()}
           onNext={() => void engine.skipNext()}
+          onJumpToTransition={() => engine.jumpToPlannedTransition(5)}
           onSeek={(t) => engine.seekActive(t)}
           onVolumeChange={handleVolumeChange}
           onToggleShuffle={handleToggleShuffle}
