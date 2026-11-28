@@ -382,3 +382,11 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 
 - **Diagnostic utilisateur** : `8000` et `8001` échouaient avec `WinError 10013`, alors que l’application démarrait correctement. Windows réservait la plage TCP `7925–8024`.
 - **Correction** : port local par défaut déplacé à `18080` dans la documentation et le client TS ; `VITE_AUDIO_AI_URL` reste prioritaire pour une autre configuration.
+
+### 28/11/2026 (Suite 10) — Régression terrain `(10)` : stratégies, fenêtres et sortie BPM
+
+- **Diagnostic de `mixflow-ai-dataset-2026-11-28 (10).jsonl`** : 11/11 retours `bad`, 7/11 `wrong_strategy`, 7/11 `window_too_short`, 4/11 `bad_bpm_sync_out`, 3/11 mauvais début et 4/11 mauvaise fin. Le moteur retombait sur `echo_out`/`reverb_tail` en 3–6 mesures, entrait parfois à `0 s`, et laissait un taux `×1` ou non réinitialisé lorsque l'écart BPM dépassait le beatmatch direct.
+- **Sélection musicale (`decisionEngine.ts`, `strategyRegistry.ts`)** : les paires proches BPM restent sur `beatmatch_blend`/`eq_transition` avec ducking vocal ; `6–12 %` active réellement `tempo_bridge` ; au-delà de `14 %`, le moteur choisit un handoff d'impact (`wash_out`, `riser_drop`, `echo_freeze_throw` ou `sub_swap_sculpt`) au lieu de maquiller l'écart avec un echo. La mémoire anti-répétition couvre maintenant trois stratégies récentes.
+- **Fenêtre et placement** : audition prioritaire de 8/16 mesures sur les titres normaux, préférence 16 mesures quand la durée le permet, sélection d'une entrée B sur grille/phrase (`mixIn`, pré-drop ou drop) plutôt que `0:00`, et coût de saut réduit quand il apporte un vrai groove.
+- **Synchronisation de sortie** : le calcul d'entrée est aligné sur la grille de B pour toutes les stratégies, et `DualDeckEngine` remet les deux `playbackRate` à `1` au handoff terminé.
+- **Non-régression** : ajout de `feedbackRegression.test.ts` reproduisant les familles 75.2→83.4 BPM, 83.4→112.8 BPM et 112.3→112 BPM ; 3 tests verts.

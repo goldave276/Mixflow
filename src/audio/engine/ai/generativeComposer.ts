@@ -1189,7 +1189,7 @@ export function composeAndAuditionTransition(
   // Filtrer d'abord les paires à fenêtre réaliste (>= 6 s et <= 14 s sauf vrai 16 bars instrumental)
   const healthyPairs = pairs.filter((p) => {
     if (fromDurationSec >= 45 && p.durationSec < 8.0) return false;
-    if (p.bars >= 16) return bpmBeatmatchCompatible && p.durationSec <= 28;
+    if (p.bars >= 16) return bpmBeatmatchCompatible && p.durationSec <= 40;
     return p.durationSec <= 14.5;
   });
   const groovePairs = healthyPairs.filter(
@@ -1314,7 +1314,7 @@ export function composeAndAuditionTransition(
     : undefined;
 
   const targetPlaybackRate =
-    winner.blueprint.handoff.mode === 'tempo_bridge_morph'
+    choreography.closestLegacyStrategy === 'tempo_bridge'
       ? Number(clamp(Math.sqrt(winner.pair.targetPlaybackRate), 0.944, 1.058).toFixed(4))
       : bpmBeatmatchCompatible
         ? winner.pair.targetPlaybackRate

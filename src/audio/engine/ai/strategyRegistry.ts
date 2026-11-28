@@ -118,9 +118,9 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     name: 'tempo_bridge',
     family: 'clean',
     label: 'Dual-Deck Tempo Bridge',
-    minBars: 4,
-    maxBars: 6,
-    maxVocalRisk: 0.3,
+    minBars: 8,
+    maxBars: 16,
+    maxVocalRisk: 0.5,
     energyBias: 'neutral',
     safetyScore: 0.85,
     effects: ['gain', 'eq', 'filter', 'rate', 'echo'],
@@ -130,7 +130,7 @@ export const STRATEGY_REGISTRY: Readonly<Record<TransitionType, StrategySpec>> =
     preconditions: (c) =>
       c.diffRatio > 0.06 &&
       c.diffRatio <= 0.12 &&
-      c.vocalRisk <= 0.3 &&
+      c.vocalRisk <= 0.5 &&
       c.danceAvg >= 0.45 &&
       c.acousticAvg < 0.5,
   }),

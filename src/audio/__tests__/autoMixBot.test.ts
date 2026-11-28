@@ -159,7 +159,7 @@ describe('autoMixBot Facade & ±6% Beatmatch Engine', () => {
       strategy: 'echo_out',
       transitionBars: 2,
     });
-    expect(cutEntry).toBe(0);
+    expect(cutEntry).toBe(8);
   });
 
   it('corrige la dérive de phase des kicks via PLL y compris en demi-temps', () => {

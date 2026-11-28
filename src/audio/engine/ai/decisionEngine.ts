@@ -130,9 +130,15 @@ function selectBestStrategyWithModel(
   );
   const basePool: readonly TransitionType[] =
     eligible.length > 0 ? eligible : ['echo_out', 'instant_cut'];
+  const recentWindow = new Set(recentStrategies.slice(0, 3));
+  const nonRecent = basePool.filter((s) => !recentWindow.has(s));
   const nonImmediateRepeat = basePool.filter((s) => s !== recentStrategies[0]);
   const pool: readonly TransitionType[] =
-    nonImmediateRepeat.length > 0 ? nonImmediateRepeat : basePool;
+    nonRecent.length > 0
+      ? nonRecent
+      : nonImmediateRepeat.length > 0
+        ? nonImmediateRepeat
+        : basePool;
 
   let bestType: TransitionType = pool[0] ?? 'echo_out';
   let bestScore = -Infinity;
@@ -611,8 +617,12 @@ function pickOptimalEntryPoint(
     const dropBonus = isDropLead ? 11 : isImpactPunch ? 12 : 0;
     const softStartPenalty =
       hasGrooveEntry && cand <= toIntro + 0.5 ? (introIsSoft ? 16 : 14) : 0;
-    const skipPenalty = Math.max(0, cand - toIntro) * 0.08;
-    const rank = score - risk * 50 + dropBonus - softStartPenalty - skipPenalty;
+    // Une entrée groove coûte quelques secondes de saut, mais elle évite un
+    // démarrage mou à 0:00. Le coût de skip doit donc rester inférieur au gain
+    // de phrase/attaque musicale, surtout sur une fenêtre de 8–16 mesures.
+    const grooveBonus = cand > toIntro + 1.5 ? (introIsSoft ? 9 : 5) : 0;
+    const skipPenalty = Math.max(0, cand - toIntro) * 0.015;
+    const rank = score - risk * 50 + dropBonus + grooveBonus - softStartPenalty - skipPenalty;
     if (rank > bestRank) {
       bestRank = rank;
       bestEntry = cand;
@@ -651,22 +661,22 @@ function resolveBarsForStrategy(
     case 'outro_shorten':
     case 'intro_skip':
     case 'loop_transition':
-      return fit(pickMusicalBars(fromBarSec, 7.5, 11.5, [4, 6]));
+      return fit(pickMusicalBars(fromBarSec, 16.0, 28.0, [8, 16]));
     case 'beatmatch_blend':
-      return fit(pickMusicalBars(fromBarSec, 10.0, 14.0, [4, 6, 8]));
+      return fit(pickMusicalBars(fromBarSec, 16.0, 40.0, [16, 8]));
     case 'echo_freeze_throw':
     case 'wash_out':
     case 'riser_drop':
-      return fit(pickMusicalBars(fromBarSec, 8.2, 12.0, [4, 6]));
+      return fit(pickMusicalBars(fromBarSec, 16.0, 28.0, [8, 16]));
     case 'stutter_drop':
     case 'rhythmic_gate':
     case 'half_time_drop':
-      return fit(pickMusicalBars(fromBarSec, 8.0, 11.5, [4, 6]));
+      return fit(pickMusicalBars(fromBarSec, 14.0, 26.0, [8, 16]));
     case 'sub_swap_sculpt':
     case 'eq_transition':
-      return fit(pickMusicalBars(fromBarSec, 9.0, 13.0, [4, 6, 8]));
+      return fit(pickMusicalBars(fromBarSec, 16.0, 40.0, [16, 8]));
     case 'tempo_bridge':
-      return fit(pickMusicalBars(fromBarSec, 9.5, 13.5, [4, 6]));
+      return fit(pickMusicalBars(fromBarSec, 18.0, 34.0, [8, 16]));
     default:
       return fallbackBars;
   }
@@ -809,12 +819,12 @@ export function decideAutoMixTransition(
       toDropLeadBars >= 6.5 &&
       toDrop <= 44 &&
       probe16Risk <= 0.18;
-    const adaptiveBars = pickMusicalBars(fromBarSec, 10.0, 14.0, [4, 6, 8]);
+    const adaptiveBars = pickMusicalBars(fromBarSec, 16.0, 40.0, [16, 8]);
     bars = can16Bars
       ? 16
       : adaptiveBars * fromBarSec <= safeFromDuration * 0.42
         ? adaptiveBars
-        : 4;
+        : 8;
 
     const optimal = pickOptimalEntryPoint(
       fromMir,
@@ -838,7 +848,25 @@ export function decideAutoMixTransition(
     );
     const ctx = buildContext(vocalCollisionProb, Boolean(cleanLoop));
 
-    if (vocalCollisionProb > 0.34) {
+    if (
+      diffRatio <= MAX_BEATMATCH_RATIO &&
+      camelotCompat >= 0.65 &&
+      vocalCollisionProb <= 0.55
+    ) {
+      // Une paire calable reste une vraie phrase de mix, même si un ducking vocal
+      // est nécessaire. Le modèle précédent transformait ce cas en echo_out court.
+      transitionType = vocalCollisionProb > 0.34 ? 'eq_transition' : 'beatmatch_blend';
+      bars = resolveBarsForStrategy(
+        transitionType,
+        fromBarSec,
+        safeFromDuration,
+        bars,
+        diffRatio
+      );
+      reason = vocalCollisionProb > 0.34
+        ? 'Beatmatch long avec ducking vocal et échange EQ'
+        : 'Mix de phrase long calé sur le groove';
+    } else if (vocalCollisionProb > 0.34) {
       // Collision vocale détectée : choix piloté par le modèle Stage 12 (zéro gimmick 0%-win)
       const vocalPool: TransitionType[] = [
         ...(cleanLoop ? (['loop_transition'] as const) : []),
@@ -891,7 +919,7 @@ export function decideAutoMixTransition(
       }
     } else if (effectiveEnergyDelta >= 0.24 && globalEnergyDelta >= 0.18) {
       transitionType = 'energy_lift';
-      bars = Math.min(bars, 8);
+      bars = Math.max(8, Math.min(bars, 16));
       reason = 'Montée progressive vers morceau plus énergique';
     } else if (effectiveEnergyDelta <= -0.24 && globalEnergyDelta <= -0.18) {
       transitionType = 'energy_drop';
@@ -1025,7 +1053,7 @@ export function decideAutoMixTransition(
       'tempo_bridge',
       fromBarSec,
       safeFromDuration,
-      4,
+      8,
       diffRatio
     );
     const optimal = pickOptimalEntryPoint(
@@ -1043,7 +1071,7 @@ export function decideAutoMixTransition(
     vocalCollisionProb = optimal.vocalCollisionProb;
 
     if (
-      vocalCollisionProb <= 0.3 &&
+      vocalCollisionProb <= 0.5 &&
       camelotCompat >= 0.7 &&
       recentStrategies[0] !== 'tempo_bridge'
     ) {
@@ -1052,18 +1080,12 @@ export function decideAutoMixTransition(
     } else {
       const ctx = buildContext(vocalCollisionProb, false);
       transitionType = selectBestStrategyWithModel({
-        candidates: [
-          'echo_out',
-          'filter_sweep',
-          'energy_drop',
-          'reverb_tail',
-          'instant_cut',
-        ],
+        candidates: ['tempo_bridge', 'filter_sweep', 'eq_transition'],
         precondCtx: ctx,
         recentStrategies,
         fromBarSec,
         safeFromDuration,
-        defaultBars: 4,
+        defaultBars: bridgeBars,
         diffRatio,
         camelotCompat,
         vocalCollisionProb,
@@ -1120,6 +1142,26 @@ export function decideAutoMixTransition(
       );
       entrySec = pickImpactEntryPoint(toMir, safeToDuration, maxImpactSkip);
       reason = 'Fondu égal-puissance avec réverbération chaleureuse (tempos indépendants)';
+    } else if (diffRatio > 0.14) {
+      // Au-delà de ±14 %, aucune correction de pitch raisonnable ne peut garder
+      // le beat. On crée un handoff spatial/impact et on refuse les faux echo_out.
+      const impactChoices: readonly TransitionType[] =
+        effectiveEnergyDelta >= 0.12
+          ? ['riser_drop', 'wash_out', 'echo_freeze_throw', 'sub_swap_sculpt']
+          : ['wash_out', 'echo_freeze_throw', 'riser_drop', 'sub_swap_sculpt'];
+      transitionType =
+        impactChoices.find((candidate) => !recentStrategies.slice(0, 3).includes(candidate)) ??
+        impactChoices.find((candidate) => candidate !== recentStrategies[0]) ??
+        impactChoices[0]!;
+      bars = resolveBarsForStrategy(
+        transitionType,
+        fromBarSec,
+        safeFromDuration,
+        Math.max(8, baseBars),
+        diffRatio
+      );
+      entrySec = pickImpactEntryPoint(toMir, safeToDuration, maxImpactSkip);
+      reason = `Handoff créatif hors beatmatch (${(diffRatio * 100).toFixed(1)} %) avec coupure de phrase`;
     } else {
       const ctx = buildContext(vocalCollisionProb, false);
       const wideCandidates: readonly TransitionType[] = [
@@ -1455,8 +1497,15 @@ export function selectBestTransitionPlan(params: {
 
   const fromBarSec =
     fromMir.barSec > 0.4 ? fromMir.barSec : (60 / clamp(fromMir.bpm, 60, 175)) * 4;
+  // Les retours terrain rejettent systématiquement les 3–6 mesures : pour un
+  // titre normal on auditionne donc d'abord 8/16 mesures. Les fenêtres courtes
+  // restent disponibles uniquement pour les fichiers réellement courts.
   const candidateBars =
-    fromBarSec > 2.5 ? [2, 3, 4, 6, 8, 16] : [3, 4, 6, 8, 16];
+    fromDurationSec >= 45
+      ? [8, 16, 32]
+      : fromBarSec > 2.5
+        ? [4, 8, 16]
+        : [4, 8, 16];
   const allPairs = generateAlignedPairCandidates(
     fromMir,
     toMir,
@@ -1496,8 +1545,40 @@ export function selectBestTransitionPlan(params: {
       (options.recentChoreographies?.length ?? 0) * 19,
   });
 
-  const { pair, choreography, targetPlaybackRate } = composed;
-  const strategy = choreography.closestLegacyStrategy;
+  const { pair, choreography } = composed;
+  const composedStrategy = choreography.closestLegacyStrategy;
+  const baseStrategy = baseDecision.transitionType;
+  const isBeatmatchFamily = (value: TransitionType): boolean =>
+    value === 'beatmatch_blend' ||
+    value === 'eq_transition' ||
+    value === 'filter_sweep' ||
+    value === 'intro_skip' ||
+    value === 'outro_shorten' ||
+    value === 'loop_transition' ||
+    value === 'sub_swap_sculpt';
+  const strategy: TransitionType =
+    diffRatio > 0.14 &&
+    (composedStrategy === 'echo_out' ||
+      composedStrategy === 'reverb_tail' ||
+      composedStrategy === 'energy_drop')
+      ? choreography.handoff.mode === 'air_pocket_drop'
+        ? 'riser_drop'
+        : 'wash_out'
+      : diffRatio > MAX_BEATMATCH_RATIO && diffRatio <= TEMPO_BRIDGE_MAX_RATIO
+        ? choreography.handoff.mode === 'tempo_bridge_morph' || baseStrategy === 'tempo_bridge'
+          ? 'tempo_bridge'
+          : composedStrategy
+        : diffRatio <= MAX_BEATMATCH_RATIO &&
+            isBeatmatchFamily(baseStrategy) &&
+            !isBeatmatchFamily(composedStrategy)
+          ? baseStrategy
+          : composedStrategy;
+  const targetPlaybackRate =
+    strategy === 'tempo_bridge'
+      ? Number(clamp(Math.sqrt(pair.targetPlaybackRate), 0.944, 1.058).toFixed(4))
+      : diffRatio <= MAX_BEATMATCH_RATIO && isBeatmatchFamily(strategy)
+        ? pair.targetPlaybackRate
+        : 1;
   const spec = getStrategySpec(strategy);
   const isCleanCut =
     choreography.handoff.mode === 'space_handoff' ||

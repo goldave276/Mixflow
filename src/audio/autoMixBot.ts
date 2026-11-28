@@ -298,6 +298,27 @@ export function computeBeatAlignedEntrySec(params: BeatAlignedEntryParams): numb
   const toIntro = toAnalysis?.cues.introStartSec ?? 0;
   const maxSafeEntry = Math.max(0, toDurationSec - 3);
 
+  const toBarSec =
+    toAnalysis?.barSec ?? (60 / clamp(toAnalysis?.bpm ?? 120, 64, 172)) * 4;
+  const requestedEntry = clamp(preferredEntrySec ?? toIntro, 0, maxSafeEntry);
+  const grooveEntry =
+    requestedEntry > toIntro + 0.5
+      ? requestedEntry
+      : (toAnalysis?.cues.mixInSec ?? 0) > toIntro + 0.5
+        ? toAnalysis!.cues.mixInSec
+        : (toAnalysis?.cues.dropSec ?? 0) > toIntro + 1.5
+          ? Math.max(toIntro, (toAnalysis?.cues.dropSec ?? toIntro) - (transitionBars / 2) * toBarSec)
+          : requestedEntry;
+  const gridIndex = Math.max(
+    0,
+    Math.round((grooveEntry - (toAnalysis?.firstBeatSec ?? 0)) / Math.max(0.5, toBarSec))
+  );
+  const phraseAlignedEntry = clamp(
+    (toAnalysis?.firstBeatSec ?? 0) + gridIndex * toBarSec,
+    toIntro,
+    maxSafeEntry
+  );
+
   if (
     strategy === 'echo_out' ||
     strategy === 'wash_out' ||
@@ -315,17 +336,14 @@ export function computeBeatAlignedEntrySec(params: BeatAlignedEntryParams): numb
     strategy === 'no_transition' ||
     strategy === 'energy_drop'
   ) {
-    const cleanStart = preferredEntrySec ?? toIntro;
-    return Number(clamp(cleanStart, 0, maxSafeEntry).toFixed(3));
+    return Number(phraseAlignedEntry.toFixed(3));
   }
 
-  const toBarSec =
-    toAnalysis?.barSec ?? (60 / clamp(toAnalysis?.bpm ?? 120, 64, 172)) * 4;
   const toDrop = toAnalysis?.cues.dropSec ?? toIntro;
   const halfBars = transitionBars / 2;
 
   const baseEntry =
-    preferredEntrySec !== undefined
+    preferredEntrySec !== undefined && preferredEntrySec > toIntro + 0.5
       ? preferredEntrySec
       : toDrop > toIntro + 1.5
         ? Math.max(toIntro, toDrop - halfBars * toBarSec)

@@ -1517,6 +1517,10 @@ export class DualDeckEngine {
     }
 
     // Basculer activeDeckId avant resetDeckProcessing pour réappliquer userFx sur le nouveau deck actif.
+    // Toute correction de tempo est locale à la fenêtre : la sortie doit rendre
+    // les deux platines à l'unité avant le prochain morceau.
+    outgoingDeck.audio.playbackRate = 1;
+    incomingDeck.audio.playbackRate = 1;
     this.stopRiserAndFx();
     this.recentStrategies = [completedPlan.strategy, ...this.recentStrategies].slice(0, 10);
     if (completedPlan.choreography?.fingerprint) {
