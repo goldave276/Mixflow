@@ -9,7 +9,7 @@ Ce fichier est le contrat de travail du projet. Toute nouvelle modification doit
 - Ne pas déclarer une phase terminée uniquement parce qu’un fichier existe : ajouter un test ou une vérification manuelle reproductible.
 - Ne pas casser le mode offline, OPFS/IndexedDB, les Web Workers ni le typecheck strict.
 - Après chaque changement : `npm run typecheck`, `npm test`, puis mise à jour de `progression.md`.
-- Ne pas ajouter Rust/Python/ONNX tant qu’un besoin mesuré ne le justifie pas.
+- Ne pas ajouter une nouvelle pile sans besoin mesuré ; la réorientation explicite vers Python/FastAPI/audio IA constitue désormais ce besoin et doit rester séparée du lecteur offline.
 
 ## État de référence audité le 28/11/2026
 
@@ -72,7 +72,10 @@ Ce fichier est le contrat de travail du projet. Toute nouvelle modification doit
 - [x] Définir un dataset et une métrique avant tout entraînement. *(spécification `docs/AI_DATASET_AND_METRICS.md`, module `feedbackDataset.ts` + collecte locale 👍/👎 et export JSONL dans `🩺 Diagnostic`, 3 tests unitaires)*
 - [ ] Remplacer/compléter le prédicteur heuristique par un modèle entraîné seulement après collecte de données. *(seuil : ≥ 150 transitions notées dont ≥ 30 négatives)*
 - [ ] Évaluer ONNX dans l’application et conserver un fallback déterministe.
-- [ ] Garder Python limité à l’entraînement et à l’évaluation.
+- [x] Créer une base Python/FastAPI séparée pour écouter les waveforms et produire des embeddings audio.
+- [ ] Brancher une bibliothèque de sons légalement utilisable et enregistrer la source/licence de chaque exemple.
+- [ ] Entraîner le modèle de préférence sur des paires d'embeddings `good`/`bad` issues d'exemples humains.
+- [ ] Garder le lecteur TypeScript indépendant du backend tant que l'API audio n'est pas validée sur fichiers réels.
 
 ### Phase 9 — Optimisation
 

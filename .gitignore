@@ -1,5 +1,10 @@
 node_modules/
 dist/
+backend/.venv/
+backend/.cache/
+backend/data/examples/audio/
+__pycache__/
+*.py[cod]
 .env
 .env.*
 *.log

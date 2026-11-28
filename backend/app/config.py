@@ -1,0 +1,23 @@
+from dataclasses import dataclass
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+load_dotenv(BACKEND_ROOT / ".env")
+
+
+@dataclass(frozen=True)
+class Settings:
+    model_id: str = os.getenv("MIXFLOW_MODEL_ID", "laion/clap-htsat-unfused")
+    model_local_only: bool = os.getenv("MIXFLOW_MODEL_LOCAL_ONLY", "0") == "1"
+    sample_rate: int = int(os.getenv("MIXFLOW_SAMPLE_RATE", "48000"))
+    max_upload_bytes: int = int(
+        os.getenv("MIXFLOW_MAX_UPLOAD_BYTES", str(500 * 1024 * 1024))
+    )
+    examples_dir: Path = BACKEND_ROOT / "data" / "examples"
+
+
+settings = Settings()

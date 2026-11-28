@@ -338,4 +338,13 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 - **`generativeComposer.ts`** : chaque paire A/B est maintenant construite à partir du contexte local : écart spectral, distance MFCC/chroma, densité d'onsets, vocal au point de sortie/entrée, qualité de phrase, silence, énergie locale, section, dynamique, confiance BPM/tonalité et compatibilité harmonique. Le compositeur auditionne 32 variantes, filtre les fenêtres irréalistes et privilégie une vraie entrée groove plutôt que `post_silence` quand elle existe.
 - **Correction décisive de sélection** : suppression du choix aléatoire d'un candidat « presque meilleur » ; le meilleur score simulé est conservé. La créativité est récompensée par l'adéquation et la nouveauté, avec pénalité quand les effets s'empilent sur une voix ou un morceau acoustique.
 - **Test de non-régression** : ajout de `generativeComposer.test.ts` pour vérifier l'audition des 32 variantes, la sélection de l'entrée groove et la déterminisme du résultat.
-- **Vérifications** : `npm run typecheck`, test ciblé du compositeur et `npm test` passent ; build à exécuter avant le push.
+- **Vérifications** : `npm run typecheck`, test ciblé du compositeur, `npm test` et `npm run build` passent.
+
+### 28/11/2026 (Suite 4) — Réorientation vers un vrai moteur IA audio Python/FastAPI
+
+- **Constat** : le moteur TypeScript précédent était un bot de transitions basé sur MIR, stratégie et DSP. Il n'avait ni encodeur audio appris ni bibliothèque d'exemples sonores ; il ne pouvait donc pas apprendre ce que l'utilisateur entend comme une bonne transition.
+- **Nouveau service séparé** : création de `backend/` avec FastAPI, FFmpeg, librosa, soundfile, PyTorch CPU et Transformers. `POST /v1/analyze` décode le fichier réel, le découpe en fenêtres et retourne des descripteurs acoustiques ainsi qu'un embedding CLAP de 512 dimensions (`laion/clap-htsat-unfused`). Le BPM n'est pas la décision principale de cette couche.
+- **Modèle de préférence** : ajout de `PairPreferenceModel`, qui apprend `good`/`bad` sur des paires d'embeddings (`left`, `right`, distance absolue et produit), sans inventer de label si une classe manque. Endpoints : `/v1/preferences/train` et `/v1/preferences/predict`.
+- **Exemples** : `POST /v1/examples` conserve les sons et annotations dans `backend/data/examples/manifest.jsonl`. Le dépôt ne vend ni n'embarque de bibliothèque musicale commerciale ; `HF_TOKEN` et `FREESOUND_API_KEY` sont prévus pour brancher des sources autorisées et conserver leur licence.
+- **Installation vérifiée** : Python 3.12, environnement `backend/.venv`, poids CLAP téléchargés et inférence CPU vérifiée sur une waveform (`1 fenêtre`, `512 dimensions`).
+- **Tests backend** : 3 tests `unittest` verts : décodage waveform, endpoints FastAPI santé/préférence et apprentissage `good`/`bad`.

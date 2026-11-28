@@ -1,0 +1,14 @@
+--index-url https://pypi.org/simple
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+python-multipart==0.0.34
+python-dotenv==1.2.4
+librosa==1.0.1
+soundfile==0.14.0
+numpy==2.5.5
+scikit-learn==1.9.1
+torch==2.15.0+cpu
+transformers==5.24.1
+safetensors==0.8.0

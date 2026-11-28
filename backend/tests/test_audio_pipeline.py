@@ -1,0 +1,78 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+from fastapi.testclient import TestClient
+
+from app.audio import analyze_audio_file, decode_audio_file
+from app.learning import PairPreferenceModel
+from app.main import app
+from app.schemas import PairPreferenceExample
+
+
+class AudioPipelineTests(unittest.TestCase):
+    def test_fastapi_health_and_preference_endpoints(self) -> None:
+        client = TestClient(app)
+        health = client.get("/health")
+        self.assertEqual(health.status_code, 200)
+        self.assertEqual(health.json()["service"], "ok")
+
+        train = client.post(
+            "/v1/preferences/train",
+            json={
+                "examples": [
+                    {"left_embedding": [1, 0], "right_embedding": [1, 0], "label": "good"},
+                    {"left_embedding": [0.9, 0.1], "right_embedding": [1, 0], "label": "good"},
+                    {"left_embedding": [-1, 0], "right_embedding": [1, 0], "label": "bad"},
+                    {"left_embedding": [-0.8, 0.2], "right_embedding": [1, 0], "label": "bad"},
+                ]
+            },
+        )
+        self.assertEqual(train.status_code, 200)
+        prediction = client.post(
+            "/v1/preferences/predict",
+            json={"left_embedding": [1, 0], "right_embedding": [1, 0]},
+        )
+        self.assertEqual(prediction.status_code, 200)
+        self.assertGreater(prediction.json()["good_probability"], prediction.json()["bad_probability"])
+
+    def test_decodes_waveform_and_extracts_learned_model_input_features(self) -> None:
+        sample_rate = 48_000
+        time = np.arange(sample_rate * 3, dtype=np.float32) / sample_rate
+        signal = (0.2 * np.sin(2 * np.pi * 220 * time)).astype(np.float32)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fixture.wav"
+            sf.write(path, signal, sample_rate)
+
+            decoded = decode_audio_file(path, sample_rate)
+            result = analyze_audio_file(
+                path,
+                sample_rate,
+                embedding_model=None,
+                include_embedding=False,
+            )
+
+        self.assertGreater(decoded.size, sample_rate * 2)
+        self.assertAlmostEqual(result["acoustic"].duration_sec, 3.0, places=2)
+        self.assertGreater(result["acoustic"].spectral_centroid_hz, 0)
+        self.assertIsNone(result["embedding"])
+        self.assertGreaterEqual(len(result["segments"]), 1)
+
+    def test_preference_model_learns_from_good_and_bad_audio_pairs(self) -> None:
+        examples = [
+            PairPreferenceExample(left_embedding=[1, 0], right_embedding=[1, 0], label="good"),
+            PairPreferenceExample(left_embedding=[0.9, 0.1], right_embedding=[1, 0], label="good"),
+            PairPreferenceExample(left_embedding=[-1, 0], right_embedding=[1, 0], label="bad"),
+            PairPreferenceExample(left_embedding=[-0.8, 0.2], right_embedding=[1, 0], label="bad"),
+        ]
+        model = PairPreferenceModel()
+        model.fit(examples)
+
+        good, bad = model.predict([1, 0], [1, 0])
+        self.assertGreater(good, bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

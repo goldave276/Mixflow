@@ -1,0 +1,55 @@
+# MixFlow Audio Intelligence
+
+Ce service est le nouveau point de départ du moteur IA. Il ne choisit pas une
+transition dans un catalogue. Il écoute le signal audio, extrait des fenêtres
+réelles et produit :
+
+- un résumé acoustique calculé sur la waveform ;
+- des caractéristiques par fenêtre de 10 secondes ;
+- un embedding appris par `laion/clap-htsat-unfused` quand l'endpoint est
+  appelé avec `include_embedding=true` ;
+- un stockage d'exemples annotés pour constituer le futur dataset humain.
+- un premier modèle entraînable `PairPreferenceModel` qui apprend la
+  préférence `good`/`bad` entre deux embeddings ; il est séparé de toute
+  recette de transition.
+
+Le BPM et le beat ne sont pas utilisés comme décision principale ici. Ils
+pourront devenir des signaux auxiliaires, mais le modèle d'écoute repose sur le
+contenu audio, le timbre, la texture, la dynamique et le contexte temporel.
+
+## Démarrer
+
+```powershell
+backend\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload --port 8000
+```
+
+Puis ouvrir `http://127.0.0.1:8000/docs`.
+
+`POST /v1/analyze` accepte MP3, WAV, FLAC, OGG, M4A, AAC et Opus via FFmpeg.
+Le premier appel avec `include_embedding=true` télécharge le modèle CLAP depuis
+Hugging Face dans le cache local. `POST /v1/examples` conserve les sons et les
+annotations dans `backend/data/examples/manifest.jsonl` ; aucun son commercial
+n'est livré dans Git.
+
+## Exemples humains attendus
+
+Chaque exemple doit décrire ce que l'humain entend, pas une stratégie imposée :
+
+- `sound` : caractère d'un son ou d'une section (`vocal dense`, `basse sèche`,
+  `break instrumental`, `texture aérienne`) ;
+- `segment` : rôle local et résultat perçu dans une fenêtre ;
+- `transition` : jugement d'une paire réellement écoutée (`good`/`bad`, raison,
+  moment de départ, moment d'entrée, collision éventuelle).
+
+Les clés optionnelles `HF_TOKEN` et `FREESOUND_API_KEY` sont prévues dans
+`.env.example`. Les fichiers de démonstration doivent rester légalement
+utilisables et être référencés par leur source/licence.
+
+## Apprentissage de préférence
+
+Après analyse de deux sons, le client peut envoyer leurs embeddings à
+`POST /v1/preferences/train` avec plusieurs exemples `good` et `bad`. Le
+modèle concatène les deux représentations, leur distance absolue et leur
+produit élément par élément. `POST /v1/preferences/predict` renvoie alors une
+probabilité de préférence. Aucun résultat ne sera produit avant d'avoir des
+exemples des deux classes : le service ne fabrique pas de vérité artificielle.
