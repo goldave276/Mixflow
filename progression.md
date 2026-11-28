@@ -390,3 +390,10 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 - **Fenêtre et placement** : audition prioritaire de 8/16 mesures sur les titres normaux, préférence 16 mesures quand la durée le permet, sélection d'une entrée B sur grille/phrase (`mixIn`, pré-drop ou drop) plutôt que `0:00`, et coût de saut réduit quand il apporte un vrai groove.
 - **Synchronisation de sortie** : le calcul d'entrée est aligné sur la grille de B pour toutes les stratégies, et `DualDeckEngine` remet les deux `playbackRate` à `1` au handoff terminé.
 - **Non-régression** : ajout de `feedbackRegression.test.ts` reproduisant les familles 75.2→83.4 BPM, 83.4→112.8 BPM et 112.3→112 BPM ; 3 tests verts.
+
+### 28/11/2026 (Suite 11) — Robustesse navigateur : annulation des opérations obsolètes
+
+- **`DualDeckEngine`** : `playTrackAt`, le préchargement et le démarrage de transition portent maintenant l'epoch de lecture jusqu'à chaque retour `await`. Un ancien chargement OPFS/IDB ne peut plus réécrire le deck après un skip, un seek ou un changement de playlist ; les jobs de préchargement obsolètes ne peuvent pas non plus effacer l'état d'un job plus récent.
+- **Ingestion** : import globalement protégé par `try/catch/finally`, rollback des assets et blobs déjà créés en cas d'erreur, progression toujours remise à zéro et message utilisateur explicite.
+- **Analyse fallback** : ajout d'un timeout de 5 secondes sur `loadedmetadata`/`error`, y compris quand le navigateur ne répond jamais.
+- **Vérification** : typecheck OK ; tests audio/fallback et régression AutoMix OK (9 tests).

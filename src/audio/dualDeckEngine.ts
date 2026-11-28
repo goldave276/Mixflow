@@ -590,20 +590,27 @@ export class DualDeckEngine {
 
   private async loadEntryIntoDeck(
     deck: InternalDeck,
-    entry: QueueEntry
+    entry: QueueEntry,
+    expectedEpoch = this.playbackEpoch
   ): Promise<boolean> {
-    this.unloadDeck(deck);
-    deck.entry = entry;
-    deck.state = 'loading';
-    this.emitState(true);
-
     const blob = await readAudioBlob(entry.asset.opfsPath);
+    // Une lecture/précharge peut être devenue obsolète pendant l'I/O OPFS/IDB.
+    // Ne mutons jamais le deck avec un résultat qui appartient à une ancienne
+    // commande utilisateur.
+    if (expectedEpoch !== this.playbackEpoch) return false;
     if (!blob) {
+      this.unloadDeck(deck);
+      deck.entry = entry;
       deck.state = 'error';
       deck.error = 'Fichier audio introuvable en cache local (OPFS/IDB).';
       this.emitState(true);
       return false;
     }
+
+    this.unloadDeck(deck);
+    deck.entry = entry;
+    deck.state = 'loading';
+    this.emitState(true);
 
     const typedBlob = blob.type
       ? blob
@@ -638,6 +645,13 @@ export class DualDeckEngine {
       deck.audio.addEventListener('error', done);
       deck.audio.load();
     });
+
+    if (expectedEpoch !== this.playbackEpoch) {
+      if (deck.entry?.itemId === entry.itemId) {
+        this.unloadDeck(deck);
+      }
+      return false;
+    }
 
     if (deck.audio.error) {
       deck.state = 'error';
@@ -793,6 +807,7 @@ export class DualDeckEngine {
       this.transitionActive = false;
       this.isStartingTransition = false;
       this.preloadPromise = null;
+      this.isPreloadingNext = false;
       this.preloadedNextIndex = -1;
       this.unloadDeck(this.deckA);
       this.unloadDeck(this.deckB);
@@ -956,6 +971,7 @@ export class DualDeckEngine {
     this.transitionPausedAtCtxTime = null;
     this.isStartingTransition = false;
     this.preloadPromise = null;
+    this.isPreloadingNext = false;
     this.preloadedNextIndex = -1;
     this.plannedTransition = null;
     this.transitionToIndex = -1;
@@ -985,6 +1001,7 @@ export class DualDeckEngine {
     }
 
     this.playbackEpoch++;
+    const epoch = this.playbackEpoch;
     this.errorMsg = null;
     this.stopRiserAndFx();
     this.transitionActive = false;
@@ -993,11 +1010,13 @@ export class DualDeckEngine {
     this.transitionPausedAtCtxTime = null;
     this.isStartingTransition = false;
     this.preloadPromise = null;
+    this.isPreloadingNext = false;
     this.plannedTransition = null;
     this.preloadedNextIndex = -1;
     this.transitionToIndex = -1;
 
     await this.ensureAudioGraph();
+    if (epoch !== this.playbackEpoch) return;
 
     const targetDeckId = this.activeDeckId;
     const otherDeckId = this.getOtherDeckId(targetDeckId);
@@ -1008,7 +1027,8 @@ export class DualDeckEngine {
     this.resetDeckProcessing(otherDeck, 0);
 
     this.currentIndex = index;
-    const loaded = await this.loadEntryIntoDeck(activeDeck, entry);
+    const loaded = await this.loadEntryIntoDeck(activeDeck, entry, epoch);
+    if (epoch !== this.playbackEpoch) return;
     if (!loaded) {
       this.errorMsg = activeDeck.error ?? 'Erreur chargement piste';
       this.emitState(true);
@@ -1022,16 +1042,23 @@ export class DualDeckEngine {
     }
 
     try {
+      if (epoch !== this.playbackEpoch) return;
       if (this.ctx?.state === 'suspended') {
         await this.ctx.resume();
       }
+      if (epoch !== this.playbackEpoch) return;
       await activeDeck.audio.play();
+      if (epoch !== this.playbackEpoch) {
+        if (activeDeck.entry?.itemId === entry.itemId) activeDeck.audio.pause();
+        return;
+      }
       activeDeck.state = 'playing';
       this.updateMediaSessionMetadata(entry);
       this.refreshTransitionPlan();
       this.startLoop();
       this.emitState(true);
     } catch {
+      if (epoch !== this.playbackEpoch) return;
       activeDeck.state = 'paused';
       this.errorMsg = 'Appuie sur Lecture pour démarrer l’audio sur mobile.';
       this.emitState(true);
@@ -1246,9 +1273,12 @@ export class DualDeckEngine {
     this.emitState(true);
 
     const otherDeck = this.getDeck(this.getOtherDeckId(this.activeDeckId));
-    const job = (async () => {
+    let job: Promise<void> | null = null;
+    job = (async () => {
       try {
-        const ok = await this.loadEntryIntoDeck(otherDeck, nextEntry);
+        const epoch = this.playbackEpoch;
+        const ok = await this.loadEntryIntoDeck(otherDeck, nextEntry, epoch);
+        if (epoch !== this.playbackEpoch) return;
         if (ok) {
           this.preloadedNextIndex = nextIndex;
           // Hors AutoMix : lecture album gapless depuis 0.00 s sans sauter l'intro.
@@ -1281,9 +1311,11 @@ export class DualDeckEngine {
           }
         }
       } finally {
-        this.isPreloadingNext = false;
-        this.preloadPromise = null;
-        this.emitState(true);
+        if (this.preloadPromise === job) {
+          this.isPreloadingNext = false;
+          this.preloadPromise = null;
+          this.emitState(true);
+        }
       }
     })();
 
@@ -1317,7 +1349,7 @@ export class DualDeckEngine {
       const fromDeck = this.getDeck(plan.fromDeck);
       const toDeck = this.getDeck(plan.toDeck);
       if (toDeck.state === 'empty' || toDeck.entry?.itemId !== nextEntry.itemId) {
-        const ok = await this.loadEntryIntoDeck(toDeck, nextEntry);
+        const ok = await this.loadEntryIntoDeck(toDeck, nextEntry, epoch);
         if (!ok) return;
       }
 
@@ -1543,6 +1575,7 @@ export class DualDeckEngine {
     this.transitionToIndex = -1;
     this.preloadedNextIndex = -1;
     this.preloadPromise = null;
+    this.isPreloadingNext = false;
     this.transitionActive = false;
     this.transitionIncomingStarted = false;
     this.transitionIncomingStarting = false;
@@ -1614,6 +1647,7 @@ export class DualDeckEngine {
         this.reshuffleOnCycleEndIfNeeded();
         this.preloadedNextIndex = -1;
         this.preloadPromise = null;
+        this.isPreloadingNext = false;
         this.updateMediaSessionMetadata(nextEntry);
         this.refreshTransitionPlan();
         this.startLoop();

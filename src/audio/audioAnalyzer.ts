@@ -15,6 +15,7 @@ const TARGET_ANALYSIS_SAMPLE_RATE = 11025;
  * en PCM Float32 stéréo peut saturer la mémoire d'un appareil d'entrée de gamme.
  */
 export const MAX_DECODE_BLOB_BYTES = 80 * 1024 * 1024;
+export const DURATION_METADATA_TIMEOUT_MS = 5000;
 
 let sharedWorker: Worker | null = null;
 let jobSeq = 0;
@@ -64,9 +65,11 @@ function extractDurationFromElement(blob: Blob): Promise<number> {
     const url = URL.createObjectURL(blob);
     const audio = new Audio();
     const cleanup = () => {
+      if (timerId !== undefined) globalThis.clearTimeout(timerId);
       audio.src = '';
       URL.revokeObjectURL(url);
     };
+    let timerId: number | undefined;
     audio.preload = 'metadata';
     audio.onloadedmetadata = () => {
       const d = Number.isFinite(audio.duration) ? audio.duration : 0;
@@ -77,6 +80,10 @@ function extractDurationFromElement(blob: Blob): Promise<number> {
       cleanup();
       resolve(0);
     };
+    timerId = globalThis.setTimeout(() => {
+      cleanup();
+      resolve(0);
+    }, DURATION_METADATA_TIMEOUT_MS);
     audio.src = url;
   });
 }

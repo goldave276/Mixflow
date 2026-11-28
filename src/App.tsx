@@ -370,51 +370,69 @@ export function App() {
           : null
       );
       const nextAssets = [...assets];
+      const createdAssets: Array<{ readonly assetId: string; readonly opfsPath: string }> = [];
 
-      for (let i = 0; i < audioFiles.length; i++) {
-        const file = audioFiles[i];
-        if (!file) continue;
+      try {
+        for (let i = 0; i < audioFiles.length; i++) {
+          const file = audioFiles[i];
+          if (!file) continue;
 
-        setIngestionProgress(
-          `Analyse Beatgrid ${i + 1}/${audioFiles.length} : ${file.name}`
-        );
+          setIngestionProgress(
+            `Analyse Beatgrid ${i + 1}/${audioFiles.length} : ${file.name}`
+          );
 
-        const assetId = createUniqueId('asset');
-        const opfsPath = await saveAudioBlob(assetId, file);
-        const parsed = parseFileDisplayMeta(file.name);
+          const assetId = createUniqueId('asset');
+          const opfsPath = await saveAudioBlob(assetId, file);
+          createdAssets.push({ assetId, opfsPath });
+          const parsed = parseFileDisplayMeta(file.name);
 
-        const baseAsset: LocalAudioAsset = {
-          assetId,
-          fileName: file.name,
-          mimeType: file.type || 'audio/mpeg',
-          sizeBytes: file.size,
-          durationSec: 0,
-          opfsPath,
-          title: parsed.title,
-          artist: parsed.artist,
-        };
-        await saveAsset(baseAsset);
-
-        const { durationSec, analysis } = await analyzeAudioBlob(file);
-        const analyzedAsset =
-          (await updateAssetAnalysis(assetId, analysis, durationSec)) ?? {
-            ...baseAsset,
-            durationSec,
-            analysis,
+          const baseAsset: LocalAudioAsset = {
+            assetId,
+            fileName: file.name,
+            mimeType: file.type || 'audio/mpeg',
+            sizeBytes: file.size,
+            durationSec: 0,
+            opfsPath,
+            title: parsed.title,
+            artist: parsed.artist,
           };
+          await saveAsset(baseAsset);
 
-        nextAssets.push(analyzedAsset);
+          const { durationSec, analysis } = await analyzeAudioBlob(file);
+          const analyzedAsset =
+            (await updateAssetAnalysis(assetId, analysis, durationSec)) ?? {
+              ...baseAsset,
+              durationSec,
+              analysis,
+            };
+
+          nextAssets.push(analyzedAsset);
+        }
+
+        setAssets(nextAssets);
+        await savePlaylist(
+          buildLocalLibraryPlaylist(nextAssets, findLocalLibrary(await getAllPlaylists()))
+        );
+        const all = await getAllPlaylists();
+        setPlaylistsState({ status: 'success', data: all });
+        setActivePlaylistId(LOCAL_LIBRARY_PLAYLIST_ID);
+        await refreshQuota();
+      } catch (error) {
+        await Promise.allSettled(
+          createdAssets.flatMap(({ assetId, opfsPath }) => [
+            deleteAsset(assetId),
+            deleteAudioBlob(opfsPath),
+          ])
+        );
+        setAssets(assets);
+        setGlobalError(
+          error instanceof Error
+            ? `Import interrompu : ${error.message}`
+            : 'Import interrompu par une erreur de stockage ou de décodage.'
+        );
+      } finally {
+        setIngestionProgress(null);
       }
-
-      setAssets(nextAssets);
-      await savePlaylist(
-        buildLocalLibraryPlaylist(nextAssets, findLocalLibrary(await getAllPlaylists()))
-      );
-      const all = await getAllPlaylists();
-      setPlaylistsState({ status: 'success', data: all });
-      setActivePlaylistId(LOCAL_LIBRARY_PLAYLIST_ID);
-      await refreshQuota();
-      setIngestionProgress(null);
     },
     [assets, refreshQuota]
   );
