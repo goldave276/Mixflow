@@ -77,6 +77,10 @@ Position réaliste : **fin technique des phases 3 à 7, mais validation produit 
   - `src/audio/engine/mir/vocalDetector.ts` : `extractVocalActivities` et `analyzeVocalCollision` retournant `VocalCollisionReport` (`verdict: 'safe' | 'ducking_required' | 'rejected'`, seuils `0.35` et `0.62`, fenêtres datées par rôle vocal, sans pénaliser A silencieux).
   - `src/audio/engine/__tests__/vocalCollision.test.ts` : 4 tests (instrumental, lead+rap rejeté, sortie A silencieuse, collision modérée).
   - Validation : `npm run typecheck` OK, `npm test` **18 fichiers / 105 tests** verts.
+- **Étape 6 (Registre des 24 stratégies DJ)** :
+  - `src/audio/engine/ai/strategyRegistry.ts` : `STRATEGY_REGISTRY`, `ALL_REGISTERED_STRATEGIES`, `getStrategySpec`, `getEligibleStrategies` couvrant les 7 familles (`clean`, `energy`, `filter`, `repetition`, `effects`, `cut`, `safety`) avec préconditions, tolérances et `buildActions`.
+  - `src/audio/engine/__tests__/strategyRegistry.test.ts` : 2 tests (24 stratégies enregistrées, actions ordonnées sans NaN, filtrage contextuel).
+  - Validation : `npm run typecheck` OK, `npm test` **19 fichiers / 107 tests** verts.
 - Aucun code applicatif modifié.
 
 ### 27/11/2026 — audit initial
