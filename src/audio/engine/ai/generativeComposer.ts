@@ -126,6 +126,7 @@ interface LiveCompositionContext {
   readonly vocalDensity: number;
   readonly phraseStrength: number;
   readonly featureConfidence: number;
+  readonly acousticAvg: number;
   readonly dynamicAvg: number;
   readonly keyConfidence: number;
   readonly bpmConfidence: number;
@@ -671,8 +672,8 @@ export function auditChoreographyCandidate(params: AuditChoreographyParams): {
     2;
   const effectDensity = [
     blueprint.exitDeckA.filterKind !== 'none',
-    blueprint.exitDeckA.echoPeakSend > 0.3,
-    blueprint.exitDeckA.reverbPeakSend > 0.25,
+    blueprint.exitDeckA.echoPeakSend > 0.22,
+    blueprint.exitDeckA.reverbPeakSend > 0.14 || blueprint.entryDeckB.reverbBloomSend > 0.1,
     blueprint.exitDeckA.rhythmMod !== 'none',
     blueprint.entryDeckB.filterKind !== 'open',
     blueprint.handoff.airPocketWidth > 0,
@@ -682,9 +683,18 @@ export function auditChoreographyCandidate(params: AuditChoreographyParams): {
   const isOverproduced = effectDensity >= 5;
   const vocalEffectPenalty = avgVoc > 0.45 && effectDensity >= 3 ? 16 : 0;
   const organicEffectPenalty = acousticAvg >= 0.58 && effectDensity >= 3 ? 18 : 0;
+  const reverbAmount =
+    blueprint.exitDeckA.reverbPeakSend + blueprint.entryDeckB.reverbBloomSend * 0.65;
+  const reverbAbusePenalty =
+    reverbAmount * 34 +
+    (reverbAmount > 0.16 ? (reverbAmount - 0.16) * 80 : 0);
+  const stackedSpacePenalty =
+    blueprint.exitDeckA.echoPeakSend > 0.2 && reverbAmount > 0.1 ? 12 : 0;
   const creativityScore = clamp(
     68 + noveltyScore * 0.16 + phraseFit * 8 - vocalEffectPenalty - organicEffectPenalty -
-      (isOverproduced ? (effectDensity - 4) * 16 : 0),
+      (isOverproduced ? (effectDensity - 4) * 16 : 0) -
+      reverbAbusePenalty -
+      stackedSpacePenalty,
     20,
     95
   );
@@ -716,6 +726,10 @@ export function auditChoreographyCandidate(params: AuditChoreographyParams): {
       creativityScore * 0.04 +
       noveltyScore * 0.04 +
       empiricalScore * 0.02 +
+      // Les espaces sont une ponctuation rare : le reverb ne doit jamais
+      // gagner uniquement parce qu'il colore artificiellement la sortie.
+      -reverbAbusePenalty * 0.2 -
+      stackedSpacePenalty * 0.16 +
       seedNudge,
     0,
     100
@@ -791,6 +805,7 @@ function buildDynamicBlueprint(params: {
     vocalDensity,
     phraseStrength,
     featureConfidence,
+    acousticAvg,
     dynamicAvg,
     keyConfidence,
     bpmConfidence,
@@ -863,27 +878,34 @@ function buildDynamicBlueprint(params: {
     harmonicDistance > 0.36 ||
     sectionContrast > 0.34;
   const spaceAmount = clamp(
-    (needsSpace ? 0.16 : 0.04) +
-      (1 - phraseStrength) * 0.14 +
-      (1 - keyConfidence) * 0.1 +
-      timbreDistance * 0.08,
-    0.04,
-    0.42
+    (needsSpace ? 0.08 : 0.015) +
+      (1 - phraseStrength) * 0.08 +
+      (1 - keyConfidence) * 0.06 +
+      timbreDistance * 0.05,
+    0.01,
+    needsSpace ? 0.26 : 0.1
   );
   const echoPeakSend = Number(
-    clamp(spaceAmount + rng() * 0.12, 0.04, 0.52).toFixed(2)
+    clamp(spaceAmount + rng() * 0.08, 0.01, needsSpace ? 0.28 : 0.1).toFixed(2)
   );
   const echoFeedback = Number(
-    clamp(0.28 + featureConfidence * 0.18 + rng() * 0.12, 0.24, 0.58).toFixed(2)
+    clamp(0.24 + featureConfidence * 0.14 + rng() * 0.1, 0.2, 0.48).toFixed(2)
   );
+  const reverbNeeded =
+    (hasSilencePocket || mode === 'space_handoff') &&
+    (harmonicDistance > 0.32 || sectionContrast > 0.42 || acousticAvg > 0.58) &&
+    vocalBias < 0.42;
   const reverbPeakSend = Number(
-    clamp(
-      (hasSilencePocket || mode === 'space_handoff' ? 0.18 : 0.06) +
-        (1 - clamp(dynamicAvg / 16, 0, 1)) * 0.16 +
-        rng() * 0.12,
-      0.04,
-      0.46
-    ).toFixed(2)
+    reverbNeeded
+      ? clamp(
+          0.03 +
+            (1 - clamp(dynamicAvg / 16, 0, 1)) * 0.08 +
+            (1 - phraseStrength) * 0.05 +
+            rng() * 0.06,
+          0.02,
+          0.22
+        )
+      : 0
   );
 
   let rhythmMod: ExitRhythmMod = 'none';
@@ -892,7 +914,7 @@ function buildDynamicBlueprint(params: {
     vocalBias < 0.28 &&
     phraseStrength < 0.62 &&
     onsetDensity < 0.62 &&
-    rng() > 0.82
+    rng() > 0.68
   ) {
     rhythmMod = 'clean_loop';
   } else if (
@@ -901,7 +923,7 @@ function buildDynamicBlueprint(params: {
     vocalBias < 0.28 &&
     danceAvg >= 0.68 &&
     onsetDensity >= 0.28 &&
-    rng() > 0.88
+    rng() > 0.78
   ) {
     rhythmMod = 'stutter_roll';
   } else if (
@@ -910,7 +932,7 @@ function buildDynamicBlueprint(params: {
     vocalBias < 0.3 &&
     vocalDensity < 0.3 &&
     featureConfidence >= 0.65 &&
-    rng() > 0.94
+    rng() > 0.9
   ) {
     rhythmMod = 'pulse_gate';
   }
@@ -969,7 +991,7 @@ function buildDynamicBlueprint(params: {
               : 'beatmatch_blend'
             : filterKind === 'lpf_dive' && energyDelta <= -0.1
               ? 'energy_drop'
-              : reverbPeakSend > 0.5 && echoPeakSend < 0.32
+              : reverbNeeded && reverbPeakSend >= 0.16 && echoPeakSend < 0.22
                 ? 'reverb_tail'
                 : 'echo_out';
 
@@ -990,9 +1012,9 @@ function buildDynamicBlueprint(params: {
           ? '1/2'
           : '3/4';
   const spaceLabel =
-    echoPeakSend >= 0.3
+    echoPeakSend >= 0.22
       ? `Écho ${divLabel}`
-      : reverbPeakSend >= 0.25
+      : reverbPeakSend >= 0.16
         ? 'Reverb Velours'
         : 'Espace sec';
   const rhythmLabel =
@@ -1051,7 +1073,9 @@ function buildDynamicBlueprint(params: {
       filterQ: Number((0.9 + rng() * 1.4).toFixed(2)),
       lowIntroDb: mode === 'beatmatched_sculpt' || mode === 'tempo_bridge_morph' ? -13 : -6,
       midIntroDb: vocalBias > 0.4 ? -9 : -6,
-      reverbBloomSend: Number((0.12 + rng() * 0.22).toFixed(2)),
+      reverbBloomSend: reverbNeeded
+        ? Number(clamp(0.03 + reverbPeakSend * 0.45 + rng() * 0.05, 0.02, 0.16).toFixed(2))
+        : 0,
       riserIntensity,
       subImpactOnSwap,
     },
@@ -1132,6 +1156,7 @@ function buildLiveCompositionContext(
       0,
       1
     ),
+    acousticAvg: (fromMir.acousticness + toMir.acousticness) / 2,
     dynamicAvg:
       (fromMir.loudness.dynamicRangeDb + toMir.loudness.dynamicRangeDb) / 2,
     keyConfidence: clamp((fromMir.keyConfidence + toMir.keyConfidence) / 2, 0, 1),

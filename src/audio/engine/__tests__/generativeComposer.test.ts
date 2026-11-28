@@ -92,6 +92,8 @@ describe('Generative transition composer', () => {
     expect(first.choreography.candidatesEvaluated).toBe(32);
     expect(first.choreography.topAlternatives.length).toBeGreaterThan(0);
     expect(first.pair.incomingKind).toBe('mix_in');
+    expect(first.choreography.exitDeckA.reverbPeakSend).toBe(0);
+    expect(first.choreography.entryDeckB.reverbBloomSend).toBe(0);
     expect(second.choreography).toEqual(first.choreography);
   });
 });

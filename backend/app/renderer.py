@@ -345,7 +345,11 @@ def _build_candidates(
         )
     ]
     for _ in range(max(0, candidate_count - 1)):
-        effect_need = np.clip(0.2 + spectral_need * 0.55 + vocal_need * 0.3, 0, 1)
+        # Les effets spatiaux ne sont pas un défaut esthétique à ajouter à
+        # chaque paire : ils doivent répondre à une vraie différence de
+        # spectre/voix. Le reste de la créativité vient des courbes, du
+        # bass-swap, du loop et du gate.
+        effect_need = np.clip(spectral_need * 0.62 + vocal_need * 0.28, 0, 1)
         lane_positions = np.linspace(0.0, 1.0, 9, dtype=np.float32)
         lane_a_base = np.linspace(1.0, 0.04, 9, dtype=np.float32)
         lane_b_base = np.linspace(0.0, 1.0, 9, dtype=np.float32)
@@ -363,7 +367,7 @@ def _build_candidates(
                 swap_width=float(np.clip(rng.normal(0.14, 0.055), 0.06, 0.3)),
                 fade_shape=float(np.clip(rng.normal(1.0, 0.28), 0.55, 1.7)),
                 mid_duck=float(np.clip(rng.random() * 0.42 * vocal_need, 0, 0.42)),
-                echo_send=float(np.clip((0.04 + rng.random() * 0.46) * effect_need, 0, 0.5)),
+                echo_send=float(np.clip((0.01 + rng.random() * 0.28) * effect_need, 0, 0.28)),
                 echo_delay_beats=float(np.clip(rng.normal(0.5, 0.18), 0.25, 0.9)),
                 air_pocket=float(np.clip(rng.random() * 0.25 * effect_need, 0, 0.25)),
                 filter_amount=float(np.clip(rng.random() * 0.9 * effect_need, 0, 0.9)),
@@ -492,6 +496,7 @@ def _score_candidate(
     candidate: TransitionCandidate,
     window_a: np.ndarray,
     window_b: np.ndarray,
+    sample_rate: int,
     preference_good_probability: float | None = None,
 ) -> float:
     rms = np.sqrt(np.mean(output**2, axis=0) + 1e-8)
@@ -501,8 +506,18 @@ def _score_candidate(
     )
     loudness_jumps = float(np.mean(np.abs(np.diff(loudness)))) if loudness.size > 1 else 0
     source_level = float(np.mean(np.abs(window_a)) + np.mean(np.abs(window_b))) / 2
+    _, non_low_a = _split_low(window_a, sample_rate, 170.0)
+    _, non_low_b = _split_low(window_b, sample_rate, 170.0)
+    spectral_need = float(
+        np.clip(
+            abs(np.log((np.mean(np.abs(non_low_a)) + 1e-5) / (np.mean(np.abs(non_low_b)) + 1e-5))),
+            0,
+            1,
+        )
+    )
+    echo_need = spectral_need
     creative_fit = (
-        candidate.echo_send
+        candidate.echo_send * 0.18
         + candidate.air_pocket
         + candidate.mid_duck
         + candidate.filter_amount
@@ -514,7 +529,7 @@ def _score_candidate(
         + np.mean(np.abs(np.diff(candidate.lane_b)))
     )
     overprocessing = (
-        candidate.echo_send * candidate.echo_send
+        candidate.echo_send * candidate.echo_send * 0.8
         + candidate.air_pocket * 0.45
         + candidate.filter_amount * 0.08
         + candidate.loop_mix * 0.12
@@ -536,6 +551,7 @@ def _score_candidate(
     # Le modèle appris ne remplace pas l'audition DSP : il module seulement
     # l'appétit pour les gestes créatifs selon les retours good/bad de src.
     learned_gesture_bias = (learned_preference - 0.5) * gesture_amount * 12.0
+    echo_excess_penalty = candidate.echo_send * (7.0 + (1.0 - echo_need) * 18.0)
     return float(
         100
         - metrics["bass_overlap"] * 300
@@ -545,6 +561,7 @@ def _score_candidate(
         + creative_fit * 14
         + lane_activity * 2.5
         - overprocessing * 5
+        - echo_excess_penalty
         + learned_gesture_bias
     )
 
@@ -597,6 +614,7 @@ def render_preview(
                     candidate,
                     window_a,
                     window_b,
+                    sample_rate,
                     preference_good_probability,
                 ),
                 candidate,
