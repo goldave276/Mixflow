@@ -32,6 +32,29 @@ Mode recommandé depuis la racine du projet :
 npm run engine:local
 ```
 
+Pour entraîner directement le modèle local avec tous les exports présents dans
+`Downloads` :
+
+```powershell
+cd backend
+.venv\Scripts\python.exe -m scripts.train_local_dataset
+```
+
+Le script déduplique par identifiant, conserve le dataset fusionné dans
+`backend/data/models/` et entraîne le modèle avant le prochain démarrage de
+FastAPI.
+
+Les vidéos WhatsApp de démonstration peuvent être analysées comme références
+audio sans charger CLAP :
+
+```powershell
+.venv\Scripts\python.exe -m scripts.catalog_reference_videos
+```
+
+Le catalogue conserve leurs caractéristiques acoustiques. Une vidéo n'est pas
+convertie automatiquement en exemple `good` ou `bad` : il faut encore annoter
+la technique réellement démontrée pour éviter de contaminer l'apprentissage.
+
 Le script lie FastAPI à `127.0.0.1`, utilise un seul worker et désactive CLAP.
 Le moteur local traite les previews et l'entraînement sans consommer la mémoire
 d'un service Render. Si la PWA est ouverte depuis Vercel, autorise son origine :

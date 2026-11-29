@@ -15,6 +15,8 @@ import {
   appendFeedbackRecord,
   createFeedbackRecord,
   loadFeedbackRecords,
+  mergeFeedbackRecords,
+  parseFeedbackJsonl,
   saveFeedbackRecords,
   serializeDatasetToJsonl,
   extractTransitionContext,
@@ -901,6 +903,25 @@ export function App() {
     URL.revokeObjectURL(url);
   }, [feedbackRecords]);
 
+  const handleImportDataset = useCallback(async (files: readonly File[]) => {
+    if (files.length === 0) return;
+    const imported = (await Promise.all(files.map((file) => file.text())))
+      .flatMap((text) => parseFeedbackJsonl(text));
+    if (imported.length === 0) {
+      setGlobalError('Aucun feedback valide trouvé dans les fichiers JSONL sélectionnés.');
+      return;
+    }
+    setFeedbackRecords((previous) => {
+      const merged = mergeFeedbackRecords(previous, imported);
+      saveFeedbackRecords(merged);
+      return merged;
+    });
+    setBackendTrainingStatus(
+      `${imported.length} feedbacks importés ; dataset local prêt à être entraîné.`
+    );
+    setGlobalError(null);
+  }, []);
+
   const handleClearDataset = useCallback(() => {
     setFeedbackRecords([]);
     saveFeedbackRecords([]);
@@ -1012,6 +1033,7 @@ export function App() {
           feedbackRecords={feedbackRecords}
           onRateTransition={handleRateTransition}
           onExportDataset={handleExportDataset}
+          onImportDataset={handleImportDataset}
           onClearDataset={handleClearDataset}
           onTrainBackend={() => void handleTrainBackend()}
           isTrainingBackend={isTrainingBackend}

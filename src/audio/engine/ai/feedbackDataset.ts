@@ -301,6 +301,31 @@ export function parseFeedbackRecords(
   }
 }
 
+/** Parse plusieurs exports JSONL sans faire confiance à l'ordre des fichiers. */
+export function parseFeedbackJsonl(raw: string): readonly TransitionFeedbackRecord[] {
+  const parsed: unknown[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      parsed.push(JSON.parse(trimmed) as unknown);
+    } catch {
+      // Une ligne invalide ne doit pas empêcher l'import du reste du dataset.
+    }
+  }
+  return parseFeedbackRecords(JSON.stringify(parsed));
+}
+
+export function mergeFeedbackRecords(
+  existing: readonly TransitionFeedbackRecord[],
+  imported: readonly TransitionFeedbackRecord[]
+): readonly TransitionFeedbackRecord[] {
+  return imported.reduce(
+    (records, record) => appendFeedbackRecord(records, record),
+    existing
+  );
+}
+
 export function loadFeedbackRecords(): readonly TransitionFeedbackRecord[] {
   try {
     return parseFeedbackRecords(globalThis.localStorage?.getItem(STORAGE_KEY) ?? null);

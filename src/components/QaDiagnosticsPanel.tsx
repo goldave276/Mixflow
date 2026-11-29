@@ -17,6 +17,7 @@ export interface QaDiagnosticsPanelProps {
   readonly onLockNextStrategy: (strategy: AutoStrategy | null) => void;
   readonly onSkipNext: () => void;
   readonly onExportDataset: () => void;
+  readonly onImportDataset: (files: readonly File[]) => Promise<void> | void;
   readonly onClearDataset: () => void;
   readonly onTrainBackend: () => Promise<void> | void;
   readonly isTrainingBackend: boolean;
@@ -34,6 +35,7 @@ export function QaDiagnosticsPanel({
   onLockNextStrategy,
   onSkipNext,
   onExportDataset,
+  onImportDataset,
   onClearDataset,
   onTrainBackend,
   isTrainingBackend,
@@ -212,6 +214,23 @@ export function QaDiagnosticsPanel({
           >
             ↓ Export JSONL ({datasetSummary.total})
           </button>
+          <label className="btn btn-secondary btn-sm" htmlFor="mixflow-import-jsonl">
+            ↑ Importer JSONL
+            <input
+              id="mixflow-import-jsonl"
+              type="file"
+              accept=".jsonl,application/x-ndjson,application/json"
+              multiple
+              hidden
+              onChange={(event) => {
+                const files = event.currentTarget.files
+                  ? Array.from(event.currentTarget.files)
+                  : [];
+                event.currentTarget.value = '';
+                void onImportDataset(files);
+              }}
+            />
+          </label>
           {datasetSummary.total > 0 && (
             <button
               type="button"

@@ -48,6 +48,7 @@ export interface DeckPlayerProps {
     tags: readonly FeedbackTag[]
   ) => void;
   readonly onExportDataset: () => void;
+  readonly onImportDataset: (files: readonly File[]) => Promise<void> | void;
   readonly onClearDataset: () => void;
   readonly onTrainBackend: () => Promise<void> | void;
   readonly isTrainingBackend: boolean;
@@ -94,6 +95,7 @@ export function DeckPlayer({
   feedbackRecords,
   onRateTransition,
   onExportDataset,
+  onImportDataset,
   onClearDataset,
   onTrainBackend,
   isTrainingBackend,
@@ -742,6 +744,7 @@ export function DeckPlayer({
           onLockNextStrategy={onLockNextStrategy}
           onSkipNext={onNext}
           onExportDataset={onExportDataset}
+          onImportDataset={onImportDataset}
           onClearDataset={onClearDataset}
           onTrainBackend={onTrainBackend}
           isTrainingBackend={isTrainingBackend}
