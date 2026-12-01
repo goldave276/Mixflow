@@ -198,7 +198,9 @@ export function DeckPlayer({
                       ? '⏳ Préparation IA (Stems)…'
                       : stemsPrepState === 'ready'
                         ? '⚡ Écouter transition (Stems prêt)'
-                        : '⚡ Écouter transition'}
+                        : stemsPrepState === 'fallback'
+                          ? '⚡ Écouter transition (Secours)'
+                          : '⚡ Écouter transition'}
                 </button>
                 <button
                   type="button"

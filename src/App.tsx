@@ -499,7 +499,6 @@ export function App() {
                 !prewarmedBridgesRef.current.has(nextKey) &&
                 !autoPreviewPairsRef.current.has(nextKey)
               ) {
-                autoPreviewPairsRef.current.add(nextKey);
                 void Promise.all([
                   readAudioBlob(nextEntry.asset.opfsPath),
                   readAudioBlob(afterEntry.asset.opfsPath),
@@ -522,6 +521,7 @@ export function App() {
                       nextPreview.bridgeResumeBSec !== null &&
                       nextPreview.bridgeDurationSec !== null
                     ) {
+                      autoPreviewPairsRef.current.add(nextKey);
                       prewarmedBridgesRef.current.set(nextKey, {
                         fromItemId: nextEntry.itemId,
                         toItemId: afterEntry.itemId,
@@ -551,6 +551,9 @@ export function App() {
 
     return () => {
       cancelled = true;
+      if (!prewarmedBridgesRef.current.has(pairKey)) {
+        autoPreviewPairsRef.current.delete(pairKey);
+      }
       controller.abort();
       globalThis.clearTimeout(timeoutId);
     };
