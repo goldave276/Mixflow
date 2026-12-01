@@ -63,6 +63,9 @@ export interface AudioIntelligencePreview {
   readonly selectedProfile: string;
   readonly planApplied: boolean;
   readonly transitionPlan: TransitionPlanContract | null;
+  readonly bridgeStartASec: number | null;
+  readonly bridgeResumeBSec: number | null;
+  readonly bridgeDurationSec: number | null;
 }
 
 export interface AudioIntelligencePreviewOptions {
@@ -266,6 +269,9 @@ function parsePreviewResponse(value: unknown): AudioIntelligencePreview {
     selectedProfile: requiredString(value.selected_profile, 'selected_profile'),
     planApplied: value.plan_applied === true,
     transitionPlan: parseTransitionPlanContract(value.transition_plan),
+    bridgeStartASec: optionalNumber(value.bridge_start_a_sec, 'bridge_start_a_sec') ?? null,
+    bridgeResumeBSec: optionalNumber(value.bridge_resume_b_sec, 'bridge_resume_b_sec') ?? null,
+    bridgeDurationSec: optionalNumber(value.bridge_duration_sec, 'bridge_duration_sec') ?? null,
   };
 }
 

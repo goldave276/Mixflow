@@ -52,6 +52,15 @@ export interface QueueEntry {
   readonly asset: LocalAudioAsset;
 }
 
+export interface StemsBridgePayload {
+  readonly fromItemId: string;
+  readonly toItemId: string;
+  readonly wavUrl: string;
+  readonly startASec: number;
+  readonly resumeBSec: number;
+  readonly durationSec: number;
+}
+
 export interface EngineState {
   readonly activeDeck: DeckId;
   readonly queue: readonly QueueEntry[];
@@ -74,6 +83,7 @@ export interface EngineState {
   readonly lastCompletedTransition: CompletedTransitionContext | null;
   readonly nextForceSafe: boolean;
   readonly nextLockedStrategy: AutoStrategy | null;
+  readonly stemsBridgeReady: boolean;
 }
 
 interface InternalDeck {
@@ -216,6 +226,18 @@ export class DualDeckEngine {
   private isStartingTransition = false;
   private preloadPromise: Promise<void> | null = null;
   private errorMsg: string | null = null;
+  private stemsBridge: {
+    readonly fromItemId: string;
+    readonly toItemId: string;
+    readonly buffer: AudioBuffer;
+    readonly startASec: number;
+    readonly resumeBSec: number;
+    readonly durationSec: number;
+  } | null = null;
+  private stemsBridgeSource: AudioBufferSourceNode | null = null;
+  private stemsBridgeGain: GainNode | null = null;
+  private stemsBridgeActive = false;
+  private stemsBridgeHandedOffB = false;
 
   private rafId: number | null = null;
   private lastEmitMs = 0;
@@ -788,6 +810,79 @@ export class DualDeckEngine {
     this.emitState(true);
   }
 
+  public async setStemsBridge(payload: StemsBridgePayload | null): Promise<boolean> {
+    if (!payload) {
+      this.stemsBridge = null;
+      this.emitState(true);
+      return false;
+    }
+    const epoch = this.playbackEpoch;
+    try {
+      await this.ensureAudioGraph();
+      if (!this.ctx || epoch !== this.playbackEpoch) return false;
+      const response = await fetch(payload.wavUrl);
+      if (!response.ok || epoch !== this.playbackEpoch) return false;
+      const bytes = await response.arrayBuffer();
+      const buffer = await this.ctx.decodeAudioData(bytes);
+      if (epoch !== this.playbackEpoch) return false;
+
+      const activeEntry = this.getDeck(this.activeDeckId).entry;
+      const nextIndex = this.getNextIndex(false);
+      const nextEntry = nextIndex >= 0 ? this.queue[nextIndex] : undefined;
+      if (
+        !activeEntry ||
+        !nextEntry ||
+        activeEntry.itemId !== payload.fromItemId ||
+        nextEntry.itemId !== payload.toItemId
+      ) {
+        return false;
+      }
+
+      this.stemsBridge = {
+        fromItemId: payload.fromItemId,
+        toItemId: payload.toItemId,
+        buffer,
+        startASec: payload.startASec,
+        resumeBSec: payload.resumeBSec,
+        durationSec: buffer.duration > 0.5 ? buffer.duration : payload.durationSec,
+      };
+      if (this.plannedTransition && !this.transitionActive && !this.isStartingTransition) {
+        this.plannedTransition = {
+          ...this.plannedTransition,
+          triggerAtSec: payload.startASec,
+        };
+      }
+      this.emitState(true);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private stopStemsBridge(): void {
+    try {
+      this.stemsBridgeSource?.stop();
+    } catch {
+      // Déjà arrêté
+    }
+    this.stemsBridgeSource?.disconnect();
+    this.stemsBridgeGain?.disconnect();
+    this.stemsBridgeSource = null;
+    this.stemsBridgeGain = null;
+    this.stemsBridgeActive = false;
+    this.stemsBridgeHandedOffB = false;
+  }
+
+  private hasMatchingStemsBridge(fromItemId?: string, toItemId?: string): boolean {
+    return Boolean(
+      this.stemsBridge &&
+        fromItemId &&
+        toItemId &&
+        this.stemsBridge.fromItemId === fromItemId &&
+        this.stemsBridge.toItemId === toItemId
+    );
+  }
+
   public setNextForceSafe(enabled: boolean): void {
     this.nextForceSafe = enabled;
     if (enabled) {
@@ -818,6 +913,8 @@ export class DualDeckEngine {
     if (!this.transitionActive && !this.isStartingTransition) return;
     this.playbackEpoch++;
     this.stopRiserAndFx();
+    this.stopStemsBridge();
+    this.stemsBridge = null;
     this.transitionActive = false;
     this.transitionIncomingStarted = false;
     this.transitionIncomingStarting = false;
@@ -1019,6 +1116,10 @@ export class DualDeckEngine {
     this.playbackEpoch++;
     this.stopLoop();
     this.stopRiserAndFx();
+    this.stopStemsBridge();
+    this.stemsBridge = null;
+    this.stopStemsBridge();
+    this.stemsBridge = null;
     this.transitionActive = false;
     this.transitionIncomingStarted = false;
     this.transitionIncomingStarting = false;
@@ -1058,6 +1159,8 @@ export class DualDeckEngine {
     const epoch = this.playbackEpoch;
     this.errorMsg = null;
     this.stopRiserAndFx();
+    this.stopStemsBridge();
+    this.stemsBridge = null;
     this.transitionActive = false;
     this.transitionIncomingStarted = false;
     this.transitionIncomingStarting = false;
@@ -1189,6 +1292,8 @@ export class DualDeckEngine {
     if (this.transitionActive || this.isStartingTransition) {
       this.playbackEpoch++;
       this.stopRiserAndFx();
+    this.stopStemsBridge();
+    this.stemsBridge = null;
       this.transitionActive = false;
       this.transitionIncomingStarted = false;
       this.transitionIncomingStarting = false;
@@ -1407,6 +1512,69 @@ export class DualDeckEngine {
         if (!ok) return;
       }
 
+      if (
+        this.hasMatchingStemsBridge(fromDeck.entry?.itemId, nextEntry.itemId) &&
+        this.stemsBridge &&
+        this.ctx &&
+        this.masterCompressor
+      ) {
+        const bridge = this.stemsBridge;
+        const toDur =
+          Number.isFinite(toDeck.audio.duration) && toDeck.audio.duration > 0
+            ? toDeck.audio.duration
+            : nextEntry.asset.durationSec;
+        const resumeTarget = Math.max(0, Math.min(Math.max(0, toDur - 2), bridge.resumeBSec));
+        if (Math.abs(toDeck.audio.currentTime - resumeTarget) > 0.08) {
+          await new Promise<void>((resolve) => {
+            let settled = false;
+            const done = () => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timerId);
+              toDeck.audio.removeEventListener('seeked', done);
+              resolve();
+            };
+            const timerId = window.setTimeout(done, 220);
+            toDeck.audio.addEventListener('seeked', done, { once: true });
+            toDeck.audio.currentTime = resumeTarget;
+          });
+        }
+        if (epoch !== this.playbackEpoch) return;
+
+        this.stopStemsBridge();
+        const source = this.ctx.createBufferSource();
+        source.buffer = bridge.buffer;
+        const bridgeGain = this.ctx.createGain();
+        const now = this.ctx.currentTime;
+        bridgeGain.gain.setValueAtTime(0, now);
+        bridgeGain.gain.linearRampToValueAtTime(1, now + 0.02);
+        source.connect(bridgeGain);
+        bridgeGain.connect(this.masterCompressor);
+        if (fromDeck.gainNode) {
+          fromDeck.gainNode.gain.setValueAtTime(fromDeck.gainNode.gain.value, now);
+          fromDeck.gainNode.gain.linearRampToValueAtTime(0, now + 0.02);
+        }
+        source.start(now);
+
+        this.stemsBridgeSource = source;
+        this.stemsBridgeGain = bridgeGain;
+        this.stemsBridgeActive = true;
+        this.stemsBridgeHandedOffB = false;
+        this.transitionToIndex = nextIndex;
+        this.transitionStartCtxTime = now;
+        this.transitionPausedAtCtxTime = null;
+        this.transitionActive = true;
+        this.transitionIncomingStarted = false;
+        this.transitionIncomingStarting = false;
+        this.plannedTransition = {
+          ...plan,
+          durationSec: bridge.durationSec,
+        };
+        this.startLoop();
+        this.emitState(true);
+        return;
+      }
+
       const fromDuration =
         Number.isFinite(fromDeck.audio.duration) && fromDeck.audio.duration > 0
           ? fromDeck.audio.duration
@@ -1618,6 +1786,8 @@ export class DualDeckEngine {
     outgoingDeck.audio.playbackRate = 1;
     incomingDeck.audio.playbackRate = 1;
     this.stopRiserAndFx();
+    this.stopStemsBridge();
+    this.stemsBridge = null;
     this.recentStrategies = [completedPlan.strategy, ...this.recentStrategies].slice(0, 10);
     if (completedPlan.choreography?.fingerprint) {
       this.recentChoreographies = [
@@ -1747,6 +1917,42 @@ export class DualDeckEngine {
 
     if (this.transitionActive && this.plannedTransition && this.ctx) {
       const elapsed = this.ctx.currentTime - this.transitionStartCtxTime;
+
+      if (this.stemsBridgeActive && this.stemsBridge) {
+        const bridgeDur = this.stemsBridge.durationSec;
+        if (!this.stemsBridgeHandedOffB && elapsed >= Math.max(0.1, bridgeDur - 0.04)) {
+          this.stemsBridgeHandedOffB = true;
+          const fromDeck = this.getDeck(this.plannedTransition.fromDeck);
+          const toDeck = this.getDeck(this.plannedTransition.toDeck);
+          fromDeck.audio.pause();
+          toDeck.audio.playbackRate = 1;
+          const now = this.ctx.currentTime;
+          if (this.stemsBridgeGain) {
+            this.stemsBridgeGain.gain.setValueAtTime(1, now);
+            this.stemsBridgeGain.gain.linearRampToValueAtTime(0, now + 0.03);
+          }
+          if (toDeck.gainNode) {
+            toDeck.gainNode.gain.setValueAtTime(0, now);
+            toDeck.gainNode.gain.linearRampToValueAtTime(1, now + 0.03);
+          }
+          const epoch = this.playbackEpoch;
+          void toDeck.audio
+            .play()
+            .then(() => {
+              if (epoch === this.playbackEpoch) {
+                toDeck.state = 'playing';
+              }
+            })
+            .catch(() => undefined);
+        } else if (elapsed >= bridgeDur + 0.02) {
+          this.completeTransition();
+          return;
+        }
+        this.emitState(false);
+        this.rafId = requestAnimationFrame(this.tick);
+        return;
+      }
+
       const fromDeckCheck = this.getDeck(this.plannedTransition.fromDeck);
       const toDeckCheck = this.getDeck(this.plannedTransition.toDeck);
       const strat = this.plannedTransition.strategy;
@@ -2059,6 +2265,10 @@ export class DualDeckEngine {
       lastCompletedTransition: this.lastCompletedTransition,
       nextForceSafe: this.nextForceSafe,
       nextLockedStrategy: this.nextLockedStrategy,
+      stemsBridgeReady: this.hasMatchingStemsBridge(
+        this.getDeck(this.activeDeckId).entry?.itemId,
+        this.currentIndex >= 0 ? this.queue[this.getNextIndex(false)]?.itemId : undefined
+      ),
     };
   }
 
@@ -2089,6 +2299,10 @@ export class DualDeckEngine {
   public dispose(): void {
     this.stopLoop();
     this.stopRiserAndFx();
+    this.stopStemsBridge();
+    this.stemsBridge = null;
+    this.stopStemsBridge();
+    this.stemsBridge = null;
     this.isStartingTransition = false;
     this.preloadPromise = null;
     this.recreateAudioElement(this.deckA);

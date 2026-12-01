@@ -2,13 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { analyzeAudioBlob } from './audio/audioAnalyzer';
 import {
   AudioIntelligenceClient,
-  type AudioIntelligencePreview,
   type DuelPair,
   type DuelStatus,
   type TransitionFeedbackStatus,
 } from './audio/ai/audioIntelligenceClient';
 import { shouldApplyBackendSafetyGuard } from './audio/ai/backendTransitionGuard';
-import { toBotTransitionPlan } from './audio/ai/transitionPlanContract';
 import { sortTracksHarmonically } from './audio/autoMixBot';
 import { generateDemoPack } from './audio/demoSynth';
 import {
@@ -136,12 +134,6 @@ function findLocalLibrary(playlists: readonly MixPlaylist[]): MixPlaylist | unde
   return playlists.find((p) => p.id === LOCAL_LIBRARY_PLAYLIST_ID);
 }
 
-function normalizeTrackLabel(value: unknown): string {
-  return typeof value === 'string'
-    ? value.trim().toLocaleLowerCase().replace(/\s+/g, ' ')
-    : '';
-}
-
 export function App() {
   const playbackPrefsRef = useRef<PlaybackPrefs | null>(null);
   if (!playbackPrefsRef.current) {
@@ -183,10 +175,7 @@ export function App() {
   const [feedbackRecords, setFeedbackRecords] = useState<
     readonly TransitionFeedbackRecord[]
   >(() => loadFeedbackRecords());
-  const [aiPreview, setAiPreview] = useState<AudioIntelligencePreview | null>(null);
-  const [aiPreviewContext, setAiPreviewContext] =
-    useState<CompletedTransitionContext | null>(null);
-  const [isGeneratingAiPreview, setIsGeneratingAiPreview] = useState(false);
+  const [stemsPrepState, setStemsPrepState] = useState<'idle' | 'preparing' | 'ready' | 'fallback'>('idle');
   const [activeDuel, setActiveDuel] = useState<DuelPair | null>(null);
   const [duelStatus, setDuelStatus] = useState<DuelStatus | null>(null);
   const [isGeneratingDuel, setIsGeneratingDuel] = useState(false);
@@ -447,14 +436,24 @@ export function App() {
       engineState.currentIndex >= 0 ? queueEntries[engineState.currentIndex] : undefined;
     const nextEntry =
       engineState.nextIndex >= 0 ? queueEntries[engineState.nextIndex] : undefined;
-    if (!config.enabled || !isOnline || !currentEntry || !nextEntry) return;
+    if (!config.enabled || !isOnline || !currentEntry || !nextEntry) {
+      setStemsPrepState('idle');
+      return;
+    }
 
     const pairKey = [currentEntry.itemId, nextEntry.itemId].join(':');
-    if (autoPreviewPairsRef.current.has(pairKey)) return;
+    if (autoPreviewPairsRef.current.has(pairKey)) {
+      if (engineState.stemsBridgeReady) {
+        setStemsPrepState('ready');
+      }
+      return;
+    }
     autoPreviewPairsRef.current.add(pairKey);
 
+    let cancelled = false;
+    setStemsPrepState('preparing');
     const controller = new AbortController();
-    const timeoutId = globalThis.setTimeout(() => controller.abort(), 12_000);
+    const timeoutId = globalThis.setTimeout(() => controller.abort(), 180_000);
     void Promise.all([
       readAudioBlob(currentEntry.asset.opfsPath),
       readAudioBlob(nextEntry.asset.opfsPath),
@@ -466,13 +465,14 @@ export function App() {
         return audioIntelligenceClient.renderPreview(blobA, blobB, {
           fileNameA: currentEntry.asset.fileName,
           fileNameB: nextEntry.asset.fileName,
-          bars: 16,
-          maxStretch: 0.06,
+          bars: 8,
+          maxStretch: 0.08,
+          useStems: true,
           signal: controller.signal,
         });
       })
-      .then((preview) => {
-        if (!preview.transitionPlan) return;
+      .then(async (preview) => {
+        if (cancelled) return;
         const liveState = engine.getState();
         const liveCurrent =
           liveState.currentIndex >= 0 ? liveState.queue[liveState.currentIndex] : undefined;
@@ -481,18 +481,44 @@ export function App() {
         if (liveCurrent?.itemId !== currentEntry.itemId || liveNext?.itemId !== nextEntry.itemId) {
           return;
         }
-        engine.setAuthoritativeAiPlan(
-          preview.transitionPlan,
-          currentEntry.itemId,
-          nextEntry.itemId
-        );
+        if (preview.transitionPlan) {
+          engine.setAuthoritativeAiPlan(
+            preview.transitionPlan,
+            currentEntry.itemId,
+            nextEntry.itemId
+          );
+        }
+        if (
+          preview.bridgeStartASec !== null &&
+          preview.bridgeResumeBSec !== null &&
+          preview.bridgeDurationSec !== null
+        ) {
+          const loaded = await engine.setStemsBridge({
+            fromItemId: currentEntry.itemId,
+            toItemId: nextEntry.itemId,
+            wavUrl: preview.previewUrl,
+            startASec: preview.bridgeStartASec,
+            resumeBSec: preview.bridgeResumeBSec,
+            durationSec: preview.bridgeDurationSec,
+          });
+          if (!cancelled) {
+            setStemsPrepState(loaded ? 'ready' : 'fallback');
+          }
+          return;
+        }
+        if (!cancelled) {
+          setStemsPrepState('fallback');
+        }
       })
       .catch(() => {
-        // FastAPI est optionnel : le plan local reste le secours sans bruit UI.
+        if (!cancelled) {
+          setStemsPrepState('fallback');
+        }
       })
       .finally(() => globalThis.clearTimeout(timeoutId));
 
     return () => {
+      cancelled = true;
       controller.abort();
       globalThis.clearTimeout(timeoutId);
     };
@@ -502,6 +528,7 @@ export function App() {
     engine,
     engineState.currentIndex,
     engineState.nextIndex,
+    engineState.stemsBridgeReady,
     isOnline,
     queueEntries,
   ]);
@@ -511,120 +538,6 @@ export function App() {
     engine.setConfig(next);
     void saveAutoMixConfig(next);
   };
-
-  const handleGenerateAiPreview = useCallback(async () => {
-    const currentEntry =
-      engineState.currentIndex >= 0 ? queueEntries[engineState.currentIndex] : undefined;
-    const nextEntry =
-      engineState.nextIndex >= 0 ? queueEntries[engineState.nextIndex] : undefined;
-    if (!currentEntry || !nextEntry) {
-      setGlobalError('Il faut un morceau actif et un morceau suivant pour générer le preview IA.');
-      return;
-    }
-    setIsGeneratingAiPreview(true);
-    setGlobalError(null);
-    setAiPreview(null);
-    setAiPreviewContext(null);
-    try {
-      const [blobA, blobB] = await Promise.all([
-        readAudioBlob(currentEntry.asset.opfsPath),
-        readAudioBlob(nextEntry.asset.opfsPath),
-      ]);
-      if (!blobA || !blobB) {
-        throw new Error('Les fichiers audio locaux ne sont plus disponibles.');
-      }
-      let preferenceGoodProbability: number | undefined;
-      const feedbackContext = [...feedbackRecords]
-        .reverse()
-        .find(
-          (record) =>
-            normalizeTrackLabel(record.fromLabel) === normalizeTrackLabel(currentEntry.title) &&
-            normalizeTrackLabel(record.toLabel) === normalizeTrackLabel(nextEntry.title)
-        );
-      const previewContext = engineState.transition
-        ? extractTransitionContext({
-            transitionId: `preview_${currentEntry.itemId}_${nextEntry.itemId}`,
-            fromLabel: currentEntry.title,
-            toLabel: nextEntry.title,
-            fromDurationSec: currentEntry.asset.durationSec,
-            toDurationSec: nextEntry.asset.durationSec,
-            fromAnalysis: currentEntry.asset.analysis,
-            toAnalysis: nextEntry.asset.analysis,
-            plan: engineState.transition,
-          })
-        : null;
-      const predictionContext = previewContext ?? feedbackContext;
-      if (backendModelReady && predictionContext) {
-        try {
-          const prediction = await audioIntelligenceClient.predictTransitionFeedback(
-            predictionContext.features,
-            predictionContext.decision
-          );
-          if (prediction.ready && prediction.goodProbability !== null) {
-            preferenceGoodProbability = prediction.goodProbability;
-          }
-        } catch {
-          // Le renderer garde son audition DSP si le modèle appris est indisponible.
-        }
-      }
-      const preview = await audioIntelligenceClient.renderPreview(blobA, blobB, {
-        fileNameA: currentEntry.asset.fileName,
-        fileNameB: nextEntry.asset.fileName,
-        // Python choisit désormais la transition. `bars` reste une contrainte
-        // de durée, pas une décision copiée depuis l'ancien bot TypeScript.
-        bars: 8,
-        maxStretch: 0.08,
-        preferenceGoodProbability,
-        useStems: true,
-      });
-      const authoritativePlan = preview.transitionPlan;
-      const previewPlan = authoritativePlan
-        ? toBotTransitionPlan(
-            authoritativePlan,
-            engineState.activeDeck,
-            engineState.activeDeck === 'A' ? 'B' : 'A'
-          )
-        : engineState.transition;
-      const authoritativeContext = previewPlan
-        ? extractTransitionContext({
-            transitionId: `preview_${currentEntry.itemId}_${nextEntry.itemId}`,
-            fromLabel: currentEntry.title,
-            toLabel: nextEntry.title,
-            fromDurationSec: currentEntry.asset.durationSec,
-            toDurationSec: nextEntry.asset.durationSec,
-            fromAnalysis: currentEntry.asset.analysis,
-            toAnalysis: nextEntry.asset.analysis,
-            plan: previewPlan,
-          })
-        : previewContext;
-      if (authoritativePlan) {
-        engine.setAuthoritativeAiPlan(
-          authoritativePlan,
-          currentEntry.itemId,
-          nextEntry.itemId
-        );
-      }
-      setAiPreview(preview);
-      setAiPreviewContext(authoritativeContext);
-    } catch (error) {
-      setGlobalError(
-        error instanceof Error
-          ? `Preview IA indisponible : ${error.message}`
-          : 'Preview IA indisponible.'
-      );
-    } finally {
-      setIsGeneratingAiPreview(false);
-    }
-  }, [
-    audioIntelligenceClient,
-    backendModelReady,
-    engineState.currentIndex,
-    engineState.nextIndex,
-    engineState.activeDeck,
-    engineState.transition,
-    feedbackRecords,
-    queueEntries,
-  ]);
 
   const handleGenerateDuel = useCallback(async () => {
     const currentEntry =
@@ -1315,10 +1228,7 @@ export function App() {
           onPrev={() => void engine.skipPrevious()}
           onNext={() => void engine.skipNext()}
           onJumpToTransition={() => engine.jumpToPlannedTransition(5)}
-          onGenerateAiPreview={() => void handleGenerateAiPreview()}
-          aiPreview={aiPreview}
-          aiPreviewContext={aiPreviewContext}
-          isGeneratingAiPreview={isGeneratingAiPreview}
+          stemsPrepState={stemsPrepState}
           onGenerateDuel={() => void handleGenerateDuel()}
           onVoteDuel={(winner) => void handleVoteDuel(winner)}
           activeDuel={activeDuel}

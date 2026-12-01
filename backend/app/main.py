@@ -227,6 +227,9 @@ async def render_preview_endpoint(
             if report.transition_plan is not None
             else None
         ),
+        bridge_start_a_sec=report.bridge_start_a_sec,
+        bridge_resume_b_sec=report.bridge_resume_b_sec,
+        bridge_duration_sec=report.bridge_duration_sec,
     )
 
 
@@ -445,6 +448,12 @@ def _try_render_stem_preview(
             f"taste={best.taste_score:.2f}, pol={policy.experience_count})"
         ),
         transition_plan=plan,
+        bridge_start_a_sec=round(pair.a_start_sec, 4),
+        bridge_resume_b_sec=round(
+            pair.b_start_sec + (pair.trans_beats + pair.tail_beats) * pair.period_a * pair.rate,
+            4,
+        ),
+        bridge_duration_sec=round(pair.total_n / pair.sr, 4),
     )
 
 

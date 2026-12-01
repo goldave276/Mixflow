@@ -36,6 +36,9 @@ class PreviewReport:
     candidates_evaluated: int
     selected_profile: str
     transition_plan: dict[str, object] | None = None
+    bridge_start_a_sec: float | None = None
+    bridge_resume_b_sec: float | None = None
+    bridge_duration_sec: float | None = None
 
 
 @dataclass(frozen=True)

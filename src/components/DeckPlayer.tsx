@@ -5,23 +5,15 @@ import {
   resolveFilterFrequencies,
   type DjFxState,
 } from '../audio/djFx';
-import {
-  ACTIVE_FEEDBACK_TAGS,
-  FEEDBACK_RATING_DESCRIPTIONS,
-  FEEDBACK_RATING_LABELS,
-  FEEDBACK_TAG_LABELS,
-  MIN_TRAINING_SAMPLES,
-  type CompletedTransitionContext,
-  type DjFeedbackAssessment,
-  isCorrectionRating,
-  type DjFeedbackRating,
-  type FeedbackRating,
-  type FeedbackTag,
-  type TransitionFeedbackRecord,
+import type {
+  CompletedTransitionContext,
+  DjFeedbackAssessment,
+  FeedbackRating,
+  FeedbackTag,
+  TransitionFeedbackRecord,
 } from '../audio/engine/ai/feedbackDataset';
 import type { EngineState } from '../audio/dualDeckEngine';
 import type {
-  AudioIntelligencePreview,
   DuelPair,
   DuelStatus,
   TransitionFeedbackStatus,
@@ -39,10 +31,7 @@ export interface DeckPlayerProps {
   readonly onPrev: () => void;
   readonly onNext: () => void;
   readonly onJumpToTransition: () => Promise<void> | void;
-  readonly onGenerateAiPreview: () => Promise<void> | void;
-  readonly aiPreview: AudioIntelligencePreview | null;
-  readonly aiPreviewContext: CompletedTransitionContext | null;
-  readonly isGeneratingAiPreview: boolean;
+  readonly stemsPrepState: 'idle' | 'preparing' | 'ready' | 'fallback';
   readonly onGenerateDuel: () => Promise<void> | void;
   readonly onVoteDuel: (winner: 'a' | 'b' | 'tie') => Promise<void> | void;
   readonly activeDuel: DuelPair | null;
@@ -85,27 +74,6 @@ const REPEAT_LABELS: Readonly<Record<RepeatMode, string>> = {
   one: 'Répéter : un titre',
 };
 
-const DJ_RATING_OPTIONS: readonly {
-  readonly rating: DjFeedbackRating;
-  readonly label: string;
-  readonly description: string;
-}[] = (['signature', 'clean', 'needs_work', 'avoid'] as const).map((rating) => ({
-  rating,
-  label: FEEDBACK_RATING_LABELS[rating],
-  description: FEEDBACK_RATING_DESCRIPTIONS[rating],
-}));
-
-const DJ_INNOVATION_OPTIONS: readonly {
-  readonly value: number;
-  readonly label: string;
-  readonly description: string;
-}[] = [
-  { value: 1, label: '🚀 Réinventée', description: 'Une vraie idée de DJ, cohérente et mémorable' },
-  { value: 0.72, label: '💡 Inspirée', description: 'Une variation intéressante qui mérite d’être conservée' },
-  { value: 0.38, label: '🎛 Classique', description: 'Efficace, mais sans prise de risque particulière' },
-  { value: 0.08, label: '⚠️ Forcée', description: 'L’effet semble ajouté sans servir la musique' },
-];
-
 function formatTime(totalSec: number): string {
   if (!Number.isFinite(totalSec) || totalSec <= 0) return '0:00';
   const rounded = Math.floor(totalSec);
@@ -123,10 +91,7 @@ export function DeckPlayer({
   onPrev,
   onNext,
   onJumpToTransition,
-  onGenerateAiPreview,
-  aiPreview,
-  aiPreviewContext,
-  isGeneratingAiPreview,
+  stemsPrepState,
   onGenerateDuel,
   onVoteDuel,
   activeDuel,
@@ -142,7 +107,7 @@ export function DeckPlayer({
   onToggleForceSafe,
   onLockNextStrategy,
   feedbackRecords,
-  onRateTransition,
+  onRateTransition: _onRateTransition,
   onExportDataset,
   onImportDataset,
   onClearDataset,
@@ -156,7 +121,6 @@ export function DeckPlayer({
 }: DeckPlayerProps) {
   const [showFx, setShowFx] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
-  const [dismissedTransitionId, setDismissedTransitionId] = useState<string | null>(null);
   const [isJumpingToTransition, setIsJumpingToTransition] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeDeck = engineState.decks[engineState.activeDeck];
@@ -184,30 +148,6 @@ export function DeckPlayer({
     activeDeck.durationSec > 0
       ? Math.min(1, Math.max(0, activeDeck.currentTimeSec / activeDeck.durationSec))
       : 0;
-
-  const lastTransition = engineState.lastCompletedTransition;
-  const lastTransitionRecord = lastTransition
-    ? (feedbackRecords.find((r) => r.id === lastTransition.transitionId) ?? null)
-    : null;
-  const aiPreviewRecord = aiPreviewContext
-    ? (feedbackRecords.find((r) => r.id === aiPreviewContext.transitionId) ?? null)
-    : null;
-  const showQuickFeedback =
-    lastTransition !== null && dismissedTransitionId !== lastTransition.transitionId;
-
-  const handleToggleQuickTag = (tag: FeedbackTag) => {
-    if (!lastTransition) return;
-    const currentTags = lastTransitionRecord?.tags ?? [];
-    const nextTags = currentTags.includes(tag)
-      ? currentTags.filter((t) => t !== tag)
-      : [...currentTags, tag];
-    const currentRating = lastTransitionRecord?.rating;
-    onRateTransition(
-      lastTransition,
-      currentRating && isCorrectionRating(currentRating) ? currentRating : 'needs_work',
-      nextTags
-    );
-  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -307,9 +247,9 @@ export function DeckPlayer({
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  disabled={isJumpingToTransition}
+                  disabled={isJumpingToTransition || stemsPrepState === 'preparing'}
                   aria-label="Écouter directement la transition choisie"
-                  title="Sauter 5 s avant la transition choisie"
+                  title="Sauter 5 s avant la transition AutoMix (activé dès que l'IA Stems est prête)"
                   onClick={() => {
                     setIsJumpingToTransition(true);
                     Promise.resolve(onJumpToTransition()).finally(() => {
@@ -317,17 +257,13 @@ export function DeckPlayer({
                     });
                   }}
                 >
-                  {isJumpingToTransition ? '⏳ Préparation…' : '⚡ Écouter transition'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  disabled={isGeneratingAiPreview}
-                  aria-label="Générer un preview avec le moteur IA Python"
-                  title="Auditionner le renderer IA FastAPI sur A et B"
-                  onClick={() => void onGenerateAiPreview()}
-                >
-                  {isGeneratingAiPreview ? '⏳ IA…' : '🧠 Preview IA'}
+                  {isJumpingToTransition
+                    ? '⏳ Préparation…'
+                    : stemsPrepState === 'preparing'
+                      ? '⏳ Préparation IA (Stems)…'
+                      : stemsPrepState === 'ready'
+                        ? '⚡ Écouter transition (Stems prêt)'
+                        : '⚡ Écouter transition'}
                 </button>
                 <button
                   type="button"
@@ -394,224 +330,6 @@ export function DeckPlayer({
               🤝 Égalité
             </button>
           </div>
-        </div>
-      )}
-
-      {aiPreview && (
-        <div className="ai-preview-panel" role="region" aria-label="Preview IA AutoMix">
-          <div>
-            <strong>Preview IA · {aiPreview.bars} mesures</strong>
-            <span>
-              {' '}· entrée B {formatTime(aiPreview.startBSec)} · {aiPreview.candidatesEvaluated} variantes
-            </span>
-          </div>
-          <audio controls preload="none" src={aiPreview.previewUrl} />
-          <small>
-            {aiPreview.transitionPlan
-              ? '🧠 Plan Python DJ Brain autoritaire · '
-              : aiPreview.planApplied
-                ? '🧠 Plan DJ Brain partagé · '
-                : ''}
-            {aiPreview.selectedProfile}
-          </small>
-          {aiPreviewContext && (
-            <div className="quick-feedback-bar ai-preview-feedback">
-              <div className="quick-feedback-row">
-                <span className="quick-feedback-label">Noter ce Preview IA</span>
-                <div className="quick-feedback-actions">
-                  {DJ_RATING_OPTIONS.map((option) => (
-                    <button
-                      key={option.rating}
-                      type="button"
-                      className={`btn btn-secondary btn-sm mode-toggle ${
-                        aiPreviewRecord?.rating === option.rating ? 'active' : ''
-                      }`}
-                      aria-pressed={aiPreviewRecord?.rating === option.rating}
-                      aria-label={`Noter le Preview IA : ${option.label}`}
-                      title={option.description}
-                      onClick={() =>
-                        onRateTransition(
-                          aiPreviewContext,
-                          option.rating,
-                          isCorrectionRating(option.rating)
-                            ? aiPreviewRecord?.tags ?? []
-                            : []
-                        )
-                      }
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              {aiPreviewRecord && isCorrectionRating(aiPreviewRecord.rating) && (
-                <div className="diag-formats-grid">
-                  {ACTIVE_FEEDBACK_TAGS.map((tag) => {
-                    const active = aiPreviewRecord.tags.includes(tag);
-                    const nextTags = active
-                      ? aiPreviewRecord.tags.filter((item) => item !== tag)
-                      : [...aiPreviewRecord.tags, tag];
-                    return (
-                      <button
-                        key={tag}
-                        type="button"
-                        className={`btn btn-secondary btn-sm mode-toggle ${
-                          active ? 'active' : ''
-                        }`}
-                        aria-pressed={active}
-                        onClick={() =>
-                          onRateTransition(
-                            aiPreviewContext,
-                            aiPreviewRecord?.rating && isCorrectionRating(aiPreviewRecord.rating)
-                              ? aiPreviewRecord.rating
-                              : 'needs_work',
-                            nextTags
-                          )
-                        }
-                      >
-                        {FEEDBACK_TAG_LABELS[tag]}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              {aiPreviewRecord && (
-                <div className="dj-innovation-feedback" aria-label="Évaluer l'innovation du Preview IA">
-                  <span className="quick-feedback-label">Innovation</span>
-                  <div className="quick-feedback-actions">
-                    {DJ_INNOVATION_OPTIONS.map((option) => {
-                      const active =
-                        Math.abs((aiPreviewRecord.assessment?.innovation ?? -1) - option.value) < 0.05;
-                      return (
-                        <button
-                          key={option.label}
-                          type="button"
-                          className={`btn btn-secondary btn-sm mode-toggle ${active ? 'active' : ''}`}
-                          aria-pressed={active}
-                          title={option.description}
-                          onClick={() =>
-                            onRateTransition(
-                              aiPreviewContext,
-                              aiPreviewRecord.rating,
-                              aiPreviewRecord.tags,
-                              { innovation: option.value }
-                            )
-                          }
-                        >
-                          {option.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {showQuickFeedback && lastTransition && (
-        <div
-          className="quick-feedback-bar"
-          role="region"
-          aria-label="Noter la dernière transition AutoMix"
-        >
-          <div className="quick-feedback-row">
-            <span className="quick-feedback-label">
-              {lastTransition.decision.strategy} · {feedbackRecords.length}/{MIN_TRAINING_SAMPLES}
-            </span>
-            <div className="quick-feedback-actions">
-              {DJ_RATING_OPTIONS.map((option) => (
-                <button
-                  key={option.rating}
-                  type="button"
-                  className={`btn btn-secondary btn-sm mode-toggle ${
-                    lastTransitionRecord?.rating === option.rating ? 'active' : ''
-                  }`}
-                  aria-pressed={lastTransitionRecord?.rating === option.rating}
-                  aria-label={`Noter cette transition : ${option.label}`}
-                  title={option.description}
-                  onClick={() =>
-                    onRateTransition(
-                      lastTransition,
-                      option.rating,
-                      isCorrectionRating(option.rating)
-                        ? lastTransitionRecord?.tags ?? []
-                        : []
-                    )
-                  }
-                >
-                  {option.label}
-                </button>
-              ))}
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                aria-label="Masquer la notation"
-                title="Masquer"
-                onClick={() => setDismissedTransitionId(lastTransition.transitionId)}
-              >
-                ✕
-              </button>
-            </div>
-          </div>
-
-          <div className="quick-feedback-meta">
-            Fenêtre {lastTransition.decision.durationSec.toFixed(1)} s ({lastTransition.decision.bars} m)
-            {' · '}A {Math.round(lastTransition.decision.triggerFraction * 100)} % (
-            {formatTime(lastTransition.decision.triggerAtSec)})
-            {' · '}B {formatTime(lastTransition.decision.entrySec)}
-            {' · '}Voix {Math.round(lastTransition.features.vocalCollisionProb * 100)} %
-          </div>
-
-          {lastTransitionRecord && isCorrectionRating(lastTransitionRecord.rating) && (
-            <div className="diag-formats-grid">
-              {ACTIVE_FEEDBACK_TAGS.map((tag) => {
-                const active = lastTransitionRecord.tags.includes(tag);
-                return (
-                  <button
-                    key={tag}
-                    type="button"
-                    className={`btn btn-secondary btn-sm mode-toggle ${active ? 'active' : ''}`}
-                    aria-pressed={active}
-                    onClick={() => handleToggleQuickTag(tag)}
-                  >
-                    {FEEDBACK_TAG_LABELS[tag]}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          {lastTransitionRecord && (
-            <div className="dj-innovation-feedback" aria-label="Évaluer l'innovation de la transition">
-              <span className="quick-feedback-label">Innovation</span>
-              <div className="quick-feedback-actions">
-                {DJ_INNOVATION_OPTIONS.map((option) => {
-                  const active =
-                    Math.abs((lastTransitionRecord.assessment?.innovation ?? -1) - option.value) < 0.05;
-                  return (
-                    <button
-                      key={option.label}
-                      type="button"
-                      className={`btn btn-secondary btn-sm mode-toggle ${active ? 'active' : ''}`}
-                      aria-pressed={active}
-                      title={option.description}
-                      onClick={() =>
-                        onRateTransition(
-                          lastTransition,
-                          lastTransitionRecord.rating,
-                          lastTransitionRecord.tags,
-                          { innovation: option.value }
-                        )
-                      }
-                    >
-                      {option.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
         </div>
       )}
 

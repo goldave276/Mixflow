@@ -81,6 +81,9 @@ class RenderPreviewResponse(BaseModel):
     selected_profile: str
     plan_applied: bool = False
     transition_plan: TransitionPlanPayload | None = None
+    bridge_start_a_sec: float | None = None
+    bridge_resume_b_sec: float | None = None
+    bridge_duration_sec: float | None = None
 
 
 class HealthResponse(BaseModel):
