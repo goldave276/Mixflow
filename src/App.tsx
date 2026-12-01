@@ -572,9 +572,10 @@ export function App() {
         fileNameB: nextEntry.asset.fileName,
         // Python choisit désormais la transition. `bars` reste une contrainte
         // de durée, pas une décision copiée depuis l'ancien bot TypeScript.
-        bars: 16,
-        maxStretch: 0.06,
+        bars: 8,
+        maxStretch: 0.08,
         preferenceGoodProbability,
+        useStems: true,
       });
       const authoritativePlan = preview.transitionPlan;
       const previewPlan = authoritativePlan

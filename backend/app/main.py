@@ -382,7 +382,12 @@ def _try_render_stem_preview(
     bars: int,
 ) -> PreviewReport | None:
     try:
-        pair = prepare_pair(path_a, path_b, bars=min(bars, 16))
+        pair = prepare_pair(
+            path_a,
+            path_b,
+            bars=min(bars, 16),
+            allow_tempo_mismatch=True,
+        )
         raw_a = separate_window(pair.a_raw, pair.sr)
         raw_b = separate_window(pair.b_raw, pair.sr)
     except (LabError, StemUnavailable, OSError, ValueError):
@@ -391,29 +396,55 @@ def _try_render_stem_preview(
     stems_b = {}
     for name in STEM_NAMES:
         stems_a[name], stems_b[name] = pair.place(raw_a[name], pair.stretch_b(raw_b[name]))
+    policy = StemPolicyModel.load()
+    taste = BradleyTerryTasteModel.load()
     best, ranked = search_best_transition(
         pair,
         stems_a,
         stems_b,
         _load_critic(),
-        policy=StemPolicyModel.load(),
-        taste_model=BradleyTerryTasteModel.load(),
+        policy=policy,
+        taste_model=taste,
         n_candidates=12,
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     sf.write(output_path, best.mix.T, LAB_SR, subtype="PCM_16")
+    transition_sec = round(pair.trans_beats * pair.period_a, 3)
+    outgoing_start = round(pair.a_start_sec + pair.lead_beats * pair.period_a, 3)
+    plan = {
+        "schema": "mixflow.transition-plan.v1",
+        "from_deck": "A",
+        "to_deck": "B",
+        "strategy": "beatmatch_blend",
+        "bars": min(bars, 16),
+        "duration_sec": max(0.5, transition_sec),
+        "outgoing_start_sec": max(0.0, outgoing_start),
+        "incoming_start_sec": max(0.0, round(pair.b_start_sec, 3)),
+        "target_playback_rate": round(float(pair.rate), 4),
+        "echo_delay_sec": round(pair.period_a * 0.5, 4),
+        "confidence": round(float(max(0.0, min(1.0, best.total_score))), 3),
+        "vocal_collision_probability": round(float(max(0.0, min(1.0, best.plan.vocal_overlap))), 3),
+        "reason": (
+            f"IA unifiée (stems + Policy {policy.experience_count} exp. "
+            f"+ Goût {taste.duel_count} duels)"
+        ),
+        "actions": [],
+    }
     return PreviewReport(
         output_path=str(output_path),
         bpm_a=round(60.0 / pair.period_a, 2),
         bpm_b=round(60.0 / (pair.period_a * pair.rate), 2),
         stretch_rate_b=round(pair.rate, 4),
-        transition_sec=round(pair.trans_beats * pair.period_a, 3),
+        transition_sec=transition_sec,
         bars=min(bars, 16),
         start_a_sec=round(pair.a_start_sec, 3),
         start_b_sec=round(pair.b_start_sec, 3),
         candidates_evaluated=len(ranked),
-        selected_profile=f"stems_policy_v1 (crit={best.report.overall:.2f})",
-        transition_plan=None,
+        selected_profile=(
+            f"stems_unified (crit={best.report.overall:.2f}, "
+            f"taste={best.taste_score:.2f}, pol={policy.experience_count})"
+        ),
+        transition_plan=plan,
     )
 
 
