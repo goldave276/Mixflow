@@ -22,6 +22,8 @@ import {
 import type { EngineState } from '../audio/dualDeckEngine';
 import type {
   AudioIntelligencePreview,
+  DuelPair,
+  DuelStatus,
   TransitionFeedbackStatus,
 } from '../audio/ai/audioIntelligenceClient';
 import type { RepeatMode } from '../audio/queueOrder';
@@ -41,6 +43,12 @@ export interface DeckPlayerProps {
   readonly aiPreview: AudioIntelligencePreview | null;
   readonly aiPreviewContext: CompletedTransitionContext | null;
   readonly isGeneratingAiPreview: boolean;
+  readonly onGenerateDuel: () => Promise<void> | void;
+  readonly onVoteDuel: (winner: 'a' | 'b' | 'tie') => Promise<void> | void;
+  readonly activeDuel: DuelPair | null;
+  readonly duelStatus: DuelStatus | null;
+  readonly isGeneratingDuel: boolean;
+  readonly isVotingDuel: boolean;
   readonly onSeek: (timeSec: number) => void;
   readonly onVolumeChange: (volume: number) => void;
   readonly onToggleShuffle: () => void;
@@ -119,6 +127,12 @@ export function DeckPlayer({
   aiPreview,
   aiPreviewContext,
   isGeneratingAiPreview,
+  onGenerateDuel,
+  onVoteDuel,
+  activeDuel,
+  duelStatus,
+  isGeneratingDuel,
+  isVotingDuel,
   onSeek,
   onVolumeChange,
   onToggleShuffle,
@@ -315,11 +329,73 @@ export function DeckPlayer({
                 >
                   {isGeneratingAiPreview ? '⏳ IA…' : '🧠 Preview IA'}
                 </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={isGeneratingDuel}
+                  aria-label="Générer un duel A/B pour entraîner le goût IA"
+                  title="Comparer deux transitions concurrentes (stems/Policy) et voter"
+                  onClick={() => void onGenerateDuel()}
+                >
+                  {isGeneratingDuel ? '⏳ Duel…' : '⚔️ Duel A/B'}
+                </button>
               </>
             )}
           </div>
         </div>
       </div>
+
+      {activeDuel && (
+        <div className="ai-preview-panel" role="region" aria-label="Duel A/B AutoMix">
+          <div>
+            <strong>⚔️ Duel A/B ({activeDuel.mode})</strong>
+            <span>
+              {' '}· {activeDuel.pair}
+              {duelStatus
+                ? ` · Goût: ${duelStatus.duelCount} duels · Policy: ${duelStatus.experienceCount} exp.`
+                : ''}
+            </span>
+          </div>
+          <div className="quick-feedback-row">
+            <span className="quick-feedback-label">
+              Version A ({activeDuel.scoreA.toFixed(2)} · voc {activeDuel.vocalOverlapA.toFixed(2)})
+            </span>
+            <audio controls preload="none" src={activeDuel.previewAUrl} />
+          </div>
+          <div className="quick-feedback-row">
+            <span className="quick-feedback-label">
+              Version B ({activeDuel.scoreB.toFixed(2)} · voc {activeDuel.vocalOverlapB.toFixed(2)})
+            </span>
+            <audio controls preload="none" src={activeDuel.previewBUrl} />
+          </div>
+          <div className="quick-feedback-actions">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={isVotingDuel}
+              onClick={() => void onVoteDuel('a')}
+            >
+              👍 Préférer A
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={isVotingDuel}
+              onClick={() => void onVoteDuel('b')}
+            >
+              👍 Préférer B
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={isVotingDuel}
+              onClick={() => void onVoteDuel('tie')}
+            >
+              🤝 Égalité
+            </button>
+          </div>
+        </div>
+      )}
 
       {aiPreview && (
         <div className="ai-preview-panel" role="region" aria-label="Preview IA AutoMix">

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 import tempfile
 from uuid import uuid4
 from pathlib import Path
 
+import soundfile as sf
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -11,13 +13,27 @@ from starlette.concurrency import run_in_threadpool
 
 from .audio import AudioDecodeError, analyze_audio_file
 from .config import settings
+from .critic import CriticProfile, TransitionCritic
 from .dataset import ExampleStore, TransitionFeedbackStore
 from .embedding import AudioEmbeddingModel
 from .learning import PairPreferenceModel
-from .renderer import RenderError, render_preview
+from .renderer import PreviewReport, RenderError, render_preview
+from .self_play import (
+    BradleyTerryTasteModel,
+    StemPolicyModel,
+    evaluate_candidate,
+    record_duel,
+    search_best_transition,
+)
+from .stem_mix import StemAction
+from .stems import STEM_NAMES, StemUnavailable, separate_window, stems_available
+from .transition_lab import LAB_SR, LabError, mix_baseline, prepare_pair
 from .transition_learning import TransitionPreferenceModel
 from .schemas import (
     AnalyzeResponse,
+    DuelGenerateResponse,
+    DuelStatusResponse,
+    DuelVoteRequest,
     ExampleResponse,
     HealthResponse,
     PreferencePredictRequest,
@@ -140,6 +156,7 @@ async def render_preview_endpoint(
     bars: int = Query(16, ge=2, le=32),
     max_stretch: float = Query(0.08, ge=0.0, le=0.2),
     preference_good_probability: float | None = Query(None, ge=0.0, le=1.0),
+    use_stems: bool = Query(False),
     transition_plan: str | None = Form(None),
 ) -> RenderPreviewResponse:
     temp_a: Path | None = None
@@ -158,21 +175,31 @@ async def render_preview_endpoint(
     try:
         temp_a = await _save_upload_to_temp(track_a)
         temp_b = await _save_upload_to_temp(track_b)
-        report = await run_in_threadpool(
-            render_preview,
-            temp_a,
-            temp_b,
-            output_path,
-            bars,
-            settings.render_sample_rate,
-            max_stretch,
-            preference_good_probability=preference_good_probability,
-            transition_plan=(
-                plan_payload.model_dump(by_alias=True)
-                if plan_payload is not None
-                else None
-            ),
-        )
+        report: PreviewReport | None = None
+        if use_stems and plan_payload is None and stems_available():
+            report = await run_in_threadpool(
+                _try_render_stem_preview,
+                temp_a,
+                temp_b,
+                output_path,
+                bars,
+            )
+        if report is None:
+            report = await run_in_threadpool(
+                render_preview,
+                temp_a,
+                temp_b,
+                output_path,
+                bars,
+                settings.render_sample_rate,
+                max_stretch,
+                preference_good_probability=preference_good_probability,
+                transition_plan=(
+                    plan_payload.model_dump(by_alias=True)
+                    if plan_payload is not None
+                    else None
+                ),
+            )
     except (AudioDecodeError, OSError, RenderError, ValueError) as error:
         output_path.unlink(missing_ok=True)
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -339,3 +366,191 @@ def predict_preferences(payload: PreferencePredictRequest) -> PreferencePredictR
         good_probability=good_probability,
         bad_probability=bad_probability,
     )
+
+
+def _load_critic() -> TransitionCritic:
+    profile = settings.transition_model_path.with_name("critic_reference_profile.json")
+    if profile.is_file():
+        return TransitionCritic(CriticProfile.from_json(json.loads(profile.read_text(encoding="utf-8"))))
+    return TransitionCritic()
+
+
+def _try_render_stem_preview(
+    path_a: Path,
+    path_b: Path,
+    output_path: Path,
+    bars: int,
+) -> PreviewReport | None:
+    try:
+        pair = prepare_pair(path_a, path_b, bars=min(bars, 16))
+        raw_a = separate_window(pair.a_raw, pair.sr)
+        raw_b = separate_window(pair.b_raw, pair.sr)
+    except (LabError, StemUnavailable, OSError, ValueError):
+        return None
+    stems_a = {}
+    stems_b = {}
+    for name in STEM_NAMES:
+        stems_a[name], stems_b[name] = pair.place(raw_a[name], pair.stretch_b(raw_b[name]))
+    best, ranked = search_best_transition(
+        pair,
+        stems_a,
+        stems_b,
+        _load_critic(),
+        policy=StemPolicyModel.load(),
+        taste_model=BradleyTerryTasteModel.load(),
+        n_candidates=12,
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(output_path, best.mix.T, LAB_SR, subtype="PCM_16")
+    return PreviewReport(
+        output_path=str(output_path),
+        bpm_a=round(60.0 / pair.period_a, 2),
+        bpm_b=round(60.0 / (pair.period_a * pair.rate), 2),
+        stretch_rate_b=round(pair.rate, 4),
+        transition_sec=round(pair.trans_beats * pair.period_a, 3),
+        bars=min(bars, 16),
+        start_a_sec=round(pair.a_start_sec, 3),
+        start_b_sec=round(pair.b_start_sec, 3),
+        candidates_evaluated=len(ranked),
+        selected_profile=f"stems_policy_v1 (crit={best.report.overall:.2f})",
+        transition_plan=None,
+    )
+
+
+def _generate_duel_sync(
+    path_a: Path,
+    path_b: Path,
+    label_a: str,
+    label_b: str,
+    bars: int,
+    out_a: Path,
+    out_b: Path,
+    id_a: str,
+    id_b: str,
+    duel_id: str,
+) -> DuelGenerateResponse:
+    pair = prepare_pair(path_a, path_b, bars=bars)
+    critic = _load_critic()
+    taste = BradleyTerryTasteModel.load()
+    policy = StemPolicyModel.load()
+    mode: str = "stereo"
+
+    if stems_available():
+        try:
+            raw_a = separate_window(pair.a_raw, pair.sr)
+            raw_b = separate_window(pair.b_raw, pair.sr)
+            stems_a = {}
+            stems_b = {}
+            for name in STEM_NAMES:
+                stems_a[name], stems_b[name] = pair.place(raw_a[name], pair.stretch_b(raw_b[name]))
+            best, ranked = search_best_transition(
+                pair, stems_a, stems_b, critic, policy=policy, taste_model=taste, n_candidates=12
+            )
+            challenger = ranked[min(len(ranked) - 1, max(1, len(ranked) // 2))]
+            out_a.parent.mkdir(parents=True, exist_ok=True)
+            sf.write(out_a, best.mix.T, LAB_SR, subtype="PCM_16")
+            sf.write(out_b, challenger.mix.T, LAB_SR, subtype="PCM_16")
+            mode = "stems"
+            return DuelGenerateResponse(
+                duel_id=duel_id,
+                pair=f"{label_a} -> {label_b}",
+                mode="stems",
+                preview_a_url=f"/v1/previews/{id_a}",
+                preview_b_url=f"/v1/previews/{id_b}",
+                score_a=round(best.total_score, 4),
+                score_b=round(challenger.total_score, 4),
+                vocal_overlap_a=round(best.plan.vocal_overlap, 4),
+                vocal_overlap_b=round(challenger.plan.vocal_overlap, 4),
+                features_a=best.outcome_features,
+                features_b=challenger.outcome_features,
+            )
+        except StemUnavailable:
+            pass
+
+    # Fallback stéréo si Demucs n'est pas installé.
+    mix_a = mix_baseline(pair, bass_swap=True)
+    mix_b = mix_baseline(pair, bass_swap=False)
+    rep_a = critic.score(mix_a, LAB_SR)
+    rep_b = critic.score(mix_b, LAB_SR)
+    act = StemAction()
+    feat_a = [0.0, rep_a.scores["rhythm"], rep_a.scores["bass"], rep_a.scores["loudness"], rep_a.scores["headroom"], rep_a.scores["stereo"], *[round(float(v), 5) for v in act.to_vector()]]
+    feat_b = [0.0, rep_b.scores["rhythm"], rep_b.scores["bass"], rep_b.scores["loudness"], rep_b.scores["headroom"], rep_b.scores["stereo"], *[round(float(v), 5) for v in act.to_vector()]]
+    out_a.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(out_a, mix_a.T, LAB_SR, subtype="PCM_16")
+    sf.write(out_b, mix_b.T, LAB_SR, subtype="PCM_16")
+    return DuelGenerateResponse(
+        duel_id=duel_id,
+        pair=f"{label_a} -> {label_b}",
+        mode=mode,  # type: ignore[arg-type]
+        preview_a_url=f"/v1/previews/{id_a}",
+        preview_b_url=f"/v1/previews/{id_b}",
+        score_a=round(rep_a.overall, 4),
+        score_b=round(rep_b.overall, 4),
+        vocal_overlap_a=0.0,
+        vocal_overlap_b=0.0,
+        features_a=feat_a,
+        features_b=feat_b,
+    )
+
+
+def _current_duel_status() -> DuelStatusResponse:
+    taste = BradleyTerryTasteModel.load()
+    policy = StemPolicyModel.load()
+    return DuelStatusResponse(
+        taste_ready=taste.ready,
+        duel_count=taste.duel_count,
+        policy_ready=policy.ready,
+        experience_count=policy.experience_count,
+        stems_available=stems_available(),
+    )
+
+
+@app.get("/v1/duels/status", response_model=DuelStatusResponse)
+def duel_status() -> DuelStatusResponse:
+    return _current_duel_status()
+
+
+@app.post("/v1/duels/generate", response_model=DuelGenerateResponse)
+async def generate_duel_endpoint(
+    track_a: UploadFile = File(...),
+    track_b: UploadFile = File(...),
+    bars: int = Query(8, ge=4, le=16),
+) -> DuelGenerateResponse:
+    temp_a: Path | None = None
+    temp_b: Path | None = None
+    duel_id = uuid4().hex[:12]
+    id_a = uuid4().hex
+    id_b = uuid4().hex
+    out_a = settings.previews_dir / f"{id_a}.wav"
+    out_b = settings.previews_dir / f"{id_b}.wav"
+    try:
+        temp_a = await _save_upload_to_temp(track_a)
+        temp_b = await _save_upload_to_temp(track_b)
+        return await run_in_threadpool(
+            _generate_duel_sync,
+            temp_a,
+            temp_b,
+            Path(track_a.filename or "track_a").stem,
+            Path(track_b.filename or "track_b").stem,
+            bars,
+            out_a,
+            out_b,
+            id_a,
+            id_b,
+            duel_id,
+        )
+    except (AudioDecodeError, LabError, OSError, RenderError, ValueError) as error:
+        out_a.unlink(missing_ok=True)
+        out_b.unlink(missing_ok=True)
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    finally:
+        if temp_a is not None:
+            temp_a.unlink(missing_ok=True)
+        if temp_b is not None:
+            temp_b.unlink(missing_ok=True)
+
+
+@app.post("/v1/duels/vote", response_model=DuelStatusResponse)
+def vote_duel_endpoint(payload: DuelVoteRequest) -> DuelStatusResponse:
+    record_duel(payload.pair, payload.features_a, payload.features_b, payload.winner)
+    return _current_duel_status()

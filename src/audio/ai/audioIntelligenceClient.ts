@@ -73,6 +73,29 @@ export interface AudioIntelligencePreviewOptions {
   readonly signal?: AbortSignal;
   readonly preferenceGoodProbability?: number;
   readonly transitionPlan?: TransitionPlanContract;
+  readonly useStems?: boolean;
+}
+
+export interface DuelStatus {
+  readonly tasteReady: boolean;
+  readonly duelCount: number;
+  readonly policyReady: boolean;
+  readonly experienceCount: number;
+  readonly stemsAvailable: boolean;
+}
+
+export interface DuelPair {
+  readonly duelId: string;
+  readonly pair: string;
+  readonly mode: 'stems' | 'stereo';
+  readonly previewAUrl: string;
+  readonly previewBUrl: string;
+  readonly scoreA: number;
+  readonly scoreB: number;
+  readonly vocalOverlapA: number;
+  readonly vocalOverlapB: number;
+  readonly featuresA: readonly number[];
+  readonly featuresB: readonly number[];
 }
 
 export interface PairPreferenceExample {
@@ -497,6 +520,9 @@ export class AudioIntelligenceClient {
     if (options.preferenceGoodProbability !== undefined) {
       query.set('preference_good_probability', String(options.preferenceGoodProbability));
     }
+    if (options.useStems) {
+      query.set('use_stems', 'true');
+    }
     const request = async (
       sourceA: Blob,
       sourceB: Blob,
@@ -628,6 +654,109 @@ export class AudioIntelligenceClient {
       badProbability: parsed.badProbability,
       innovationScore: parsed.innovationScore,
     };
+  }
+
+  async getDuelStatus(signal?: AbortSignal): Promise<DuelStatus> {
+    const response = await this.fetchImpl(`${this.baseUrl}/v1/duels/status`, { signal });
+    return this.parseResponse(response, (value) => {
+      if (!isRecord(value)) throw new Error('Réponse IA invalide : duel status');
+      return {
+        tasteReady: Boolean(value.taste_ready),
+        duelCount: requiredNumber(value.duel_count, 'duel_count'),
+        policyReady: Boolean(value.policy_ready),
+        experienceCount: requiredNumber(value.experience_count, 'experience_count'),
+        stemsAvailable: Boolean(value.stems_available),
+      };
+    });
+  }
+
+  async generateDuel(
+    trackA: Blob,
+    trackB: Blob,
+    options: Pick<AudioIntelligencePreviewOptions, 'bars' | 'fileNameA' | 'fileNameB' | 'signal'> = {}
+  ): Promise<DuelPair> {
+    const query = new URLSearchParams({ bars: String(options.bars ?? 8) });
+    const request = async (
+      sourceA: Blob,
+      sourceB: Blob,
+      fileNameA: string,
+      fileNameB: string
+    ): Promise<DuelPair> => {
+      const form = new FormData();
+      form.append('track_a', sourceA, fileNameA);
+      form.append('track_b', sourceB, fileNameB);
+      const response = await this.fetchImpl(`${this.baseUrl}/v1/duels/generate?${query.toString()}`, {
+        method: 'POST',
+        body: form,
+        signal: options.signal,
+      });
+      return this.parseResponse(response, (value) => {
+        if (!isRecord(value)) throw new Error('Réponse IA invalide : duel');
+        return {
+          duelId: requiredString(value.duel_id, 'duel_id'),
+          pair: requiredString(value.pair, 'pair'),
+          mode: value.mode === 'stems' ? 'stems' : 'stereo',
+          previewAUrl: requiredString(value.preview_a_url, 'preview_a_url'),
+          previewBUrl: requiredString(value.preview_b_url, 'preview_b_url'),
+          scoreA: requiredNumber(value.score_a, 'score_a'),
+          scoreB: requiredNumber(value.score_b, 'score_b'),
+          vocalOverlapA: requiredNumber(value.vocal_overlap_a, 'vocal_overlap_a'),
+          vocalOverlapB: requiredNumber(value.vocal_overlap_b, 'vocal_overlap_b'),
+          featuresA: requiredNumberArray(value.features_a, 'features_a'),
+          featuresB: requiredNumberArray(value.features_b, 'features_b'),
+        };
+      });
+    };
+
+    let duel: DuelPair;
+    try {
+      duel = await request(
+        trackA,
+        trackB,
+        options.fileNameA ?? 'track-a.audio',
+        options.fileNameB ?? 'track-b.audio'
+      );
+    } catch (error) {
+      if (!shouldRetryPreviewAsWav(error)) throw error;
+      const [wavA, wavB] = await Promise.all([
+        normalizeBlobForPreview(trackA),
+        normalizeBlobForPreview(trackB),
+      ]);
+      duel = await request(wavA, wavB, 'track-a-repaired.wav', 'track-b-repaired.wav');
+    }
+    return {
+      ...duel,
+      previewAUrl: this.resolveUrl(duel.previewAUrl),
+      previewBUrl: this.resolveUrl(duel.previewBUrl),
+    };
+  }
+
+  async voteDuel(
+    duel: DuelPair,
+    winner: 'a' | 'b' | 'tie',
+    signal?: AbortSignal
+  ): Promise<DuelStatus> {
+    const response = await this.fetchImpl(`${this.baseUrl}/v1/duels/vote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pair: duel.pair,
+        features_a: duel.featuresA,
+        features_b: duel.featuresB,
+        winner,
+      }),
+      signal,
+    });
+    return this.parseResponse(response, (value) => {
+      if (!isRecord(value)) throw new Error('Réponse IA invalide : duel vote');
+      return {
+        tasteReady: Boolean(value.taste_ready),
+        duelCount: requiredNumber(value.duel_count, 'duel_count'),
+        policyReady: Boolean(value.policy_ready),
+        experienceCount: requiredNumber(value.experience_count, 'experience_count'),
+        stemsAvailable: Boolean(value.stems_available),
+      };
+    });
   }
 
   private async parseResponse<T>(

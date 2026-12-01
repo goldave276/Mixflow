@@ -176,3 +176,32 @@ class FeedbackPredictResponse(BaseModel):
     good_probability: float | None = None
     bad_probability: float | None = None
     innovation_score: float | None = None
+
+
+class DuelStatusResponse(BaseModel):
+    taste_ready: bool
+    duel_count: int
+    policy_ready: bool
+    experience_count: int
+    stems_available: bool
+
+
+class DuelGenerateResponse(BaseModel):
+    duel_id: str
+    pair: str
+    mode: Literal["stems", "stereo"]
+    preview_a_url: str
+    preview_b_url: str
+    score_a: float
+    score_b: float
+    vocal_overlap_a: float
+    vocal_overlap_b: float
+    features_a: list[float]
+    features_b: list[float]
+
+
+class DuelVoteRequest(BaseModel):
+    pair: str = Field(min_length=1)
+    features_a: list[float] = Field(min_length=14, max_length=14)
+    features_b: list[float] = Field(min_length=14, max_length=14)
+    winner: Literal["a", "b", "tie"]

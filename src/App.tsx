@@ -3,6 +3,8 @@ import { analyzeAudioBlob } from './audio/audioAnalyzer';
 import {
   AudioIntelligenceClient,
   type AudioIntelligencePreview,
+  type DuelPair,
+  type DuelStatus,
   type TransitionFeedbackStatus,
 } from './audio/ai/audioIntelligenceClient';
 import { shouldApplyBackendSafetyGuard } from './audio/ai/backendTransitionGuard';
@@ -185,6 +187,10 @@ export function App() {
   const [aiPreviewContext, setAiPreviewContext] =
     useState<CompletedTransitionContext | null>(null);
   const [isGeneratingAiPreview, setIsGeneratingAiPreview] = useState(false);
+  const [activeDuel, setActiveDuel] = useState<DuelPair | null>(null);
+  const [duelStatus, setDuelStatus] = useState<DuelStatus | null>(null);
+  const [isGeneratingDuel, setIsGeneratingDuel] = useState(false);
+  const [isVotingDuel, setIsVotingDuel] = useState(false);
   const [isTrainingBackend, setIsTrainingBackend] = useState(false);
   const [backendModelReady, setBackendModelReady] = useState(false);
   const [backendModelId, setBackendModelId] = useState<string | null>(null);
@@ -242,6 +248,14 @@ export function App() {
           setBackendModelId(null);
           setBackendModelQuality(null);
         }
+      });
+    void audioIntelligenceClient
+      .getDuelStatus()
+      .then((status) => {
+        if (!cancelled) setDuelStatus(status);
+      })
+      .catch(() => {
+        if (!cancelled) setDuelStatus(null);
       });
     return () => {
       cancelled = true;
@@ -610,6 +624,64 @@ export function App() {
     feedbackRecords,
     queueEntries,
   ]);
+
+  const handleGenerateDuel = useCallback(async () => {
+    const currentEntry =
+      engineState.currentIndex >= 0 ? queueEntries[engineState.currentIndex] : undefined;
+    const nextEntry =
+      engineState.nextIndex >= 0 ? queueEntries[engineState.nextIndex] : undefined;
+    if (!currentEntry || !nextEntry) {
+      setGlobalError('Charge deux morceaux dans la playlist pour lancer un duel A/B.');
+      return;
+    }
+
+    setIsGeneratingDuel(true);
+    setActiveDuel(null);
+    setGlobalError(null);
+    try {
+      const [blobA, blobB] = await Promise.all([
+        readAudioBlob(currentEntry.asset.opfsPath),
+        readAudioBlob(nextEntry.asset.opfsPath),
+      ]);
+      if (!blobA || !blobB) {
+        throw new Error('Les fichiers audio locaux ne sont plus disponibles.');
+      }
+      const duel = await audioIntelligenceClient.generateDuel(blobA, blobB, {
+        fileNameA: currentEntry.asset.fileName,
+        fileNameB: nextEntry.asset.fileName,
+        bars: 8,
+      });
+      setActiveDuel(duel);
+    } catch (error) {
+      setGlobalError(
+        error instanceof Error
+          ? `Duel A/B indisponible : ${error.message}`
+          : 'Duel A/B indisponible.'
+      );
+    } finally {
+      setIsGeneratingDuel(false);
+    }
+  }, [audioIntelligenceClient, engineState.currentIndex, engineState.nextIndex, queueEntries]);
+
+  const handleVoteDuel = useCallback(
+    async (winner: 'a' | 'b' | 'tie') => {
+      if (!activeDuel) return;
+      setIsVotingDuel(true);
+      setGlobalError(null);
+      try {
+        const status = await audioIntelligenceClient.voteDuel(activeDuel, winner);
+        setDuelStatus(status);
+        setActiveDuel(null);
+      } catch (error) {
+        setGlobalError(
+          error instanceof Error ? `Vote duel refusé : ${error.message}` : 'Vote duel refusé.'
+        );
+      } finally {
+        setIsVotingDuel(false);
+      }
+    },
+    [activeDuel, audioIntelligenceClient]
+  );
 
   const handleTrainBackend = useCallback(async () => {
     const badCount = feedbackRecords.filter((record) => isCorrectionRating(record.rating)).length;
@@ -1246,6 +1318,12 @@ export function App() {
           aiPreview={aiPreview}
           aiPreviewContext={aiPreviewContext}
           isGeneratingAiPreview={isGeneratingAiPreview}
+          onGenerateDuel={() => void handleGenerateDuel()}
+          onVoteDuel={(winner) => void handleVoteDuel(winner)}
+          activeDuel={activeDuel}
+          duelStatus={duelStatus}
+          isGeneratingDuel={isGeneratingDuel}
+          isVotingDuel={isVotingDuel}
           onSeek={(t) => engine.seekActive(t)}
           onVolumeChange={handleVolumeChange}
           onToggleShuffle={handleToggleShuffle}

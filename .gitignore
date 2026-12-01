@@ -1,9 +1,11 @@
 node_modules/
 dist/
 backend/.venv/
+backend/.venv-stems/
 backend/.cache/
 backend/data/examples/audio/
 backend/data/previews/
+backend/data/prototypes/
 backend/data/models/
 __pycache__/
 *.py[cod]

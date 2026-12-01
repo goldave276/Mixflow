@@ -1,0 +1,78 @@
+from __future__ import annotations
+
+import unittest
+
+import numpy as np
+
+from app.stem_mix import baseline_vocal_overlap, mix_stems, plan_stem_transition
+from app.stems import STEM_NAMES
+from app.transition_lab import PairWindows
+
+SR = 8000
+
+
+def _pair() -> PairWindows:
+    period = 0.6
+    lead, trans, tail = 8, 32, 8
+    return PairWindows(
+        sr=SR,
+        period_a=period,
+        rate=1.0,
+        lead_beats=lead,
+        trans_beats=trans,
+        tail_beats=tail,
+        a_raw=np.zeros((2, 1), dtype=np.float32),
+        b_raw=np.zeros((2, 1), dtype=np.float32),
+        a_start_sec=0.0,
+        b_start_sec=0.0,
+    )
+
+
+def _stems(pair: PairWindows, seed: int) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    rng = np.random.default_rng(seed)
+    total = pair.total_n
+    a = {name: np.zeros((2, total), dtype=np.float32) for name in STEM_NAMES}
+    b = {name: np.zeros((2, total), dtype=np.float32) for name in STEM_NAMES}
+    a_end = pair.lead_n + pair.trans_n
+    for name in STEM_NAMES:
+        a[name][:, :a_end] = rng.standard_normal((2, a_end)).astype(np.float32) * 0.1
+        b[name][:, pair.lead_n :] = rng.standard_normal((2, total - pair.lead_n)).astype(np.float32) * 0.1
+    return a, b
+
+
+class StemMixTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.pair = _pair()
+        self.stems_a, self.stems_b = _stems(self.pair, 3)
+        self.plan = plan_stem_transition(self.pair, self.stems_a, self.stems_b)
+
+    def test_vocal_placement_reduces_overlap_versus_stereo_crossfade(self) -> None:
+        baseline = baseline_vocal_overlap(self.pair, self.stems_a, self.stems_b)
+        self.assertLess(self.plan.vocal_overlap, baseline * 0.5, (self.plan.vocal_overlap, baseline))
+
+    def test_rhythm_section_hands_over_at_the_middle(self) -> None:
+        drums_a, drums_b = self.plan.gains_a["drums"], self.plan.gains_b["drums"]
+        start = self.pair.lead_n
+        end = start + self.pair.trans_n
+        self.assertGreater(drums_a[start + 1], 0.99)
+        self.assertLess(drums_a[end - 1], 0.01)
+        self.assertLess(drums_b[start + 1], 0.01)
+        self.assertGreater(drums_b[end - 1], 0.99)
+
+    def test_gains_are_bounded_and_cover_the_timeline(self) -> None:
+        for gains in (self.plan.gains_a, self.plan.gains_b):
+            self.assertEqual(set(gains), set(STEM_NAMES))
+            for curve in gains.values():
+                self.assertEqual(curve.shape, (self.pair.total_n,))
+                self.assertGreaterEqual(float(curve.min()), -1e-6)
+                self.assertLessEqual(float(curve.max()), 1.0 + 1e-6)
+
+    def test_mix_is_finite_and_has_headroom(self) -> None:
+        mix = mix_stems(self.stems_a, self.stems_b, self.plan)
+        self.assertEqual(mix.shape, (2, self.pair.total_n))
+        self.assertTrue(np.all(np.isfinite(mix)))
+        self.assertLessEqual(float(np.max(np.abs(mix))), 0.98 + 1e-6)
+
+
+if __name__ == "__main__":
+    unittest.main()

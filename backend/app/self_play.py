@@ -1,0 +1,395 @@
+"""Pilier 3 : Boucle d'auto-entraînement (Expert Iteration) + Duels A/B (Bradley-Terry).
+
+Trois briques séparées et légères :
+1. `BradleyTerryTasteModel` : apprend le goût du DJ à partir de duels A vs B
+   (beaucoup plus rapide et fiable que des notes isolées).
+2. `StemPolicyModel` : prédit les paramètres `StemAction` directement à partir
+   des caractéristiques audio de la paire `(A, B)`.
+3. `search_best_transition` : explore des variantes autour de la Policy, les fait
+   écouter par l'Oreille interne (`TransitionCritic` + anti-collision vocale +
+   modèle de goût), et garde la meilleure pour enrichir le dataset d'entraînement.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from sklearn.linear_model import LogisticRegression, Ridge
+from sklearn.preprocessing import StandardScaler
+
+from .config import settings
+from .critic import CriticReport, TransitionCritic
+from .stem_mix import StemAction, StemPlan, build_stem_plan, mix_stems
+from .transition_lab import LAB_SR, PairWindows
+
+MIN_DUELS_FOR_TASTE = 3
+MIN_EXPERIENCES_FOR_POLICY = 4
+
+DUELS_PATH = settings.transition_model_path.with_name("transition_duels.jsonl")
+TASTE_MODEL_PATH = settings.transition_model_path.with_name("taste_model.json")
+EXPERIENCES_PATH = settings.transition_model_path.with_name("self_play_experiences.jsonl")
+POLICY_MODEL_PATH = settings.transition_model_path.with_name("stem_policy.json")
+
+
+def _stem_rms(stem: np.ndarray, start: int, end: int) -> float:
+    segment = stem[:, max(0, start) : min(stem.shape[1], end)]
+    if segment.size == 0:
+        return 0.0
+    return float(np.sqrt(np.mean(segment.astype(np.float64) ** 2)))
+
+
+def _active_ratio(stem: np.ndarray, start: int, end: int, threshold: float = 0.02) -> float:
+    segment = np.mean(stem[:, max(0, start) : min(stem.shape[1], end)], axis=0)
+    if segment.size < 100:
+        return 0.0
+    hop = max(1, segment.size // 20)
+    frames = segment.size // hop
+    rms = np.sqrt(np.mean(segment[: frames * hop].reshape(frames, hop) ** 2, axis=1))
+    return float(np.mean(rms > threshold))
+
+
+def extract_pair_features(
+    pair: PairWindows,
+    stems_a: dict[str, np.ndarray],
+    stems_b: dict[str, np.ndarray],
+) -> list[float]:
+    """10 descripteurs scalaires de la paire (A, B) sur la fenêtre de transition."""
+    start = pair.lead_n
+    end = pair.lead_n + pair.trans_n
+    bpm_a = 60.0 / max(pair.period_a, 1e-3)
+    return [
+        round(bpm_a / 120.0, 5),
+        round(pair.rate - 1.0, 5),
+        round(_active_ratio(stems_a["vocals"], start, end), 5),
+        round(_active_ratio(stems_b["vocals"], start, end), 5),
+        round(_stem_rms(stems_a["bass"], start, end), 5),
+        round(_stem_rms(stems_b["bass"], start, end), 5),
+        round(_stem_rms(stems_a["drums"], start, end), 5),
+        round(_stem_rms(stems_b["drums"], start, end), 5),
+        round(_stem_rms(stems_a["other"], start, end), 5),
+        round(_stem_rms(stems_b["other"], start, end), 5),
+    ]
+
+
+def extract_outcome_features(
+    plan: StemPlan,
+    report: CriticReport,
+    action: StemAction,
+) -> list[float]:
+    """14 descripteurs scalaires d'une transition rendue (pour le modèle de goût)."""
+    return [
+        round(float(plan.vocal_overlap), 5),
+        round(float(report.scores["rhythm"]), 5),
+        round(float(report.scores["bass"]), 5),
+        round(float(report.scores["loudness"]), 5),
+        round(float(report.scores["headroom"]), 5),
+        round(float(report.scores["stereo"]), 5),
+        *[round(float(v), 5) for v in action.to_vector()],
+    ]
+
+
+@dataclass(frozen=True)
+class CandidateResult:
+    action: StemAction
+    plan: StemPlan
+    report: CriticReport
+    taste_score: float
+    total_score: float
+    outcome_features: list[float]
+    mix: np.ndarray
+
+
+def evaluate_candidate(
+    pair: PairWindows,
+    stems_a: dict[str, np.ndarray],
+    stems_b: dict[str, np.ndarray],
+    action: StemAction,
+    critic: TransitionCritic,
+    taste_model: "BradleyTerryTasteModel | None" = None,
+) -> CandidateResult:
+    """Rend une action sur les stems et la note via l'Oreille interne + modèle de goût."""
+    clamped = action.clamped()
+    plan = build_stem_plan(pair, stems_a, stems_b, clamped)
+    mix = mix_stems(stems_a, stems_b, plan)
+    report = critic.score(mix, pair.sr)
+    outcome = extract_outcome_features(plan, report, clamped)
+    taste = taste_model.score(outcome) if taste_model is not None else 0.5
+
+    vocal_score = float(np.clip(1.0 - plan.vocal_overlap * 5.0, 0.0, 1.0))
+    # Pénalité dure en cas de clipping ou de trou de volume manifeste.
+    safety_penalty = 0.0
+    if report.scores["headroom"] < 0.7:
+        safety_penalty += 0.35
+    if report.scores["loudness"] < 0.3:
+        safety_penalty += 0.25
+
+    total = 0.45 * report.overall + 0.35 * vocal_score + 0.20 * taste - safety_penalty
+    return CandidateResult(
+        action=clamped,
+        plan=plan,
+        report=report,
+        taste_score=float(taste),
+        total_score=float(total),
+        outcome_features=outcome,
+        mix=mix,
+    )
+
+
+class BradleyTerryTasteModel:
+    """Modèle de goût appris par comparaisons par paires (A vs B)."""
+
+    def __init__(self) -> None:
+        self.mean: np.ndarray | None = None
+        self.scale: np.ndarray | None = None
+        self.coef: np.ndarray | None = None
+        self.duel_count: int = 0
+
+    @property
+    def ready(self) -> bool:
+        return self.coef is not None and self.duel_count >= MIN_DUELS_FOR_TASTE
+
+    def fit(self, duels: list[dict[str, Any]]) -> bool:
+        usable = [d for d in duels if d.get("winner") in ("a", "b")]
+        self.duel_count = len(usable)
+        if len(usable) < MIN_DUELS_FOR_TASTE:
+            self.coef = None
+            return False
+
+        x_rows: list[np.ndarray] = []
+        y_rows: list[int] = []
+        for duel in usable:
+            fa = np.asarray(duel["features_a"], dtype=np.float64)
+            fb = np.asarray(duel["features_b"], dtype=np.float64)
+            diff = (fa - fb) if duel["winner"] == "a" else (fb - fa)
+            x_rows.append(diff)
+            y_rows.append(1)
+            x_rows.append(-diff)
+            y_rows.append(0)
+
+        x = np.vstack(x_rows)
+        y = np.asarray(y_rows, dtype=np.int64)
+        scaler = StandardScaler(with_mean=True, with_std=True)
+        x_scaled = scaler.fit_transform(x)
+        clf = LogisticRegression(C=0.5, max_iter=500, fit_intercept=False)
+        clf.fit(x_scaled, y)
+        self.mean = scaler.mean_
+        self.scale = np.where(scaler.scale_ > 1e-8, scaler.scale_, 1.0)
+        self.coef = clf.coef_[0]
+        return True
+
+    def score(self, outcome_features: list[float]) -> float:
+        if not self.ready or self.coef is None or self.mean is None or self.scale is None:
+            return 0.5
+        x = (np.asarray(outcome_features, dtype=np.float64) - self.mean) / self.scale
+        logit = float(np.clip(np.dot(self.coef, x), -12.0, 12.0))
+        return float(1.0 / (1.0 + np.exp(-logit)))
+
+    def save(self, path: Path = TASTE_MODEL_PATH) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "schema": "mixflow.taste-bt.v1",
+            "duel_count": self.duel_count,
+            "ready": self.ready,
+            "mean": self.mean.tolist() if self.mean is not None else None,
+            "scale": self.scale.tolist() if self.scale is not None else None,
+            "coef": self.coef.tolist() if self.coef is not None else None,
+        }
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: Path = TASTE_MODEL_PATH) -> "BradleyTerryTasteModel":
+        model = cls()
+        if not path.is_file():
+            return model
+        data = json.loads(path.read_text(encoding="utf-8"))
+        model.duel_count = int(data.get("duel_count", 0))
+        if data.get("coef") is not None:
+            model.mean = np.asarray(data["mean"], dtype=np.float64)
+            model.scale = np.asarray(data["scale"], dtype=np.float64)
+            model.coef = np.asarray(data["coef"], dtype=np.float64)
+        return model
+
+
+class StemPolicyModel:
+    """Policy légère prédisant `StemAction` depuis les descripteurs de la paire (A, B)."""
+
+    def __init__(self) -> None:
+        self.mean: np.ndarray | None = None
+        self.scale: np.ndarray | None = None
+        self.coef: np.ndarray | None = None  # shape (8, 10)
+        self.intercept: np.ndarray | None = None  # shape (8,)
+        self.experience_count: int = 0
+
+    @property
+    def ready(self) -> bool:
+        return self.coef is not None and self.experience_count >= MIN_EXPERIENCES_FOR_POLICY
+
+    def fit(self, experiences: list[dict[str, Any]]) -> bool:
+        self.experience_count = len(experiences)
+        if len(experiences) < MIN_EXPERIENCES_FOR_POLICY:
+            self.coef = None
+            return False
+        x = np.asarray([e["pair_features"] for e in experiences], dtype=np.float64)
+        y = np.asarray([e["action"] for e in experiences], dtype=np.float64)
+        weights = np.asarray([max(0.1, float(e.get("score", 0.5))) for e in experiences], dtype=np.float64)
+
+        scaler = StandardScaler()
+        x_scaled = scaler.fit_transform(x)
+        reg = Ridge(alpha=2.0)
+        reg.fit(x_scaled, y, sample_weight=weights)
+        self.mean = scaler.mean_
+        self.scale = np.where(scaler.scale_ > 1e-8, scaler.scale_, 1.0)
+        self.coef = reg.coef_
+        self.intercept = reg.intercept_
+        return True
+
+    def predict(self, pair_features: list[float]) -> StemAction:
+        if not self.ready or self.coef is None or self.intercept is None or self.mean is None or self.scale is None:
+            return StemAction()
+        x = (np.asarray(pair_features, dtype=np.float64) - self.mean) / self.scale
+        raw = self.coef @ x + self.intercept
+        return StemAction.from_vector(raw)
+
+    def save(self, path: Path = POLICY_MODEL_PATH) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "schema": "mixflow.stem-policy.v1",
+            "experience_count": self.experience_count,
+            "ready": self.ready,
+            "mean": self.mean.tolist() if self.mean is not None else None,
+            "scale": self.scale.tolist() if self.scale is not None else None,
+            "coef": self.coef.tolist() if self.coef is not None else None,
+            "intercept": self.intercept.tolist() if self.intercept is not None else None,
+        }
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: Path = POLICY_MODEL_PATH) -> "StemPolicyModel":
+        model = cls()
+        if not path.is_file():
+            return model
+        data = json.loads(path.read_text(encoding="utf-8"))
+        model.experience_count = int(data.get("experience_count", 0))
+        if data.get("coef") is not None:
+            model.mean = np.asarray(data["mean"], dtype=np.float64)
+            model.scale = np.asarray(data["scale"], dtype=np.float64)
+            model.coef = np.asarray(data["coef"], dtype=np.float64)
+            model.intercept = np.asarray(data["intercept"], dtype=np.float64)
+        return model
+
+
+def search_best_transition(
+    pair: PairWindows,
+    stems_a: dict[str, np.ndarray],
+    stems_b: dict[str, np.ndarray],
+    critic: TransitionCritic,
+    *,
+    policy: StemPolicyModel | None = None,
+    taste_model: BradleyTerryTasteModel | None = None,
+    n_candidates: int = 16,
+    seed: int = 42,
+) -> tuple[CandidateResult, list[CandidateResult]]:
+    """Explore des variations autour de la Policy et garde le meilleur résultat."""
+    pair_features = extract_pair_features(pair, stems_a, stems_b)
+    center = policy.predict(pair_features) if policy is not None else StemAction()
+    center_vec = center.to_vector()
+    noise_scales = np.asarray([0.15, 1.5, 0.15, 1.2, 0.25, 0.25, 0.25, 1.2], dtype=np.float64)
+
+    rng = np.random.default_rng(seed)
+    actions: list[StemAction] = [center]
+    for idx in range(max(1, n_candidates - 1)):
+        if idx % 5 == 4:
+            # Redémarrage diversifié pour éviter de s'enfermer dans un optimum local.
+            base = StemAction().to_vector()
+            scale = noise_scales * 1.4
+        else:
+            base = center_vec
+            scale = noise_scales
+        sample = base + rng.normal(0.0, scale)
+        actions.append(StemAction.from_vector(sample))
+
+    evaluated = [
+        evaluate_candidate(pair, stems_a, stems_b, act, critic, taste_model)
+        for act in actions
+    ]
+    evaluated.sort(key=lambda item: item.total_score, reverse=True)
+    return evaluated[0], evaluated
+
+
+def append_jsonl(path: Path, record: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def load_jsonl(path: Path) -> list[dict[str, Any]]:
+    if not path.is_file():
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            rows.append(json.loads(line))
+    return rows
+
+
+def record_duel(
+    pair_label: str,
+    features_a: list[float],
+    features_b: list[float],
+    winner: str,
+    *,
+    duels_path: Path = DUELS_PATH,
+    model_path: Path = TASTE_MODEL_PATH,
+) -> BradleyTerryTasteModel:
+    """Enregistre un duel ('a', 'b', ou 'tie') et réentraîne le modèle de goût."""
+    if winner not in ("a", "b", "tie"):
+        raise ValueError(f"Gagnant invalide: {winner}")
+    append_jsonl(
+        duels_path,
+        {
+            "id": uuid.uuid4().hex[:12],
+            "recorded_at": datetime.now(timezone.utc).isoformat(),
+            "pair": pair_label,
+            "features_a": features_a,
+            "features_b": features_b,
+            "winner": winner,
+        },
+    )
+    model = BradleyTerryTasteModel()
+    model.fit(load_jsonl(duels_path))
+    model.save(model_path)
+    return model
+
+
+def record_experience(
+    pair_label: str,
+    pair_features: list[float],
+    best: CandidateResult,
+    *,
+    experiences_path: Path = EXPERIENCES_PATH,
+    policy_path: Path = POLICY_MODEL_PATH,
+) -> StemPolicyModel:
+    """Sauvegarde la meilleure transition trouvée et réentraîne la Policy."""
+    append_jsonl(
+        experiences_path,
+        {
+            "id": uuid.uuid4().hex[:12],
+            "recorded_at": datetime.now(timezone.utc).isoformat(),
+            "pair": pair_label,
+            "pair_features": pair_features,
+            "action": [round(float(v), 5) for v in best.action.to_vector()],
+            "score": round(best.total_score, 5),
+            "vocal_overlap": round(best.plan.vocal_overlap, 5),
+            "critic_overall": round(best.report.overall, 5),
+        },
+    )
+    policy = StemPolicyModel()
+    policy.fit(load_jsonl(experiences_path))
+    policy.save(policy_path)
+    return policy
