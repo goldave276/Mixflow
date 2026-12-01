@@ -429,7 +429,7 @@ def _generate_duel_sync(
     id_b: str,
     duel_id: str,
 ) -> DuelGenerateResponse:
-    pair = prepare_pair(path_a, path_b, bars=bars)
+    pair = prepare_pair(path_a, path_b, bars=bars, allow_tempo_mismatch=True)
     critic = _load_critic()
     taste = BradleyTerryTasteModel.load()
     policy = StemPolicyModel.load()

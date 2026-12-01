@@ -166,6 +166,7 @@ def prepare_pair(
     lead_beats: int = 8,
     tail_beats: int = 8,
     sr: int = LAB_SR,
+    allow_tempo_mismatch: bool = False,
 ) -> PairWindows:
     """Choisit la sortie active de A et l'entrée groove de B, alignées sur le temps 1 des mesures."""
     trans_beats = bars * 4
@@ -212,7 +213,7 @@ def prepare_pair(
         period_b_hint /= 2.0
     while period_b_hint / period_a < 2 ** -0.5:
         period_b_hint *= 2.0
-    if abs(period_b_hint / period_a - 1.0) > MAX_RATE_DEVIATION + 0.03:
+    if abs(period_b_hint / period_a - 1.0) > MAX_RATE_DEVIATION + 0.03 and not allow_tempo_mismatch:
         raise LabError(f"Tempos incompatibles (rate {period_b_hint / period_a:.3f})")
     b_first = float(beats_b[0])
     period_b, beat0_b = _fit_region(
@@ -220,7 +221,11 @@ def prepare_pair(
     )
     ratio = period_b / period_a
     if abs(ratio - 1.0) > MAX_RATE_DEVIATION:
-        raise LabError(f"Tempos incompatibles (rate {ratio:.3f})")
+        if not allow_tempo_mismatch:
+            raise LabError(f"Tempos incompatibles (rate {ratio:.3f})")
+        # Au-delà de ±12 %, on garde le tempo natif (1.0) pour éviter les artefacts de stretch.
+        if abs(ratio - 1.0) > 0.12:
+            ratio = 1.0
     downbeat_b = _snap_downbeat(mono_b, beat0_b, period_b)
     b_start = _find_groove_bar_entry(mono_b, downbeat_b, period_b)
 
