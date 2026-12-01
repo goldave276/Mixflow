@@ -1,25 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import {
-  DJ_FX_LIMITS,
-  isDjFxActive,
-  resolveFilterFrequencies,
-  type DjFxState,
-} from '../audio/djFx';
-import type {
-  CompletedTransitionContext,
-  DjFeedbackAssessment,
-  FeedbackRating,
-  FeedbackTag,
-  TransitionFeedbackRecord,
-} from '../audio/engine/ai/feedbackDataset';
 import type { EngineState } from '../audio/dualDeckEngine';
 import type {
   DuelPair,
   DuelStatus,
-  TransitionFeedbackStatus,
 } from '../audio/ai/audioIntelligenceClient';
 import type { RepeatMode } from '../audio/queueOrder';
-import type { AutoStrategy } from '../types/music';
 import { QaDiagnosticsPanel } from './QaDiagnosticsPanel';
 
 export interface DeckPlayerProps {
@@ -42,29 +27,6 @@ export interface DeckPlayerProps {
   readonly onVolumeChange: (volume: number) => void;
   readonly onToggleShuffle: () => void;
   readonly onCycleRepeat: () => void;
-  readonly onFxChange: (patch: Partial<DjFxState>) => void;
-  readonly onResetFx: () => void;
-  readonly onToggleForceSafe: (enabled: boolean) => void;
-  readonly onLockNextStrategy: (strategy: AutoStrategy | null) => void;
-  readonly feedbackRecords: readonly TransitionFeedbackRecord[];
-  readonly onRateTransition: (
-    context: CompletedTransitionContext,
-    rating: FeedbackRating,
-    tags: readonly FeedbackTag[],
-    assessment?: Partial<DjFeedbackAssessment>
-  ) => void;
-  readonly onExportDataset: () => void;
-  readonly onImportDataset: (files: readonly File[]) => Promise<void> | void;
-  readonly onClearDataset: () => void;
-  readonly onTrainBackend: () => Promise<void> | void;
-  readonly isTrainingBackend: boolean;
-  readonly backendTrainingStatus: string | null;
-  readonly backendModelReady: boolean;
-  readonly backendModelId: string | null;
-  readonly backendModelQuality: Pick<
-    TransitionFeedbackStatus,
-    'cvRocAuc' | 'cvF1Bad' | 'evaluationFolds'
-  > | null;
   readonly getFrequencyData: (target: Uint8Array<ArrayBuffer>) => boolean;
 }
 
@@ -102,24 +64,8 @@ export function DeckPlayer({
   onVolumeChange,
   onToggleShuffle,
   onCycleRepeat,
-  onFxChange,
-  onResetFx,
-  onToggleForceSafe,
-  onLockNextStrategy,
-  feedbackRecords,
-  onRateTransition: _onRateTransition,
-  onExportDataset,
-  onImportDataset,
-  onClearDataset,
-  onTrainBackend,
-  isTrainingBackend,
-  backendTrainingStatus,
-  backendModelReady,
-  backendModelId,
-  backendModelQuality,
   getFrequencyData,
 }: DeckPlayerProps) {
-  const [showFx, setShowFx] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [isJumpingToTransition, setIsJumpingToTransition] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -134,16 +80,6 @@ export function DeckPlayer({
     activeDeck.state === 'ready';
   const volumePercent = Math.round(engineState.masterVolume * 100);
   const isMixing = Boolean(engineState.transition?.isActive);
-  const fx = engineState.userFx;
-  const fxActive = isDjFxActive(fx);
-  const filterFreqs = resolveFilterFrequencies(fx.filterPosition);
-  const filterLabel =
-    Math.abs(fx.filterPosition) < DJ_FX_LIMITS.filterDeadzone
-      ? 'Neutre'
-      : fx.filterPosition < 0
-        ? `LPF ${filterFreqs.lpfHz} Hz`
-        : `HPF ${filterFreqs.hpfHz} Hz`;
-  const formatEqDb = (db: number) => `${db > 0 ? '+' : ''}${db.toFixed(1)} dB`;
   const progressRatio =
     activeDeck.durationSec > 0
       ? Math.min(1, Math.max(0, activeDeck.currentTimeSec / activeDeck.durationSec))
@@ -217,9 +153,8 @@ export function DeckPlayer({
 
       <div className="now-playing-hero">
         <div
-          className={`now-playing-disc ${isPlaying ? 'spinning' : ''} ${
-            isMixing ? 'mixing' : ''
-          }`}
+          className={`now-playing-disc ${isPlaying ? 'spinning' : ''} ${isMixing ? 'mixing' : ''
+            }`}
           aria-hidden="true"
         >
           <div className="now-playing-disc-core" />
@@ -442,9 +377,8 @@ export function DeckPlayer({
 
         <button
           type="button"
-          className={`btn btn-secondary mode-toggle ${
-            engineState.repeat !== 'off' ? 'active' : ''
-          }`}
+          className={`btn btn-secondary mode-toggle ${engineState.repeat !== 'off' ? 'active' : ''
+            }`}
           aria-label={REPEAT_LABELS[engineState.repeat]}
           title={REPEAT_LABELS[engineState.repeat]}
           onClick={onCycleRepeat}
@@ -470,15 +404,6 @@ export function DeckPlayer({
 
         <button
           type="button"
-          className={`btn btn-secondary btn-sm mode-toggle ${fxActive ? 'active' : ''}`}
-          aria-expanded={showFx}
-          onClick={() => setShowFx((v) => !v)}
-        >
-          🎛 Effets
-        </button>
-
-        <button
-          type="button"
           className={`btn btn-secondary btn-sm mode-toggle ${showDiagnostics ? 'active' : ''}`}
           aria-expanded={showDiagnostics}
           onClick={() => setShowDiagnostics((v) => !v)}
@@ -487,172 +412,12 @@ export function DeckPlayer({
         </button>
       </div>
 
-      {showFx && (
-        <div className="fx-panel" aria-label="Contrôles des effets DJ">
-          <div className="fx-panel-header">
-            <span className="fx-panel-title">
-              Effets DJ {isMixing ? '(piloté par AutoMix)' : ''}
-            </span>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={onResetFx}
-              disabled={isMixing || !fxActive}
-            >
-              Réinitialiser
-            </button>
-          </div>
-
-          <div className="fx-grid">
-            <label className="fx-control" htmlFor="mixflow-fx-low">
-              <span className="fx-control-head">
-                <span>Graves</span>
-                <span>{formatEqDb(fx.lowDb)}</span>
-              </span>
-              <input
-                id="mixflow-fx-low"
-                name="fxLowDb"
-                type="range"
-                min={DJ_FX_LIMITS.eqMinDb}
-                max={DJ_FX_LIMITS.eqMaxDb}
-                step={0.5}
-                value={fx.lowDb}
-                disabled={isMixing}
-                aria-label="Égaliseur graves"
-                onChange={(e) =>
-                  onFxChange({ lowDb: Number(e.currentTarget.value) })
-                }
-              />
-            </label>
-
-            <label className="fx-control" htmlFor="mixflow-fx-mid">
-              <span className="fx-control-head">
-                <span>Médiums</span>
-                <span>{formatEqDb(fx.midDb)}</span>
-              </span>
-              <input
-                id="mixflow-fx-mid"
-                name="fxMidDb"
-                type="range"
-                min={DJ_FX_LIMITS.eqMinDb}
-                max={DJ_FX_LIMITS.eqMaxDb}
-                step={0.5}
-                value={fx.midDb}
-                disabled={isMixing}
-                aria-label="Égaliseur médiums"
-                onChange={(e) =>
-                  onFxChange({ midDb: Number(e.currentTarget.value) })
-                }
-              />
-            </label>
-
-            <label className="fx-control" htmlFor="mixflow-fx-high">
-              <span className="fx-control-head">
-                <span>Aigus</span>
-                <span>{formatEqDb(fx.highDb)}</span>
-              </span>
-              <input
-                id="mixflow-fx-high"
-                name="fxHighDb"
-                type="range"
-                min={DJ_FX_LIMITS.eqMinDb}
-                max={DJ_FX_LIMITS.eqMaxDb}
-                step={0.5}
-                value={fx.highDb}
-                disabled={isMixing}
-                aria-label="Égaliseur aigus"
-                onChange={(e) =>
-                  onFxChange({ highDb: Number(e.currentTarget.value) })
-                }
-              />
-            </label>
-
-            <label className="fx-control" htmlFor="mixflow-fx-filter">
-              <span className="fx-control-head">
-                <span>Filtre LPF / HPF</span>
-                <span>{filterLabel}</span>
-              </span>
-              <input
-                id="mixflow-fx-filter"
-                name="fxFilter"
-                type="range"
-                min={-100}
-                max={100}
-                step={1}
-                value={Math.round(fx.filterPosition * 100)}
-                disabled={isMixing}
-                aria-label="Filtre LPF / HPF"
-                aria-valuetext={filterLabel}
-                onChange={(e) =>
-                  onFxChange({ filterPosition: Number(e.currentTarget.value) / 100 })
-                }
-              />
-            </label>
-
-            <label className="fx-control" htmlFor="mixflow-fx-echo">
-              <span className="fx-control-head">
-                <span>Echo</span>
-                <span>{Math.round(fx.echoSend * 100)} %</span>
-              </span>
-              <input
-                id="mixflow-fx-echo"
-                name="fxEcho"
-                type="range"
-                min={0}
-                max={75}
-                step={1}
-                value={Math.round(fx.echoSend * 100)}
-                disabled={isMixing}
-                aria-label="Niveau Echo"
-                onChange={(e) =>
-                  onFxChange({ echoSend: Number(e.currentTarget.value) / 100 })
-                }
-              />
-            </label>
-
-            <label className="fx-control" htmlFor="mixflow-fx-reverb">
-              <span className="fx-control-head">
-                <span>Reverb</span>
-                <span>{Math.round(fx.reverbSend * 100)} %</span>
-              </span>
-              <input
-                id="mixflow-fx-reverb"
-                name="fxReverb"
-                type="range"
-                min={0}
-                max={75}
-                step={1}
-                value={Math.round(fx.reverbSend * 100)}
-                disabled={isMixing}
-                aria-label="Niveau Reverb"
-                onChange={(e) =>
-                  onFxChange({ reverbSend: Number(e.currentTarget.value) / 100 })
-                }
-              />
-            </label>
-          </div>
-        </div>
-      )}
-
       {showDiagnostics && (
         <QaDiagnosticsPanel
           activeDeck={activeDeck}
           transition={engineState.transition}
-          feedbackRecords={feedbackRecords}
-          nextForceSafe={engineState.nextForceSafe}
-          nextLockedStrategy={engineState.nextLockedStrategy}
-          onToggleForceSafe={onToggleForceSafe}
-          onLockNextStrategy={onLockNextStrategy}
+          duelStatus={duelStatus}
           onSkipNext={onNext}
-          onExportDataset={onExportDataset}
-          onImportDataset={onImportDataset}
-          onClearDataset={onClearDataset}
-          onTrainBackend={onTrainBackend}
-          isTrainingBackend={isTrainingBackend}
-          backendTrainingStatus={backendTrainingStatus}
-          backendModelReady={backendModelReady}
-          backendModelId={backendModelId}
-          backendModelQuality={backendModelQuality}
         />
       )}
     </section>

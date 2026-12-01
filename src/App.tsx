@@ -181,14 +181,7 @@ export function App() {
   const [duelStatus, setDuelStatus] = useState<DuelStatus | null>(null);
   const [isGeneratingDuel, setIsGeneratingDuel] = useState(false);
   const [isVotingDuel, setIsVotingDuel] = useState(false);
-  const [isTrainingBackend, setIsTrainingBackend] = useState(false);
   const [backendModelReady, setBackendModelReady] = useState(false);
-  const [backendModelId, setBackendModelId] = useState<string | null>(null);
-  const [backendModelQuality, setBackendModelQuality] = useState<Pick<
-    TransitionFeedbackStatus,
-    'cvRocAuc' | 'cvF1Bad' | 'evaluationFolds'
-  > | null>(null);
-  const [backendTrainingStatus, setBackendTrainingStatus] = useState<string | null>(null);
   const backendGuardedPairsRef = useRef<Set<string>>(new Set());
   const autoPreviewPairsRef = useRef<Set<string>>(new Set());
   const prewarmedBridgesRef = useRef<Map<string, StemsBridgePayload>>(new Map());
@@ -224,20 +217,12 @@ export function App() {
       .then((status) => {
         if (!cancelled) {
           setBackendModelReady(status.status === 'ready' && status.published);
-          setBackendModelId(status.modelId);
-          setBackendModelQuality({
-            cvRocAuc: status.cvRocAuc,
-            cvF1Bad: status.cvF1Bad,
-            evaluationFolds: status.evaluationFolds,
-          });
         }
       })
       .catch(() => {
         // Le mode offline reste fonctionnel lorsque FastAPI n'est pas lancé.
         if (!cancelled) {
           setBackendModelReady(false);
-          setBackendModelId(null);
-          setBackendModelQuality(null);
         }
       });
     void audioIntelligenceClient
@@ -660,53 +645,6 @@ export function App() {
     },
     [activeDuel, audioIntelligenceClient]
   );
-
-  const handleTrainBackend = useCallback(async () => {
-    const badCount = feedbackRecords.filter((record) => isCorrectionRating(record.rating)).length;
-    if (feedbackRecords.length < 4 || badCount === 0) {
-      setBackendTrainingStatus('Il faut au moins 4 notes, dont au moins une transition à développer ou à éviter.');
-      return;
-    }
-
-    setIsTrainingBackend(true);
-    setBackendTrainingStatus('Envoi des feedbacks src au backend…');
-    setGlobalError(null);
-    try {
-      const directResult = await audioIntelligenceClient.trainTransitionFeedback(feedbackRecords);
-      // L'entraînement interactif reste volontairement léger : le backend
-      // apprend les décisions à partir des features déjà présentes dans les
-      // feedbacks. Le chargement CLAP est retiré de ce bouton : il transformait
-      // une simple note en chargement d'un gros modèle audio sur Render.
-      const audioModelMessage =
-        'apprentissage audio différé (aucun chargement CLAP pendant les notes)';
-
-      setBackendModelReady(directResult.published);
-      setBackendModelId(directResult.modelId);
-      setBackendModelQuality({
-        cvRocAuc: directResult.cvRocAuc,
-        cvF1Bad: directResult.cvF1Bad,
-        evaluationFolds: directResult.evaluationFolds,
-      });
-      const learningMode = directResult.mode === 'avoidance'
-        ? 'mode évitement (les sorties bad sont pénalisées)'
-        : 'mode préférence';
-      const publicationMessage = directResult.published
-        ? 'modèle publié et actif'
-        : 'modèle entraîné en attente du seuil de publication (150 retours / 30 bad / 3 stratégies)';
-      setBackendTrainingStatus(
-        `Backend : ${directResult.records} feedbacks (${directResult.goodRecords} good / ${directResult.badRecords} bad), ${learningMode}, ${publicationMessage}, modèle ${directResult.modelId ?? 'sans identifiant'}, ${audioModelMessage}.`
-      );
-    } catch (error) {
-      setBackendTrainingStatus(null);
-      setGlobalError(
-        error instanceof Error
-          ? `Entraînement backend impossible : ${error.message}`
-          : 'Entraînement backend impossible.'
-      );
-    } finally {
-      setIsTrainingBackend(false);
-    }
-  }, [audioIntelligenceClient, feedbackRecords]);
 
   const ingestLocalFiles = useCallback(
     async (files: readonly File[]) => {
@@ -1142,65 +1080,6 @@ export function App() {
     URL.revokeObjectURL(url);
   };
 
-  const handleRateTransition = useCallback(
-    (
-      context: CompletedTransitionContext,
-      rating: FeedbackRating,
-      tags: readonly FeedbackTag[],
-      assessment?: Partial<DjFeedbackAssessment>
-    ) => {
-      const previous = feedbackRecords.find((record) => record.id === context.transitionId);
-      const record = createFeedbackRecord(context, rating, tags, {
-        ...previous?.assessment,
-        ...assessment,
-      });
-      setFeedbackRecords((prev) => {
-        const next = appendFeedbackRecord(prev, record);
-        saveFeedbackRecords(next);
-        return next;
-      });
-    },
-    [feedbackRecords]
-  );
-
-  const handleExportDataset = useCallback(() => {
-    if (feedbackRecords.length === 0) return;
-    const jsonl = serializeDatasetToJsonl(feedbackRecords);
-    const blob = new Blob([jsonl], { type: 'application/x-ndjson;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `mixflow-ai-dataset-${new Date().toISOString().slice(0, 10)}.jsonl`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-  }, [feedbackRecords]);
-
-  const handleImportDataset = useCallback(async (files: readonly File[]) => {
-    if (files.length === 0) return;
-    const imported = (await Promise.all(files.map((file) => file.text())))
-      .flatMap((text) => parseFeedbackJsonl(text));
-    if (imported.length === 0) {
-      setGlobalError('Aucun feedback valide trouvé dans les fichiers JSONL sélectionnés.');
-      return;
-    }
-    setFeedbackRecords((previous) => {
-      const merged = mergeFeedbackRecords(previous, imported);
-      saveFeedbackRecords(merged);
-      return merged;
-    });
-    setBackendTrainingStatus(
-      `${imported.length} feedbacks importés ; dataset local prêt à être entraîné.`
-    );
-    setGlobalError(null);
-  }, []);
-
-  const handleClearDataset = useCallback(() => {
-    setFeedbackRecords([]);
-    saveFeedbackRecords([]);
-  }, []);
-
   const handleImportPlaylistFile = async (file: File) => {
     setGlobalError(null);
     try {
@@ -1303,21 +1182,6 @@ export function App() {
           onVolumeChange={handleVolumeChange}
           onToggleShuffle={handleToggleShuffle}
           onCycleRepeat={handleCycleRepeat}
-          onFxChange={(patch) => engine.setUserFx(patch)}
-          onResetFx={() => engine.resetUserFx()}
-          onToggleForceSafe={(enabled) => engine.setNextForceSafe(enabled)}
-          onLockNextStrategy={(strategy) => engine.setNextLockedStrategy(strategy)}
-          feedbackRecords={feedbackRecords}
-          onRateTransition={handleRateTransition}
-          onExportDataset={handleExportDataset}
-          onImportDataset={handleImportDataset}
-          onClearDataset={handleClearDataset}
-          onTrainBackend={() => void handleTrainBackend()}
-          isTrainingBackend={isTrainingBackend}
-          backendTrainingStatus={backendTrainingStatus}
-          backendModelReady={backendModelReady}
-          backendModelId={backendModelId}
-          backendModelQuality={backendModelQuality}
           getFrequencyData={getFrequencyData}
         />
 
