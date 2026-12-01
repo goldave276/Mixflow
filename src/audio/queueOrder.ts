@@ -54,22 +54,61 @@ export function generateRandomSeed(previousSeed?: number): number {
   return fallback === 0 ? 1 : fallback;
 }
 
+export interface ShuffleTrackHint {
+  readonly bpm?: number;
+  readonly confidence?: number;
+  readonly analysisKind?: 'mir' | 'fallback';
+}
+
+function compatibilityScore(
+  current: ShuffleTrackHint | undefined,
+  candidate: ShuffleTrackHint | undefined,
+  randomJitter: number
+): number {
+  let score = randomJitter;
+  const reliable =
+    candidate?.analysisKind !== 'fallback' &&
+    (candidate?.confidence === undefined || candidate.confidence >= 0.45);
+  score += reliable ? 40 : -25;
+
+  const bpmA = current?.bpm;
+  const bpmB = candidate?.bpm;
+  if (bpmA && bpmB && bpmA > 0 && bpmB > 0) {
+    const ratio = Math.min(
+      Math.abs(bpmB / bpmA - 1),
+      Math.abs((2 * bpmB) / bpmA - 1),
+      Math.abs((0.5 * bpmB) / bpmA - 1)
+    );
+    if (ratio <= 0.08) {
+      score += 60 - ratio * 200;
+    } else if (ratio <= 0.14) {
+      score += 15;
+    } else {
+      score -= 20;
+    }
+  }
+  return score;
+}
+
 /**
  * Ordre de lecture (permutation des index de la queue).
  * En shuffle, `anchorIndex` (piste en cours) est placé en tête pour que
  * toutes les autres pistes restent jouables après elle.
+ * Quand `tracks` est fourni, le tirage reste aléatoire mais privilégie les
+ * enchaînements à BPM compatibles (±8 %) et bonne confiance d'analyse.
  */
 export function buildPlaybackOrder(
   length: number,
   shuffle: boolean,
   seed: number,
-  anchorIndex = -1
+  anchorIndex = -1,
+  tracks?: readonly ShuffleTrackHint[]
 ): readonly number[] {
   const identity = Array.from({ length }, (_, i) => i);
   if (!shuffle || length < 2) return identity;
 
   const hasAnchor = anchorIndex >= 0 && anchorIndex < length;
-  const pool = hasAnchor ? identity.filter((i) => i !== anchorIndex) : identity;
+  const pool = hasAnchor ? identity.filter((i) => i !== anchorIndex) : [...identity];
   const rng = createSeededRng(seed);
   for (let i = pool.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
@@ -79,7 +118,34 @@ export function buildPlaybackOrder(
     pool[i] = other;
     pool[j] = tmp;
   }
-  return hasAnchor ? [anchorIndex, ...pool] : pool;
+
+  if (!tracks || tracks.length !== length) {
+    return hasAnchor ? [anchorIndex, ...pool] : pool;
+  }
+
+  const ordered: number[] = [];
+  let currentIdx = hasAnchor ? anchorIndex : (pool.shift() ?? 0);
+  ordered.push(currentIdx);
+
+  while (pool.length > 0) {
+    let bestPos = 0;
+    let bestScore = -Infinity;
+    const currentHint = tracks[currentIdx];
+    for (let i = 0; i < pool.length; i++) {
+      const candIdx = pool[i]!;
+      const score = compatibilityScore(currentHint, tracks[candIdx], rng() * 18);
+      if (score > bestScore) {
+        bestScore = score;
+        bestPos = i;
+      }
+    }
+    const [picked] = pool.splice(bestPos, 1);
+    if (picked !== undefined) {
+      ordered.push(picked);
+      currentIdx = picked;
+    }
+  }
+  return ordered;
 }
 
 export interface NavigationInput {

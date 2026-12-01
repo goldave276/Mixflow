@@ -46,6 +46,26 @@ describe('queueOrder — shuffle déterministe', () => {
       expect(v).toBeLessThan(1);
     }
   });
+
+  it('shuffle intelligent : privilégie BPM compatibles et bonne confiance tout en restant aléatoire', () => {
+    const tracks = [
+      { bpm: 114, confidence: 0.9, analysisKind: 'mir' as const }, // 0: ancre
+      { bpm: 85, confidence: 0.2, analysisKind: 'fallback' as const }, // 1: incompatible + faible confiance
+      { bpm: 115, confidence: 0.85, analysisKind: 'mir' as const }, // 2: compatible
+      { bpm: 113, confidence: 0.88, analysisKind: 'mir' as const }, // 3: compatible
+      { bpm: 116, confidence: 0.82, analysisKind: 'mir' as const }, // 4: compatible
+    ];
+    const order1 = buildPlaybackOrder(tracks.length, true, 101, 0, tracks);
+    const order2 = buildPlaybackOrder(tracks.length, true, 202, 0, tracks);
+
+    expect(order1[0]).toBe(0);
+    expect([...order1].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4]);
+    // Le titre incompatible et de faible confiance (index 1) est repoussé à la fin
+    expect(order1[4]).toBe(1);
+    expect(order2[4]).toBe(1);
+    // L'ordre parmi les titres compatibles reste varié selon la graine
+    expect(order1).not.toEqual(order2);
+  });
 });
 
 describe('queueOrder — repeat & navigation', () => {

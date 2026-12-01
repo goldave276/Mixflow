@@ -989,7 +989,12 @@ export class DualDeckEngine {
       this.queue.length,
       this.shuffle,
       this.shuffleSeed,
-      anchorIndex
+      anchorIndex,
+      this.queue.map((entry) => ({
+        bpm: entry.asset.analysis?.bpm,
+        confidence: entry.asset.analysis?.confidence,
+        analysisKind: entry.asset.analysis?.analysisKind,
+      }))
     );
   }
 
