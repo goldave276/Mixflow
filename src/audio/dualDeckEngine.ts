@@ -40,6 +40,10 @@ import {
   extractTransitionContext,
   type CompletedTransitionContext,
 } from './engine/ai/feedbackDataset';
+import {
+  toBotTransitionPlan,
+  type TransitionPlanContract,
+} from './ai/transitionPlanContract';
 
 export interface QueueEntry {
   readonly itemId: string;
@@ -191,6 +195,11 @@ export class DualDeckEngine {
 
   private config: AutoMixConfig;
   private plannedTransition: BotTransitionPlan | null = null;
+  private authoritativePlan: {
+    readonly fromItemId: string;
+    readonly toItemId: string;
+    readonly plan: BotTransitionPlan;
+  } | null = null;
   private lastCompletedTransition: CompletedTransitionContext | null = null;
   private recentStrategies: AutoStrategy[] = [];
   private recentChoreographies: (readonly number[])[] = [];
@@ -675,6 +684,17 @@ export class DualDeckEngine {
       return;
     }
 
+    if (
+      !this.nextForceSafe &&
+      !this.nextLockedStrategy &&
+      this.authoritativePlan &&
+      this.authoritativePlan.fromItemId === activeDeck.entry.itemId &&
+      this.authoritativePlan.toItemId === nextEntry.itemId
+    ) {
+      this.plannedTransition = this.authoritativePlan.plan;
+      return;
+    }
+
     const durationSec =
       Number.isFinite(activeDeck.audio.duration) && activeDeck.audio.duration > 0
         ? activeDeck.audio.duration
@@ -704,6 +724,9 @@ export class DualDeckEngine {
    */
   public reInnovatePlannedTransition(): void {
     if (this.transitionActive || this.isStartingTransition) return;
+    // Une demande explicite d'innovation doit demander un nouveau plan au
+    // cerveau IA ; elle ne doit pas simplement rejouer le plan Python courant.
+    this.authoritativePlan = null;
     const prevFp = this.plannedTransition?.choreography?.fingerprint;
     if (prevFp && prevFp.length > 0) {
       this.recentChoreographies = [prevFp, ...this.recentChoreographies].slice(0, 8);
@@ -730,6 +753,37 @@ export class DualDeckEngine {
       if (entryCue >= 0 && entryCue < toDuration - 4) {
         otherDeck.audio.currentTime = entryCue;
       }
+    }
+    this.emitState(true);
+  }
+
+  /**
+   * Installe le plan retenu par le Preview IA pour la paire courante.
+   * Le moteur garde uniquement l'exécution audio et ne recalcule pas une
+   * décision locale concurrente tant que cette paire reste active.
+   */
+  public setAuthoritativeAiPlan(
+    plan: TransitionPlanContract,
+    fromItemId: string,
+    toItemId: string
+  ): void {
+    const fromDeck = this.activeDeckId;
+    const toDeck = this.getOtherDeckId(fromDeck);
+    this.authoritativePlan = {
+      fromItemId,
+      toItemId,
+      plan: toBotTransitionPlan(plan, fromDeck, toDeck),
+    };
+    if (!this.transitionActive && !this.isStartingTransition) {
+      this.refreshTransitionPlan();
+    }
+    this.emitState(true);
+  }
+
+  public clearAuthoritativeAiPlan(): void {
+    this.authoritativePlan = null;
+    if (!this.transitionActive && !this.isStartingTransition) {
+      this.refreshTransitionPlan();
     }
     this.emitState(true);
   }

@@ -35,6 +35,7 @@ class PreviewReport:
     start_b_sec: float
     candidates_evaluated: int
     selected_profile: str
+    transition_plan: dict[str, object] | None = None
 
 
 @dataclass(frozen=True)
@@ -506,9 +507,17 @@ def _render_candidate(
     )
     loop_source = window_a[:, loop_start : loop_start + loop_samples]
     loop_audio = np.zeros_like(out)
-    for index in range(window_a.shape[1]):
-        if 0 <= index - loop_start < window_a.shape[1] * 0.34:
-            loop_audio[:, index] = loop_source[:, (index - loop_start) % loop_samples]
+    # Le loop doit être présent autour du point de bascule. L'ancienne
+    # implémentation le plaçait à la position source de l'ancre (souvent vers
+    # 70 % du morceau) alors que `loop_mix` était centré à 50 % de la
+    # transition : elle pouvait donc créer un trou de niveau au milieu du
+    # preview. On rejoue maintenant la source autour du centre de l'effet.
+    loop_center = int(round(candidate.swap_center * window_a.shape[1]))
+    loop_radius = max(loop_samples * 2, int(round(window_a.shape[1] * 0.16)))
+    loop_begin = max(0, loop_center - loop_radius)
+    loop_end = min(window_a.shape[1], loop_center + loop_radius)
+    for index in range(loop_begin, loop_end):
+        loop_audio[:, index] = loop_source[:, (index - loop_center) % loop_samples]
     loop_shape = np.exp(-((progress - candidate.swap_center) / 0.105) ** 2)
     loop_mix = loop_shape * candidate.loop_mix
     out = out * (1.0 - loop_mix) + loop_audio * loop_mix
@@ -545,7 +554,7 @@ def _score_candidate(
         )
     )
     echo_need = spectral_need
-    creative_fit = (
+    gesture_fit = (
         candidate.echo_send * 0.18
         + candidate.air_pocket
         + candidate.mid_duck
@@ -579,7 +588,13 @@ def _score_candidate(
     )
     # Le modèle appris ne remplace pas l'audition DSP : il module seulement
     # l'appétit pour les gestes créatifs selon les retours good/bad de src.
-    learned_gesture_bias = (learned_preference - 0.5) * gesture_amount * 12.0
+    # Sans préférence suffisamment confiante, le crossfade neutre doit gagner
+    # face aux effets aléatoires. C'était l'inverse auparavant : le score
+    # récompensait la créativité même quand elle dégradait l'écoute.
+    creative_permission = float(np.clip((learned_preference - 0.58) / 0.42, 0.0, 1.0))
+    creative_fit = gesture_fit * creative_permission
+    learned_gesture_bias = (learned_preference - 0.5) * gesture_amount * 4.0
+    neutrality_penalty = gesture_amount * (4.5 - creative_permission * 2.0)
     echo_excess_penalty = candidate.echo_send * (7.0 + (1.0 - echo_need) * 18.0)
     return float(
         100
@@ -587,12 +602,339 @@ def _score_candidate(
         - metrics["mid_overlap"] * 80
         - max(0.0, metrics["peak"] - 0.9) * 100
         - loudness_jumps * 2.4
-        + creative_fit * 14
+        + creative_fit * 6
         + lane_activity * 2.5
         - overprocessing * 5
+        - neutrality_penalty
         - echo_excess_penalty
         + learned_gesture_bias
     )
+
+
+def _build_candidate_plan(
+    candidate: TransitionCandidate,
+    *,
+    start_a_sec: float,
+    start_b_sec: float,
+    transition_sec: float,
+    bars: int,
+    stretch_rate: float,
+    beat_period_sec: float,
+    score: float,
+    profile: str,
+) -> dict[str, object]:
+    """Expose the selected Python gesture as the canonical DJ plan.
+
+    The renderer still owns the high-resolution DSP waveform. This compact
+    action plan is the control-plane representation that the live player can
+    execute later, so the browser does not need to invent a second decision.
+    """
+    progress_points = np.linspace(0.0, 1.0, 9, dtype=np.float32)
+    lane_a = _automation_lane(candidate.lane_a, progress_points)
+    lane_b = _automation_lane(candidate.lane_b, progress_points)
+    actions: list[dict[str, object]] = []
+
+    for progress, lane_a_value, lane_b_value in zip(
+        progress_points,
+        lane_a,
+        lane_b,
+        strict=True,
+    ):
+        progress_value = float(progress)
+        fade_a = float(np.cos(progress_value * np.pi / 2.0) ** candidate.fade_shape)
+        fade_b = float(np.sin(progress_value * np.pi / 2.0) ** (2.0 - candidate.fade_shape))
+        gain_a = float(np.clip(fade_a * float(lane_a_value), 0.0, 1.0))
+        gain_b = float(np.clip(fade_b * float(lane_b_value), 0.0, 1.0))
+        at_sec = round(start_a_sec + progress_value * transition_sec, 3)
+        actions.append({"type": "set-gain", "deck": "A", "value": gain_a, "atSec": at_sec})
+        actions.append({"type": "set-gain", "deck": "B", "value": gain_b, "atSec": at_sec})
+
+        actions.append(
+            {
+                "type": "set-eq",
+                "deck": "A",
+                "lowDb": 0.0,
+                "midDb": -round(candidate.mid_duck * gain_b * 6.0, 3),
+                "highDb": 0.0,
+                "atSec": at_sec,
+            }
+        )
+        actions.append(
+            {
+                "type": "set-eq",
+                "deck": "B",
+                "lowDb": 0.0,
+                "midDb": -round(candidate.mid_duck * gain_a * 6.0, 3),
+                "highDb": 0.0,
+                "atSec": at_sec,
+            }
+        )
+
+        filter_progress = float(
+            _smoothstep(
+                np.asarray(
+                    [(progress_value - (candidate.swap_center - 0.2)) / 0.28]
+                )
+            )[0]
+        )
+        incoming_filter_progress = float(
+            1.0
+            - _smoothstep(
+                np.asarray(
+                    [(progress_value - (candidate.swap_center - 0.18)) / 0.3]
+                )
+            )[0]
+        )
+        actions.append(
+            {
+                "type": "set-filter",
+                "deck": "A",
+                "mode": "highpass",
+                "hz": round(
+                    20.0
+                    + filter_progress
+                    * candidate.filter_amount
+                    * (candidate.out_highpass_hz - 20.0),
+                    3,
+                ),
+                "q": 0.707,
+                "atSec": at_sec,
+            }
+        )
+        actions.append(
+            {
+                "type": "set-filter",
+                "deck": "B",
+                "mode": "lowpass",
+                "hz": round(
+                    20000.0
+                    - incoming_filter_progress
+                    * candidate.filter_amount
+                    * (20000.0 - candidate.in_lowpass_hz),
+                    3,
+                ),
+                "q": 0.707,
+                "atSec": at_sec,
+            }
+        )
+        echo_envelope = float(
+            np.exp(-((progress_value - candidate.swap_center) / 0.3) ** 2)
+        )
+        actions.append(
+            {
+                "type": "set-echo",
+                "deck": "A",
+                "send": round(candidate.echo_send * echo_envelope, 4),
+                "delaySec": round(candidate.echo_delay_beats * beat_period_sec, 4),
+                "atSec": at_sec,
+            }
+        )
+
+    actions.append(
+        {
+            "type": "set-playback-rate",
+            "deck": "B",
+            "value": round(stretch_rate, 4),
+            "atSec": round(start_a_sec, 3),
+        }
+    )
+    actions.append(
+        {
+            "type": "set-playback-rate",
+            "deck": "B",
+            "value": 1.0,
+            "atSec": round(start_a_sec + transition_sec * 0.94, 3),
+        }
+    )
+    actions.append({"type": "start-deck", "deck": "B", "atSec": round(start_a_sec, 3)})
+
+    confidence = float(np.clip((score + 20.0) / 120.0, 0.0, 1.0))
+    strategy = "beatmatch_blend" if abs(stretch_rate - 1.0) <= 0.05 else "tempo_bridge"
+    return {
+        "schema": "mixflow.transition-plan.v1",
+        "from_deck": "A",
+        "to_deck": "B",
+        "strategy": strategy,
+        "bars": bars,
+        "duration_sec": round(transition_sec, 3),
+        "outgoing_start_sec": round(start_a_sec, 3),
+        "incoming_start_sec": round(start_b_sec, 3),
+        "target_playback_rate": round(stretch_rate, 4),
+        "echo_delay_sec": round(candidate.echo_delay_beats * beat_period_sec, 4),
+        "confidence": round(confidence, 4),
+        "vocal_collision_probability": None,
+        "reason": profile,
+        "actions": actions,
+    }
+
+
+def _plan_curve(
+    actions: list[dict],
+    deck: str,
+    action_type: str,
+    field: str,
+    relative_times: np.ndarray,
+    start_sec: float,
+    default: float,
+) -> np.ndarray:
+    points: list[tuple[float, float]] = []
+    for action in actions:
+        if action.get("type") != action_type or action.get("deck") != deck:
+            continue
+        at_sec = action.get("atSec")
+        value = action.get(field)
+        if not isinstance(at_sec, (int, float)) or not isinstance(value, (int, float)):
+            continue
+        points.append((float(at_sec) - start_sec, float(value)))
+    if not points:
+        return np.full_like(relative_times, default, dtype=np.float32)
+    points.sort(key=lambda item: item[0])
+    positions = np.asarray([item[0] for item in points], dtype=np.float32)
+    values = np.asarray([item[1] for item in points], dtype=np.float32)
+    return np.interp(relative_times, positions, values, left=values[0], right=values[-1]).astype(
+        np.float32
+    )
+
+
+def _plan_filter_curves(
+    actions: list[dict],
+    deck: str,
+    relative_times: np.ndarray,
+    start_sec: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    # `set-filter` peut changer de mode pendant la transition. On conserve une
+    # enveloppe séparée par mode pour ne pas confondre un low-pass d'entrée
+    # avec un high-pass de sortie.
+    lowpass_points: list[tuple[float, float]] = []
+    highpass_points: list[tuple[float, float]] = []
+    for action in actions:
+        if action.get("type") != "set-filter" or action.get("deck") != deck:
+            continue
+        at_sec = action.get("atSec")
+        hz = action.get("hz")
+        mode = action.get("mode")
+        if not isinstance(at_sec, (int, float)) or not isinstance(hz, (int, float)):
+            continue
+        point = (float(at_sec) - start_sec, float(hz))
+        if mode == "lowpass":
+            lowpass_points.append(point)
+        elif mode == "highpass":
+            highpass_points.append(point)
+
+    def interpolate(points: list[tuple[float, float]], default: float) -> np.ndarray:
+        if not points:
+            return np.full_like(relative_times, default, dtype=np.float32)
+        points.sort(key=lambda item: item[0])
+        positions = np.asarray([item[0] for item in points], dtype=np.float32)
+        values = np.asarray([item[1] for item in points], dtype=np.float32)
+        return np.interp(relative_times, positions, values, left=values[0], right=values[-1]).astype(
+            np.float32
+        )
+
+    return interpolate(lowpass_points, 20_000.0), interpolate(highpass_points, 20.0)
+
+
+def _render_transition_plan(
+    window_a: np.ndarray,
+    window_b: np.ndarray,
+    transition_plan: dict[str, object],
+    sample_rate: int,
+    beat_period_sec: float,
+    start_sec: float,
+    duration_sec: float,
+) -> tuple[np.ndarray, str]:
+    raw_actions = transition_plan.get("actions")
+    actions = raw_actions if isinstance(raw_actions, list) else []
+    relative_times = np.linspace(
+        0.0,
+        max(0.01, duration_sec),
+        window_a.shape[1],
+        endpoint=False,
+        dtype=np.float32,
+    )
+    progress = np.clip(relative_times / max(duration_sec, 1e-4), 0.0, 1.0)
+    default_gain_a = np.cos(progress * np.pi / 2.0)
+    default_gain_b = np.sin(progress * np.pi / 2.0)
+    gain_a = np.clip(
+        _plan_curve(actions, "A", "set-gain", "value", relative_times, start_sec, 1.0),
+        0.0,
+        1.25,
+    )
+    gain_b = np.clip(
+        _plan_curve(actions, "B", "set-gain", "value", relative_times, start_sec, 0.0),
+        0.0,
+        1.25,
+    )
+    if not any(action.get("type") == "set-gain" for action in actions):
+        gain_a = default_gain_a.astype(np.float32)
+        gain_b = default_gain_b.astype(np.float32)
+
+    def shaped_track(audio: np.ndarray, deck: str) -> np.ndarray:
+        low, non_low = _split_low(audio, sample_rate, 170.0)
+        mid, high = _split_band(non_low, sample_rate, 250.0, 4200.0)
+        low_db = _plan_curve(actions, deck, "set-eq", "lowDb", relative_times, start_sec, 0.0)
+        mid_db = _plan_curve(actions, deck, "set-eq", "midDb", relative_times, start_sec, 0.0)
+        high_db = _plan_curve(actions, deck, "set-eq", "highDb", relative_times, start_sec, 0.0)
+        lowpass_hz, highpass_hz = _plan_filter_curves(
+            actions,
+            deck,
+            relative_times,
+            start_sec,
+        )
+        # Approximation stable des filtres animés : les bandes restent
+        # séparées, tandis que le plan contrôle leur ouverture progressivement.
+        low_filter = np.clip(1.0 - (highpass_hz - 20.0) / 520.0, 0.0, 1.0)
+        mid_filter = np.clip((lowpass_hz - 500.0) / 5200.0, 0.0, 1.0)
+        high_filter = np.clip((lowpass_hz - 1800.0) / 8200.0, 0.0, 1.0)
+        return (
+            low * (10.0 ** (low_db / 20.0)) * low_filter
+            + mid * (10.0 ** (mid_db / 20.0)) * mid_filter
+            + high * (10.0 ** (high_db / 20.0)) * high_filter
+        ).astype(np.float32)
+
+    shaped_a = shaped_track(window_a, "A")
+    shaped_b = shaped_track(window_b, "B")
+    out = shaped_a * gain_a + shaped_b * gain_b
+
+    echo_actions = [
+        action
+        for action in actions
+        if action.get("type") == "set-echo" and action.get("deck") == "A"
+    ]
+    if echo_actions:
+        echo_send = float(
+            np.clip(
+                max(
+                    float(action.get("send", 0.0))
+                    for action in echo_actions
+                    if isinstance(action.get("send"), (int, float))
+                ),
+                0.0,
+                0.35,
+            )
+        )
+        delay_sec = next(
+            (
+                float(action["delaySec"])
+                for action in echo_actions
+                if isinstance(action.get("delaySec"), (int, float))
+            ),
+            beat_period_sec * 0.5,
+        )
+        out += _echo_tail(
+            shaped_a * gain_a,
+            sample_rate,
+            delay_sec / max(beat_period_sec, 1e-4),
+            beat_period_sec,
+            echo_send,
+            progress,
+        )
+
+    profile = (
+        f"plan=v1; strategy={transition_plan.get('strategy', 'unknown')}; "
+        f"actions={len(actions)}; confidence={transition_plan.get('confidence', 'n/a')}"
+    )
+    return out.astype(np.float32), profile
 
 
 def render_preview(
@@ -604,6 +946,7 @@ def render_preview(
     max_stretch: float = 0.08,
     crossover_hz: float = 170.0,
     preference_good_probability: float | None = None,
+    transition_plan: dict[str, object] | None = None,
 ) -> PreviewReport:
     if bars < 2:
         raise RenderError("Le preview doit durer au moins 2 mesures")
@@ -614,13 +957,56 @@ def render_preview(
     timing_a = analyze_timing(mono_a[np.newaxis, :], sample_rate)
     timing_b = analyze_timing(mono_b[np.newaxis, :], sample_rate)
 
+    planned_bars = transition_plan.get("bars") if transition_plan else None
+    effective_bars = (
+        int(planned_bars)
+        if isinstance(planned_bars, (int, float))
+        else bars
+    )
+    effective_bars = int(np.clip(effective_bars, 2, 32))
     desired_rate = timing_a.bpm / timing_b.bpm
-    stretch_rate = float(np.clip(desired_rate, 1.0 - max_stretch, 1.0 + max_stretch))
-    transition_sec = bars * 4 * timing_a.beat_period_sec
+    planned_rate = transition_plan.get("target_playback_rate") if transition_plan else None
+    stretch_rate = float(
+        np.clip(
+            planned_rate if isinstance(planned_rate, (int, float)) else desired_rate,
+            1.0 - max_stretch,
+            1.0 + max_stretch,
+        )
+    )
+    planned_duration = transition_plan.get("duration_sec") if transition_plan else None
+    transition_sec = (
+        float(planned_duration)
+        if isinstance(planned_duration, (int, float)) and planned_duration > 0
+        else effective_bars * 4 * timing_a.beat_period_sec
+    )
     source_b_sec = transition_sec * stretch_rate
 
-    start_a = max(0.0, timing_a.duration_sec - transition_sec)
-    start_b = _find_entry_start(mono_b[np.newaxis, :], sample_rate, timing_b)
+    planned_start_a = transition_plan.get("outgoing_start_sec") if transition_plan else None
+    fallback_start_a = max(0.0, timing_a.duration_sec - transition_sec)
+    start_a = (
+        float(
+            np.clip(
+                planned_start_a,
+                0.0,
+                max(0.0, timing_a.duration_sec - transition_sec),
+            )
+        )
+        if isinstance(planned_start_a, (int, float))
+        else fallback_start_a
+    )
+    planned_start_b = transition_plan.get("incoming_start_sec") if transition_plan else None
+    fallback_start_b = _find_entry_start(mono_b[np.newaxis, :], sample_rate, timing_b)
+    start_b = (
+        float(
+            np.clip(
+                planned_start_b,
+                0.0,
+                max(0.0, timing_b.duration_sec - source_b_sec),
+            )
+        )
+        if isinstance(planned_start_b, (int, float))
+        else fallback_start_b
+    )
     del mono_a, mono_b
     window_a = _slice_or_pad(
         decode_stereo_window(path_a, sample_rate, start_a, transition_sec),
@@ -637,33 +1023,65 @@ def render_preview(
     window_b = _stretch_stereo(source_b, stretch_rate)
     window_b = _slice_or_pad(window_b, 0, transition_sec, sample_rate)
 
-    loop_anchors = _find_loop_anchors(window_a, sample_rate, timing_a.beat_period_sec)
-    candidates = _build_candidates(window_a, window_b, sample_rate, crossover_hz, loop_anchors)
-    best_evaluation: tuple[float, TransitionCandidate, np.ndarray] | None = None
-    for candidate in candidates:
-        candidate_output, metrics = _render_candidate(
+    plan_profile: str | None = None
+    generated_plan: dict[str, object] | None = None
+    if transition_plan is not None:
+        # Le plan provenant de src est l'autorité : Python rend ses actions
+        # et ne choisit plus une seconde variante concurrente.
+        out, plan_profile = _render_transition_plan(
             window_a,
             window_b,
-            candidate,
+            transition_plan,
             sample_rate,
             timing_a.beat_period_sec,
+            start_a,
+            transition_sec,
         )
-        candidate_score = _score_candidate(
-            candidate_output,
-            metrics,
-            candidate,
-            window_a,
-            window_b,
-            sample_rate,
-            preference_good_probability,
+        candidates_evaluated = 1
+        score = 100.0
+    else:
+        loop_anchors = _find_loop_anchors(window_a, sample_rate, timing_a.beat_period_sec)
+        candidates = _build_candidates(window_a, window_b, sample_rate, crossover_hz, loop_anchors)
+        best_evaluation: tuple[float, TransitionCandidate, np.ndarray] | None = None
+        for candidate in candidates:
+            candidate_output, metrics = _render_candidate(
+                window_a,
+                window_b,
+                candidate,
+                sample_rate,
+                timing_a.beat_period_sec,
+            )
+            candidate_score = _score_candidate(
+                candidate_output,
+                metrics,
+                candidate,
+                window_a,
+                window_b,
+                sample_rate,
+                preference_good_probability,
+            )
+            if best_evaluation is None or candidate_score > best_evaluation[0]:
+                # Ne garder qu'un rendu en mémoire évite d'accumuler 32 fenêtres
+                # stéréo complètes sur les petites instances Render.
+                best_evaluation = (candidate_score, candidate, candidate_output)
+        if best_evaluation is None:
+            raise RenderError("Aucun candidat de transition n'a pu être rendu")
+        score, selected, out = best_evaluation
+        candidates_evaluated = len(candidates)
+        generated_plan = _build_candidate_plan(
+            selected,
+            start_a_sec=start_a,
+            start_b_sec=start_b,
+            transition_sec=transition_sec,
+            bars=effective_bars,
+            stretch_rate=stretch_rate,
+            beat_period_sec=timing_a.beat_period_sec,
+            score=score,
+            profile=(
+                f"score={score:.1f}; crossover={selected.crossover_hz:.0f}Hz; "
+                f"swap={selected.swap_center:.2f}/{selected.swap_width:.2f}"
+            ),
         )
-        if best_evaluation is None or candidate_score > best_evaluation[0]:
-            # Ne garder qu'un rendu en mémoire évite d'accumuler 32 fenêtres
-            # stéréo complètes sur les petites instances Render.
-            best_evaluation = (candidate_score, candidate, candidate_output)
-    if best_evaluation is None:
-        raise RenderError("Aucun candidat de transition n'a pu être rendu")
-    score, selected, out = best_evaluation
 
     peak = float(np.max(np.abs(out)))
     if peak > 0.89:
@@ -676,22 +1094,32 @@ def render_preview(
         bpm_b=timing_b.bpm,
         stretch_rate_b=stretch_rate,
         transition_sec=transition_sec,
-        bars=bars,
+        bars=effective_bars,
         start_a_sec=start_a,
         start_b_sec=start_b,
-        candidates_evaluated=len(candidates),
+        candidates_evaluated=candidates_evaluated,
         selected_profile=(
-            f"score={score:.1f}; crossover={selected.crossover_hz:.0f}Hz; "
-            f"swap={selected.swap_center:.2f}/{selected.swap_width:.2f}; "
-            f"fade={selected.fade_shape:.2f}; midDuck={selected.mid_duck:.2f}; "
-            f"echo={selected.echo_send:.2f}@{selected.echo_delay_beats:.2f}beat; "
-            f"air={selected.air_pocket:.2f}; filter={selected.filter_amount:.2f} "
-            f"({selected.out_highpass_hz:.0f}Hz→{selected.in_lowpass_hz:.0f}Hz); "
-            f"loop={selected.loop_mix:.2f}@{selected.loop_beats:.2f}beat; "
-            f"loopSrc={selected.loop_anchor:.2f}; "
-            f"gate={selected.gate_amount:.2f}@{selected.gate_beats:.2f}beat; "
-            f"lanes={selected.lane_a[0]:.2f}→{selected.lane_a[-1]:.2f}/"
-            f"{selected.lane_b[0]:.2f}→{selected.lane_b[-1]:.2f}; "
-            f"learnedPreference={('n/a' if preference_good_probability is None else f'{preference_good_probability:.2f}')}"
+            plan_profile
+            if plan_profile is not None
+            else (
+                f"score={score:.1f}; crossover={selected.crossover_hz:.0f}Hz; "
+                f"swap={selected.swap_center:.2f}/{selected.swap_width:.2f}; "
+                f"fade={selected.fade_shape:.2f}; midDuck={selected.mid_duck:.2f}; "
+                f"echo={selected.echo_send:.2f}@{selected.echo_delay_beats:.2f}beat; "
+                f"air={selected.air_pocket:.2f}; filter={selected.filter_amount:.2f} "
+                f"({selected.out_highpass_hz:.0f}Hz→{selected.in_lowpass_hz:.0f}Hz); "
+                f"loop={selected.loop_mix:.2f}@{selected.loop_beats:.2f}beat; "
+                f"loopSrc={selected.loop_anchor:.2f}; "
+                f"gate={selected.gate_amount:.2f}@{selected.gate_beats:.2f}beat; "
+                f"lanes={selected.lane_a[0]:.2f}→{selected.lane_a[-1]:.2f}/"
+                f"{selected.lane_b[0]:.2f}→{selected.lane_b[-1]:.2f}; "
+                f"learnedPreference={('n/a' if preference_good_probability is None else f'{preference_good_probability:.2f}')}; "
+                "plan=local-search"
+            )
+        ),
+        transition_plan=(
+            transition_plan
+            if transition_plan is not None
+            else generated_plan
         ),
     )

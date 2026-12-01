@@ -2,7 +2,57 @@ import { computeCamelotCompatibility } from '../mir/harmony';
 import { computeOctaveFoldedMatch } from './transitionScorer';
 import type { BotTransitionPlan, TrackAnalysis } from '../../../types/music';
 
-export type FeedbackRating = 'good' | 'bad';
+export type DjFeedbackRating = 'signature' | 'clean' | 'needs_work' | 'avoid';
+export type LegacyFeedbackRating = 'good' | 'bad';
+export type FeedbackRating = DjFeedbackRating | LegacyFeedbackRating;
+
+export const FEEDBACK_RATING_LABELS: Readonly<Record<FeedbackRating, string>> = {
+  signature: '✨ Signature DJ',
+  clean: '✅ Propre',
+  needs_work: '🧪 À développer',
+  avoid: '⛔ À éviter',
+  good: 'Ancienne note : propre',
+  bad: 'Ancienne note : à revoir',
+};
+
+export const FEEDBACK_RATING_DESCRIPTIONS: Readonly<Record<DjFeedbackRating, string>> = {
+  signature: 'Musicale, propre et surprenante',
+  clean: 'Efficace, fluide et sûre',
+  needs_work: 'Bonne idée, mais un point doit progresser',
+  avoid: 'Collision, mauvais timing ou mauvais choix',
+};
+
+export function isPositiveRating(rating: FeedbackRating): boolean {
+  return rating === 'signature' || rating === 'clean' || rating === 'good';
+}
+
+export function isCorrectionRating(rating: FeedbackRating | undefined): boolean {
+  return rating === 'needs_work' || rating === 'avoid' || rating === 'bad';
+}
+
+export interface DjFeedbackAssessment {
+  /** Score global de réalisation, normalisé de 0 à 1. */
+  readonly quality: number;
+  /** Qualité du placement rythmique et de la phrase. */
+  readonly timing: number;
+  /** Continuité de l'énergie entre A et B. */
+  readonly energyFlow: number;
+  /** Innovation utile, sans confondre nouveauté et accident. */
+  readonly innovation: number;
+}
+
+const DEFAULT_DJ_ASSESSMENTS: Readonly<Record<DjFeedbackRating, DjFeedbackAssessment>> = {
+  signature: { quality: 1, timing: 0.95, energyFlow: 0.92, innovation: 1 },
+  clean: { quality: 0.86, timing: 0.86, energyFlow: 0.8, innovation: 0.42 },
+  needs_work: { quality: 0.48, timing: 0.5, energyFlow: 0.5, innovation: 0.68 },
+  avoid: { quality: 0.08, timing: 0.1, energyFlow: 0.12, innovation: 0.05 },
+};
+
+export function getDjFeedbackAssessment(rating: FeedbackRating): DjFeedbackAssessment {
+  if (rating === 'good') return DEFAULT_DJ_ASSESSMENTS.clean;
+  if (rating === 'bad') return DEFAULT_DJ_ASSESSMENTS.avoid;
+  return DEFAULT_DJ_ASSESSMENTS[rating];
+}
 
 export type FeedbackTag =
   | 'wrong_strategy'
@@ -106,6 +156,8 @@ export interface TransitionFeedbackRecord {
   readonly fromLabel: string;
   readonly toLabel: string;
   readonly rating: FeedbackRating;
+  /** Présent sur les nouvelles notes ; absent sur les exports legacy. */
+  readonly assessment?: DjFeedbackAssessment;
   readonly tags: readonly FeedbackTag[];
   readonly features: TransitionFeatureVector;
   readonly decision: TransitionDecisionSnapshot;
@@ -116,6 +168,10 @@ export interface DatasetSummary {
   readonly goodCount: number;
   readonly badCount: number;
   readonly goodRatePct: number;
+  readonly signatureCount: number;
+  readonly cleanCount: number;
+  readonly needsWorkCount: number;
+  readonly avoidCount: number;
   readonly readyForTraining: boolean;
   readonly minTargetSamples: number;
 }
@@ -218,8 +274,10 @@ export function extractTransitionContext(params: {
 export function createFeedbackRecord(
   context: CompletedTransitionContext,
   rating: FeedbackRating,
-  tags: readonly FeedbackTag[] = []
+  tags: readonly FeedbackTag[] = [],
+  assessmentPatch: Partial<DjFeedbackAssessment> = {}
 ): TransitionFeedbackRecord {
+  const assessment = getDjFeedbackAssessment(rating);
   return {
     schema: 'mixflow.transition-feedback.v1',
     id: context.transitionId,
@@ -227,7 +285,8 @@ export function createFeedbackRecord(
     fromLabel: context.fromLabel,
     toLabel: context.toLabel,
     rating,
-    tags: rating === 'good' ? [] : Array.from(new Set(tags)),
+    assessment: { ...assessment, ...assessmentPatch },
+    tags: isCorrectionRating(rating) ? Array.from(new Set(tags)) : [],
     features: context.features,
     decision: context.decision,
   };
@@ -249,9 +308,17 @@ export function computeDatasetSummary(
   const total = records.length;
   let goodCount = 0;
   let badCount = 0;
+  let signatureCount = 0;
+  let cleanCount = 0;
+  let needsWorkCount = 0;
+  let avoidCount = 0;
   for (const r of records) {
-    if (r.rating === 'good') goodCount++;
+    if (isPositiveRating(r.rating)) goodCount++;
     else badCount++;
+    if (r.rating === 'signature') signatureCount++;
+    if (r.rating === 'clean' || r.rating === 'good') cleanCount++;
+    if (r.rating === 'needs_work') needsWorkCount++;
+    if (r.rating === 'avoid' || r.rating === 'bad') avoidCount++;
   }
   const goodRatePct = total > 0 ? Math.round((goodCount / total) * 100) : 0;
   const readyForTraining =
@@ -261,6 +328,10 @@ export function computeDatasetSummary(
     goodCount,
     badCount,
     goodRatePct,
+    signatureCount,
+    cleanCount,
+    needsWorkCount,
+    avoidCount,
     readyForTraining,
     minTargetSamples: MIN_TRAINING_SAMPLES,
   };
@@ -286,7 +357,12 @@ export function parseFeedbackRecords(
       if (
         rec.schema === 'mixflow.transition-feedback.v1' &&
         typeof rec.id === 'string' &&
-        (rec.rating === 'good' || rec.rating === 'bad') &&
+        (rec.rating === 'signature' ||
+          rec.rating === 'clean' ||
+          rec.rating === 'needs_work' ||
+          rec.rating === 'avoid' ||
+          rec.rating === 'good' ||
+          rec.rating === 'bad') &&
         typeof rec.features === 'object' &&
         rec.features !== null &&
         typeof rec.decision === 'object' &&

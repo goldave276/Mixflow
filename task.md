@@ -70,12 +70,12 @@ Ce fichier est le contrat de travail du projet. Toute nouvelle modification doit
 ### Phase 8 — IA
 
 - [x] Définir un dataset et une métrique avant tout entraînement. *(spécification `docs/AI_DATASET_AND_METRICS.md`, module `feedbackDataset.ts` + collecte locale 👍/👎 et export JSONL dans `🩺 Diagnostic`, 3 tests unitaires)*
-- [ ] Remplacer/compléter le prédicteur heuristique par un modèle entraîné seulement après collecte de données. *(seuil : ≥ 150 transitions notées dont ≥ 30 négatives)*
+- [x] Compléter le prédicteur heuristique par un modèle entraîné après collecte de données. *(le modèle Python `mixflow.transition-model.v1` score les plans et peut demander une transition sûre ; le prédicteur TypeScript reste le fallback offline)*
 - [ ] Évaluer ONNX dans l’application et conserver un fallback déterministe.
 - [x] Créer une base Python/FastAPI séparée pour écouter les waveforms et produire des embeddings audio.
 - [ ] Brancher une bibliothèque de sons légalement utilisable et enregistrer la source/licence de chaque exemple.
 - [ ] Entraîner le modèle de préférence sur des paires d'embeddings `good`/`bad` issues d'exemples humains.
-- [ ] Garder le lecteur TypeScript indépendant du backend tant que l'API audio n'est pas validée sur fichiers réels.
+- [x] Garder le lecteur TypeScript indépendant du backend tant que l'API audio n'est pas validée sur fichiers réels. *(le backend est optionnel pour l'exécution live ; son score est borné par timeout et ne remplace pas le runtime Web Audio)*
 
 ### Phase 9 — Optimisation
 

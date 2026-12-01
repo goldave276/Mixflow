@@ -55,6 +55,24 @@ function previewPayload() {
     start_b_sec: 19.4,
     candidates_evaluated: 32,
     selected_profile: 'loopSrc=0.73; gate=0.37',
+    transition_plan: {
+      schema: 'mixflow.transition-plan.v1',
+      from_deck: 'A',
+      to_deck: 'B',
+      strategy: 'beatmatch_blend',
+      bars: 16,
+      duration_sec: 34.1,
+      outgoing_start_sec: 138.4,
+      incoming_start_sec: 19.4,
+      target_playback_rate: 0.9565,
+      echo_delay_sec: 0.25,
+      confidence: 0.82,
+      vocal_collision_probability: null,
+      reason: 'python selected gesture',
+      actions: [
+        { type: 'set-gain', deck: 'A', value: 1, atSec: 138.4 },
+      ],
+    },
   };
 }
 
@@ -118,6 +136,49 @@ describe('AudioIntelligenceClient', () => {
     }
   });
 
+  it('lit le statut persistant du modèle de transitions', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      expect(String(input)).toBe('http://127.0.0.1:18080/v1/feedback/status');
+      expect(init?.signal).toBeUndefined();
+      return new Response(JSON.stringify({
+        status: 'ready',
+        mode: 'avoidance',
+        records: 18,
+        good_records: 0,
+        bad_records: 18,
+        feature_dimension: 46,
+        model_id: 'transition-feedback-abc123',
+        model_version: 'mixflow.transition-model.v1',
+        trained_at: '2026-11-29T01:00:00+00:00',
+        dataset_digest: 'abc123',
+        published: true,
+        strategy_count: 3,
+        cv_roc_auc: 0.72,
+        cv_f1_bad: 0.81,
+        evaluation_folds: 5,
+      }), { status: 200 });
+    });
+    const client = new AudioIntelligenceClient('http://127.0.0.1:18080', fetchMock);
+
+    await expect(client.getTransitionFeedbackStatus()).resolves.toEqual({
+      status: 'ready',
+      mode: 'avoidance',
+      records: 18,
+      goodRecords: 0,
+      badRecords: 18,
+      featureDimension: 46,
+      modelId: 'transition-feedback-abc123',
+      modelVersion: 'mixflow.transition-model.v1',
+      trainedAt: '2026-11-29T01:00:00+00:00',
+      datasetDigest: 'abc123',
+      published: true,
+      strategyCount: 3,
+      cvRocAuc: 0.72,
+      cvF1Bad: 0.81,
+      evaluationFolds: 5,
+    });
+  });
+
   it('demande un preview AutoMix de deux fichiers et résout son URL audio', async () => {
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       expect(String(input)).toBe(
@@ -139,6 +200,38 @@ describe('AudioIntelligenceClient', () => {
     expect(result.previewUrl).toBe('http://127.0.0.1:18080/v1/previews/preview-123');
     expect(result.bars).toBe(16);
     expect(result.selectedProfile).toContain('loopSrc=0.73');
+    expect(result.transitionPlan?.schema).toBe('mixflow.transition-plan.v1');
+    expect(result.transitionPlan?.strategy).toBe('beatmatch_blend');
+  });
+
+  it('transmet le plan canonique choisi par src au renderer Python', async () => {
+    const plan = {
+      schema: 'mixflow.transition-plan.v1',
+      from_deck: 'A',
+      to_deck: 'B',
+      strategy: 'crossfade',
+      bars: 8,
+      duration_sec: 16,
+      outgoing_start_sec: 142,
+      incoming_start_sec: 4,
+      target_playback_rate: 1.012,
+      echo_delay_sec: 0.25,
+      confidence: 0.9,
+      vocal_collision_probability: 0.04,
+      reason: 'plan local',
+      actions: [],
+    } as const;
+    const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
+      expect(init?.body).toBeInstanceOf(FormData);
+      const form = init?.body as FormData;
+      expect(form.get('transition_plan')).toBe(JSON.stringify(plan));
+      return new Response(JSON.stringify(previewPayload()), { status: 200 });
+    });
+    const client = new AudioIntelligenceClient('http://127.0.0.1:18080', fetchMock);
+
+    await client.renderPreview(new Blob(['a']), new Blob(['b']), {
+      transitionPlan: plan,
+    });
   });
 
   it('transmet la préférence apprise au renderer et entraîne le modèle feedback', async () => {
@@ -150,12 +243,23 @@ describe('AudioIntelligenceClient', () => {
         expect(JSON.parse(String(init?.body))).toEqual({ records: [{ rating: 'good' }] });
         return new Response(
           JSON.stringify({
-            status: 'ready',
+            status: 'pending',
             mode: 'preference',
+            submitted_records: 1,
             records: 4,
             good_records: 2,
             bad_records: 2,
             feature_dimension: 46,
+            dataset_records: 4,
+            model_id: 'transition-feedback-abc123',
+            model_version: 'mixflow.transition-model.v1',
+            trained_at: '2026-11-29T01:00:00+00:00',
+            dataset_digest: 'abc123',
+            published: false,
+            strategy_count: 2,
+            cv_roc_auc: null,
+            cv_f1_bad: null,
+            evaluation_folds: 0,
           }),
           { status: 200 }
         );
@@ -167,7 +271,7 @@ describe('AudioIntelligenceClient', () => {
           decision: { strategy: 'echo_out' },
         });
         return new Response(
-          JSON.stringify({ ready: true, good_probability: 0.83, bad_probability: 0.17 }),
+          JSON.stringify({ ready: true, good_probability: 0.83, bad_probability: 0.17, innovation_score: 0.73 }),
           { status: 200 }
         );
       }
@@ -178,11 +282,20 @@ describe('AudioIntelligenceClient', () => {
 
     const trained = await client.trainTransitionFeedback([{ rating: 'good' }]);
     expect(trained.goodRecords).toBe(2);
+    expect(trained.submittedRecords).toBe(1);
+    expect(trained.records).toBe(4);
+    expect(trained.status).toBe('pending');
+    expect(trained.published).toBe(false);
+    expect(trained.strategyCount).toBe(2);
+    expect(trained.cvRocAuc).toBeNull();
+    expect(trained.evaluationFolds).toBe(0);
+    expect(trained.modelVersion).toBe('mixflow.transition-model.v1');
     const prediction = await client.predictTransitionFeedback(
       { fromBpm: 110 },
       { strategy: 'echo_out' }
     );
     expect(prediction.goodProbability).toBe(0.83);
+    expect(prediction.innovationScore).toBe(0.73);
     await client.renderPreview(new Blob(['a']), new Blob(['b']), {
       preferenceGoodProbability: prediction.goodProbability ?? undefined,
     });

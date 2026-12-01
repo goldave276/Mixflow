@@ -3,7 +3,10 @@ import { analyzeAudioBlob } from './audio/audioAnalyzer';
 import {
   AudioIntelligenceClient,
   type AudioIntelligencePreview,
+  type TransitionFeedbackStatus,
 } from './audio/ai/audioIntelligenceClient';
+import { shouldApplyBackendSafetyGuard } from './audio/ai/backendTransitionGuard';
+import { toBotTransitionPlan } from './audio/ai/transitionPlanContract';
 import { sortTracksHarmonically } from './audio/autoMixBot';
 import { generateDemoPack } from './audio/demoSynth';
 import {
@@ -20,6 +23,8 @@ import {
   saveFeedbackRecords,
   serializeDatasetToJsonl,
   extractTransitionContext,
+  isCorrectionRating,
+  type DjFeedbackAssessment,
   type CompletedTransitionContext,
   type FeedbackRating,
   type FeedbackTag,
@@ -182,7 +187,14 @@ export function App() {
   const [isGeneratingAiPreview, setIsGeneratingAiPreview] = useState(false);
   const [isTrainingBackend, setIsTrainingBackend] = useState(false);
   const [backendModelReady, setBackendModelReady] = useState(false);
+  const [backendModelId, setBackendModelId] = useState<string | null>(null);
+  const [backendModelQuality, setBackendModelQuality] = useState<Pick<
+    TransitionFeedbackStatus,
+    'cvRocAuc' | 'cvF1Bad' | 'evaluationFolds'
+  > | null>(null);
   const [backendTrainingStatus, setBackendTrainingStatus] = useState<string | null>(null);
+  const backendGuardedPairsRef = useRef<Set<string>>(new Set());
+  const autoPreviewPairsRef = useRef<Set<string>>(new Set());
 
   const refreshQuota = useCallback(async () => {
     const quota = await getStorageQuota();
@@ -207,6 +219,34 @@ export function App() {
       window.removeEventListener('offline', onOffline);
     };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void audioIntelligenceClient
+      .getTransitionFeedbackStatus()
+      .then((status) => {
+        if (!cancelled) {
+          setBackendModelReady(status.status === 'ready' && status.published);
+          setBackendModelId(status.modelId);
+          setBackendModelQuality({
+            cvRocAuc: status.cvRocAuc,
+            cvF1Bad: status.cvF1Bad,
+            evaluationFolds: status.evaluationFolds,
+          });
+        }
+      })
+      .catch(() => {
+        // Le mode offline reste fonctionnel lorsque FastAPI n'est pas lancé.
+        if (!cancelled) {
+          setBackendModelReady(false);
+          setBackendModelId(null);
+          setBackendModelQuality(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [audioIntelligenceClient]);
 
   useEffect(() => {
     let cancelled = false;
@@ -314,6 +354,144 @@ export function App() {
     engine.loadQueue(queueEntries);
   }, [engine, queueEntries]);
 
+  useEffect(() => {
+    const transition = engineState.transition;
+    const currentEntry =
+      engineState.currentIndex >= 0 ? queueEntries[engineState.currentIndex] : undefined;
+    const nextEntry =
+      engineState.nextIndex >= 0 ? queueEntries[engineState.nextIndex] : undefined;
+
+    // Le score distant est un garde-fou, jamais une dépendance au démarrage :
+    // le plan TypeScript existe déjà et l'audio peut continuer hors-ligne.
+    if (
+      !backendModelReady ||
+      !transition ||
+      !currentEntry ||
+      !nextEntry ||
+      engineState.nextForceSafe ||
+      engineState.nextLockedStrategy
+    ) {
+      return;
+    }
+
+    const pairKey = [currentEntry.asset.assetId, nextEntry.asset.assetId].join(':');
+    if (backendGuardedPairsRef.current.has(pairKey)) return;
+    backendGuardedPairsRef.current.add(pairKey);
+
+    const controller = new AbortController();
+    const timeoutId = globalThis.setTimeout(() => controller.abort(), 1200);
+    const context = extractTransitionContext({
+      transitionId: ['score', currentEntry.itemId, nextEntry.itemId].join('_'),
+      fromLabel: currentEntry.title,
+      toLabel: nextEntry.title,
+      fromDurationSec: currentEntry.asset.durationSec,
+      toDurationSec: nextEntry.asset.durationSec,
+      fromAnalysis: currentEntry.asset.analysis,
+      toAnalysis: nextEntry.asset.analysis,
+      plan: transition,
+    });
+
+    void audioIntelligenceClient
+      .predictTransitionFeedback(context.features, context.decision, controller.signal)
+      .then((prediction) => {
+        if (
+          shouldApplyBackendSafetyGuard({
+            ready: prediction.ready,
+            goodProbability: prediction.goodProbability,
+            forceSafe: engineState.nextForceSafe,
+            lockedStrategy: Boolean(engineState.nextLockedStrategy),
+          })
+        ) {
+          // Le backend ne remplace pas le planificateur local : il peut seulement
+          // demander la branche sûre, qui reste déterministe et sans réseau.
+          engine.setNextForceSafe(true);
+        }
+      })
+      .catch(() => {
+        // Timeout, backend arrêté ou modèle indisponible : le plan local reste actif.
+      })
+      .finally(() => globalThis.clearTimeout(timeoutId));
+
+    return () => {
+      controller.abort();
+      globalThis.clearTimeout(timeoutId);
+    };
+  }, [
+    audioIntelligenceClient,
+    backendModelReady,
+    engine,
+    engineState.currentIndex,
+    engineState.nextIndex,
+    engineState.nextForceSafe,
+    engineState.nextLockedStrategy,
+    engineState.transition,
+    queueEntries,
+  ]);
+
+  useEffect(() => {
+    const currentEntry =
+      engineState.currentIndex >= 0 ? queueEntries[engineState.currentIndex] : undefined;
+    const nextEntry =
+      engineState.nextIndex >= 0 ? queueEntries[engineState.nextIndex] : undefined;
+    if (!config.enabled || !isOnline || !currentEntry || !nextEntry) return;
+
+    const pairKey = [currentEntry.itemId, nextEntry.itemId].join(':');
+    if (autoPreviewPairsRef.current.has(pairKey)) return;
+    autoPreviewPairsRef.current.add(pairKey);
+
+    const controller = new AbortController();
+    const timeoutId = globalThis.setTimeout(() => controller.abort(), 12_000);
+    void Promise.all([
+      readAudioBlob(currentEntry.asset.opfsPath),
+      readAudioBlob(nextEntry.asset.opfsPath),
+    ])
+      .then(([blobA, blobB]) => {
+        if (!blobA || !blobB) {
+          throw new Error('Audio local indisponible pour le plan IA.');
+        }
+        return audioIntelligenceClient.renderPreview(blobA, blobB, {
+          fileNameA: currentEntry.asset.fileName,
+          fileNameB: nextEntry.asset.fileName,
+          bars: 16,
+          maxStretch: 0.06,
+          signal: controller.signal,
+        });
+      })
+      .then((preview) => {
+        if (!preview.transitionPlan) return;
+        const liveState = engine.getState();
+        const liveCurrent =
+          liveState.currentIndex >= 0 ? liveState.queue[liveState.currentIndex] : undefined;
+        const liveNext =
+          liveState.nextIndex >= 0 ? liveState.queue[liveState.nextIndex] : undefined;
+        if (liveCurrent?.itemId !== currentEntry.itemId || liveNext?.itemId !== nextEntry.itemId) {
+          return;
+        }
+        engine.setAuthoritativeAiPlan(
+          preview.transitionPlan,
+          currentEntry.itemId,
+          nextEntry.itemId
+        );
+      })
+      .catch(() => {
+        // FastAPI est optionnel : le plan local reste le secours sans bruit UI.
+      })
+      .finally(() => globalThis.clearTimeout(timeoutId));
+
+    return () => {
+      controller.abort();
+      globalThis.clearTimeout(timeoutId);
+    };
+  }, [
+    audioIntelligenceClient,
+    config.enabled,
+    engine,
+    engineState.currentIndex,
+    engineState.nextIndex,
+    isOnline,
+    queueEntries,
+  ]);
+
   const handleConfigChange = (next: AutoMixConfig) => {
     setConfig(next);
     engine.setConfig(next);
@@ -378,10 +556,41 @@ export function App() {
       const preview = await audioIntelligenceClient.renderPreview(blobA, blobB, {
         fileNameA: currentEntry.asset.fileName,
         fileNameB: nextEntry.asset.fileName,
+        // Python choisit désormais la transition. `bars` reste une contrainte
+        // de durée, pas une décision copiée depuis l'ancien bot TypeScript.
+        bars: 16,
+        maxStretch: 0.06,
         preferenceGoodProbability,
       });
+      const authoritativePlan = preview.transitionPlan;
+      const previewPlan = authoritativePlan
+        ? toBotTransitionPlan(
+            authoritativePlan,
+            engineState.activeDeck,
+            engineState.activeDeck === 'A' ? 'B' : 'A'
+          )
+        : engineState.transition;
+      const authoritativeContext = previewPlan
+        ? extractTransitionContext({
+            transitionId: `preview_${currentEntry.itemId}_${nextEntry.itemId}`,
+            fromLabel: currentEntry.title,
+            toLabel: nextEntry.title,
+            fromDurationSec: currentEntry.asset.durationSec,
+            toDurationSec: nextEntry.asset.durationSec,
+            fromAnalysis: currentEntry.asset.analysis,
+            toAnalysis: nextEntry.asset.analysis,
+            plan: previewPlan,
+          })
+        : previewContext;
+      if (authoritativePlan) {
+        engine.setAuthoritativeAiPlan(
+          authoritativePlan,
+          currentEntry.itemId,
+          nextEntry.itemId
+        );
+      }
       setAiPreview(preview);
-      setAiPreviewContext(previewContext);
+      setAiPreviewContext(authoritativeContext);
     } catch (error) {
       setGlobalError(
         error instanceof Error
@@ -396,15 +605,16 @@ export function App() {
     backendModelReady,
     engineState.currentIndex,
     engineState.nextIndex,
+    engineState.activeDeck,
+    engineState.transition,
     feedbackRecords,
     queueEntries,
   ]);
 
   const handleTrainBackend = useCallback(async () => {
-    const goodCount = feedbackRecords.filter((record) => record.rating === 'good').length;
-    const badCount = feedbackRecords.length - goodCount;
+    const badCount = feedbackRecords.filter((record) => isCorrectionRating(record.rating)).length;
     if (feedbackRecords.length < 4 || badCount === 0) {
-      setBackendTrainingStatus('Il faut au moins 4 notes, dont au moins un bad à éviter.');
+      setBackendTrainingStatus('Il faut au moins 4 notes, dont au moins une transition à développer ou à éviter.');
       return;
     }
 
@@ -420,12 +630,21 @@ export function App() {
       const audioModelMessage =
         'apprentissage audio différé (aucun chargement CLAP pendant les notes)';
 
-      setBackendModelReady(true);
+      setBackendModelReady(directResult.published);
+      setBackendModelId(directResult.modelId);
+      setBackendModelQuality({
+        cvRocAuc: directResult.cvRocAuc,
+        cvF1Bad: directResult.cvF1Bad,
+        evaluationFolds: directResult.evaluationFolds,
+      });
       const learningMode = directResult.mode === 'avoidance'
         ? 'mode évitement (les sorties bad sont pénalisées)'
         : 'mode préférence';
+      const publicationMessage = directResult.published
+        ? 'modèle publié et actif'
+        : 'modèle entraîné en attente du seuil de publication (150 retours / 30 bad / 3 stratégies)';
       setBackendTrainingStatus(
-        `Backend prêt : ${directResult.records} feedbacks (${directResult.goodRecords} good / ${directResult.badRecords} bad), ${learningMode}, ${audioModelMessage}.`
+        `Backend : ${directResult.records} feedbacks (${directResult.goodRecords} good / ${directResult.badRecords} bad), ${learningMode}, ${publicationMessage}, modèle ${directResult.modelId ?? 'sans identifiant'}, ${audioModelMessage}.`
       );
     } catch (error) {
       setBackendTrainingStatus(null);
@@ -877,16 +1096,21 @@ export function App() {
     (
       context: CompletedTransitionContext,
       rating: FeedbackRating,
-      tags: readonly FeedbackTag[]
+      tags: readonly FeedbackTag[],
+      assessment?: Partial<DjFeedbackAssessment>
     ) => {
-      const record = createFeedbackRecord(context, rating, tags);
+      const previous = feedbackRecords.find((record) => record.id === context.transitionId);
+      const record = createFeedbackRecord(context, rating, tags, {
+        ...previous?.assessment,
+        ...assessment,
+      });
       setFeedbackRecords((prev) => {
         const next = appendFeedbackRecord(prev, record);
         saveFeedbackRecords(next);
         return next;
       });
     },
-    []
+    [feedbackRecords]
   );
 
   const handleExportDataset = useCallback(() => {
@@ -1039,6 +1263,8 @@ export function App() {
           isTrainingBackend={isTrainingBackend}
           backendTrainingStatus={backendTrainingStatus}
           backendModelReady={backendModelReady}
+          backendModelId={backendModelId}
+          backendModelQuality={backendModelQuality}
           getFrequencyData={getFrequencyData}
         />
 

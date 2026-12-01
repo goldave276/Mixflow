@@ -1,3 +1,8 @@
+import {
+  parseTransitionPlanContract,
+  type TransitionPlanContract,
+} from './transitionPlanContract';
+
 export interface AudioIntelligenceSegment {
   readonly index: number;
   readonly startSec: number;
@@ -56,6 +61,8 @@ export interface AudioIntelligencePreview {
   readonly startBSec: number;
   readonly candidatesEvaluated: number;
   readonly selectedProfile: string;
+  readonly planApplied: boolean;
+  readonly transitionPlan: TransitionPlanContract | null;
 }
 
 export interface AudioIntelligencePreviewOptions {
@@ -65,6 +72,7 @@ export interface AudioIntelligencePreviewOptions {
   readonly fileNameB?: string;
   readonly signal?: AbortSignal;
   readonly preferenceGoodProbability?: number;
+  readonly transitionPlan?: TransitionPlanContract;
 }
 
 export interface PairPreferenceExample {
@@ -80,12 +88,41 @@ export interface PreferenceTrainingResult {
 }
 
 export interface TransitionFeedbackTrainingResult {
-  readonly status: 'ready';
+  readonly status: 'ready' | 'pending';
   readonly mode: 'preference' | 'avoidance';
+  readonly submittedRecords: number;
   readonly records: number;
   readonly goodRecords: number;
   readonly badRecords: number;
   readonly featureDimension: number;
+  readonly datasetRecords: number;
+  readonly modelId: string | null;
+  readonly modelVersion: 'mixflow.transition-model.v1' | null;
+  readonly trainedAt: string | null;
+  readonly datasetDigest: string | null;
+  readonly published: boolean;
+  readonly strategyCount: number;
+  readonly cvRocAuc: number | null;
+  readonly cvF1Bad: number | null;
+  readonly evaluationFolds: number;
+}
+
+export interface TransitionFeedbackStatus {
+  readonly status: 'ready' | 'not_ready';
+  readonly mode: 'preference' | 'avoidance' | null;
+  readonly records: number;
+  readonly goodRecords: number;
+  readonly badRecords: number;
+  readonly featureDimension: number;
+  readonly modelId: string | null;
+  readonly modelVersion: 'mixflow.transition-model.v1' | null;
+  readonly trainedAt: string | null;
+  readonly datasetDigest: string | null;
+  readonly published: boolean;
+  readonly strategyCount: number;
+  readonly cvRocAuc: number | null;
+  readonly cvF1Bad: number | null;
+  readonly evaluationFolds: number;
 }
 
 export class AudioIntelligenceError extends Error {
@@ -115,6 +152,16 @@ function requiredString(value: unknown, field: string): string {
 function nullableString(value: unknown, field: string): string | null {
   if (value === null) return null;
   return requiredString(value, field);
+}
+
+function optionalNullableString(value: unknown, field: string): string | null {
+  if (value === undefined || value === null) return null;
+  return requiredString(value, field);
+}
+
+function optionalNumber(value: unknown, field: string): number | null {
+  if (value === undefined || value === null) return null;
+  return requiredNumber(value, field);
 }
 
 function requiredNumber(value: unknown, field: string): number {
@@ -194,13 +241,80 @@ function parsePreviewResponse(value: unknown): AudioIntelligencePreview {
     startBSec: requiredNumber(value.start_b_sec, 'start_b_sec'),
     candidatesEvaluated: requiredNumber(value.candidates_evaluated, 'candidates_evaluated'),
     selectedProfile: requiredString(value.selected_profile, 'selected_profile'),
+    planApplied: value.plan_applied === true,
+    transitionPlan: parseTransitionPlanContract(value.transition_plan),
   };
+}
+
+function writeAscii(view: DataView, offset: number, value: string): void {
+  for (let index = 0; index < value.length; index++) {
+    view.setUint8(offset + index, value.charCodeAt(index) & 0xff);
+  }
+}
+
+function encodePcm16Wav(audio: AudioBuffer): Blob {
+  const channels = Math.min(2, Math.max(1, audio.numberOfChannels));
+  const frameCount = audio.length;
+  const bytesPerSample = 2;
+  const dataSize = frameCount * channels * bytesPerSample;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+
+  writeAscii(view, 0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeAscii(view, 8, 'WAVE');
+  writeAscii(view, 12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, channels, true);
+  view.setUint32(24, audio.sampleRate, true);
+  view.setUint32(28, audio.sampleRate * channels * bytesPerSample, true);
+  view.setUint16(32, channels * bytesPerSample, true);
+  view.setUint16(34, 16, true);
+  writeAscii(view, 36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  const channelData = Array.from({ length: channels }, (_, channel) =>
+    audio.getChannelData(channel)
+  );
+  let offset = 44;
+  for (let frame = 0; frame < frameCount; frame++) {
+    for (let channel = 0; channel < channels; channel++) {
+      const sample = Math.max(-1, Math.min(1, channelData[channel]?.[frame] ?? 0));
+      view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+      offset += bytesPerSample;
+    }
+  }
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+async function normalizeBlobForPreview(blob: Blob): Promise<Blob> {
+  if (typeof window === 'undefined' || typeof window.AudioContext !== 'function') {
+    throw new Error('Décodage audio navigateur indisponible pour réparer le fichier.');
+  }
+  const context = new window.AudioContext();
+  try {
+    const decoded = await context.decodeAudioData(await blob.arrayBuffer());
+    return encodePcm16Wav(decoded);
+  } finally {
+    await context.close().catch(() => undefined);
+  }
+}
+
+function shouldRetryPreviewAsWav(error: unknown): error is AudioIntelligenceError {
+  return (
+    error instanceof AudioIntelligenceError &&
+    error.status === 422 &&
+    /invalid data|consecutive mpeg|opening input|ffmpeg/i.test(error.message)
+  );
 }
 
 function parseTrainingResponse(value: unknown): PreferenceTrainingResult {
   if (!isRecord(value)) throw new Error('Réponse IA invalide : entraînement audio');
   return {
-    status: value.status === 'ready' ? 'ready' : (() => { throw new Error('Réponse IA invalide : status'); })(),
+    status: value.status === 'ready'
+      ? value.status
+      : (() => { throw new Error('Réponse IA invalide : status'); })(),
     examples: requiredNumber(value.examples, 'examples'),
     embeddingDimension: requiredNumber(value.embedding_dimension, 'embedding_dimension'),
   };
@@ -212,12 +326,75 @@ function parseFeedbackTrainingResponse(value: unknown): TransitionFeedbackTraini
     ? value.mode
     : 'preference';
   return {
-    status: value.status === 'ready' ? 'ready' : (() => { throw new Error('Réponse IA invalide : status'); })(),
+    status: value.status === 'ready' || value.status === 'pending'
+      ? value.status
+      : (() => { throw new Error('Réponse IA invalide : status'); })(),
+    mode,
+    submittedRecords: requiredNumber(value.submitted_records ?? value.records, 'submitted_records'),
+    records: requiredNumber(value.records, 'records'),
+    goodRecords: requiredNumber(value.good_records, 'good_records'),
+    badRecords: requiredNumber(value.bad_records, 'bad_records'),
+    featureDimension: requiredNumber(value.feature_dimension, 'feature_dimension'),
+    datasetRecords:
+      typeof value.dataset_records === 'number'
+        ? requiredNumber(value.dataset_records, 'dataset_records')
+        : requiredNumber(value.records, 'records'),
+    modelId: optionalNullableString(value.model_id, 'model_id'),
+    modelVersion:
+      value.model_version === undefined || value.model_version === null
+        ? null
+        : value.model_version === 'mixflow.transition-model.v1'
+          ? value.model_version
+          : (() => { throw new Error('Réponse IA invalide : model_version'); })(),
+    trainedAt: optionalNullableString(value.trained_at, 'trained_at'),
+    datasetDigest: optionalNullableString(value.dataset_digest, 'dataset_digest'),
+    published: typeof value.published === 'boolean' ? value.published : value.status === 'ready',
+    strategyCount: typeof value.strategy_count === 'number'
+      ? requiredNumber(value.strategy_count, 'strategy_count')
+      : 0,
+    cvRocAuc: optionalNumber(value.cv_roc_auc, 'cv_roc_auc'),
+    cvF1Bad: optionalNumber(value.cv_f1_bad, 'cv_f1_bad'),
+    evaluationFolds: typeof value.evaluation_folds === 'number'
+      ? requiredNumber(value.evaluation_folds, 'evaluation_folds')
+      : 0,
+  };
+}
+
+function parseFeedbackStatusResponse(value: unknown): TransitionFeedbackStatus {
+  if (!isRecord(value)) throw new Error('Réponse IA invalide : statut feedback');
+  const status = value.status === 'ready' || value.status === 'not_ready'
+    ? value.status
+    : (() => { throw new Error('Réponse IA invalide : feedback.status'); })();
+  const mode = value.mode === null || value.mode === undefined
+    ? null
+    : value.mode === 'preference' || value.mode === 'avoidance'
+      ? value.mode
+      : (() => { throw new Error('Réponse IA invalide : feedback.mode'); })();
+  return {
+    status,
     mode,
     records: requiredNumber(value.records, 'records'),
     goodRecords: requiredNumber(value.good_records, 'good_records'),
     badRecords: requiredNumber(value.bad_records, 'bad_records'),
     featureDimension: requiredNumber(value.feature_dimension, 'feature_dimension'),
+    modelId: optionalNullableString(value.model_id, 'model_id'),
+    modelVersion:
+      value.model_version === undefined || value.model_version === null
+        ? null
+        : value.model_version === 'mixflow.transition-model.v1'
+          ? value.model_version
+          : (() => { throw new Error('Réponse IA invalide : feedback.model_version'); })(),
+    trainedAt: optionalNullableString(value.trained_at, 'trained_at'),
+    datasetDigest: optionalNullableString(value.dataset_digest, 'dataset_digest'),
+    published: typeof value.published === 'boolean' ? value.published : value.status === 'ready',
+    strategyCount: typeof value.strategy_count === 'number'
+      ? requiredNumber(value.strategy_count, 'strategy_count')
+      : 0,
+    cvRocAuc: optionalNumber(value.cv_roc_auc, 'cv_roc_auc'),
+    cvF1Bad: optionalNumber(value.cv_f1_bad, 'cv_f1_bad'),
+    evaluationFolds: typeof value.evaluation_folds === 'number'
+      ? requiredNumber(value.evaluation_folds, 'evaluation_folds')
+      : 0,
   };
 }
 
@@ -225,6 +402,7 @@ function parseFeedbackPredictionResponse(value: unknown): {
   readonly ready: boolean;
   readonly goodProbability: number | null;
   readonly badProbability: number | null;
+  readonly innovationScore: number | null;
 } {
   if (!isRecord(value) || typeof value.ready !== 'boolean') {
     throw new Error('Réponse IA invalide : prediction feedback');
@@ -233,6 +411,10 @@ function parseFeedbackPredictionResponse(value: unknown): {
     ready: value.ready,
     goodProbability: value.good_probability === null ? null : requiredNumber(value.good_probability, 'good_probability'),
     badProbability: value.bad_probability === null ? null : requiredNumber(value.bad_probability, 'bad_probability'),
+    innovationScore:
+      value.innovation_score === undefined || value.innovation_score === null
+        ? null
+        : requiredNumber(value.innovation_score, 'innovation_score'),
   };
 }
 
@@ -308,9 +490,6 @@ export class AudioIntelligenceClient {
     trackB: Blob,
     options: AudioIntelligencePreviewOptions = {}
   ): Promise<AudioIntelligencePreview> {
-    const form = new FormData();
-    form.append('track_a', trackA, options.fileNameA ?? 'track-a.audio');
-    form.append('track_b', trackB, options.fileNameB ?? 'track-b.audio');
     const query = new URLSearchParams({
       bars: String(options.bars ?? 16),
       max_stretch: String(options.maxStretch ?? 0.08),
@@ -318,15 +497,45 @@ export class AudioIntelligenceClient {
     if (options.preferenceGoodProbability !== undefined) {
       query.set('preference_good_probability', String(options.preferenceGoodProbability));
     }
-    const response = await this.fetchImpl(
-      `${this.baseUrl}/v1/render-preview?${query.toString()}`,
-      {
-        method: 'POST',
-        body: form,
-        signal: options.signal,
+    const request = async (
+      sourceA: Blob,
+      sourceB: Blob,
+      fileNameA: string,
+      fileNameB: string
+    ): Promise<AudioIntelligencePreview> => {
+      const requestForm = new FormData();
+      requestForm.append('track_a', sourceA, fileNameA);
+      requestForm.append('track_b', sourceB, fileNameB);
+      if (options.transitionPlan) {
+        requestForm.append('transition_plan', JSON.stringify(options.transitionPlan));
       }
-    );
-    const preview = await this.parseResponse(response, parsePreviewResponse);
+      const response = await this.fetchImpl(
+        `${this.baseUrl}/v1/render-preview?${query.toString()}`,
+        {
+          method: 'POST',
+          body: requestForm,
+          signal: options.signal,
+        }
+      );
+      return this.parseResponse(response, parsePreviewResponse);
+    };
+
+    let preview: AudioIntelligencePreview;
+    try {
+      preview = await request(
+        trackA,
+        trackB,
+        options.fileNameA ?? 'track-a.audio',
+        options.fileNameB ?? 'track-b.audio'
+      );
+    } catch (error) {
+      if (!shouldRetryPreviewAsWav(error)) throw error;
+      const [wavA, wavB] = await Promise.all([
+        normalizeBlobForPreview(trackA),
+        normalizeBlobForPreview(trackB),
+      ]);
+      preview = await request(wavA, wavB, 'track-a-repaired.wav', 'track-b-repaired.wav');
+    }
     return {
       ...preview,
       previewUrl: this.resolveUrl(preview.previewUrl),
@@ -389,11 +598,23 @@ export class AudioIntelligenceClient {
     return this.parseResponse(response, parseFeedbackTrainingResponse);
   }
 
+  async getTransitionFeedbackStatus(
+    signal?: AbortSignal
+  ): Promise<TransitionFeedbackStatus> {
+    const response = await this.fetchImpl(`${this.baseUrl}/v1/feedback/status`, { signal });
+    return this.parseResponse(response, parseFeedbackStatusResponse);
+  }
+
   async predictTransitionFeedback(
     features: object,
     decision: object,
     signal?: AbortSignal
-  ): Promise<{ readonly ready: boolean; readonly goodProbability: number | null }> {
+  ): Promise<{
+    readonly ready: boolean;
+    readonly goodProbability: number | null;
+    readonly badProbability: number | null;
+    readonly innovationScore: number | null;
+  }> {
     const response = await this.fetchImpl(`${this.baseUrl}/v1/feedback/predict`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -401,7 +622,12 @@ export class AudioIntelligenceClient {
       signal,
     });
     const parsed = await this.parseResponse(response, parseFeedbackPredictionResponse);
-    return { ready: parsed.ready, goodProbability: parsed.goodProbability };
+    return {
+      ready: parsed.ready,
+      goodProbability: parsed.goodProbability,
+      badProbability: parsed.badProbability,
+      innovationScore: parsed.innovationScore,
+    };
   }
 
   private async parseResponse<T>(

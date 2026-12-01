@@ -41,6 +41,31 @@ class AnalyzeResponse(BaseModel):
     segments: list[SegmentFeatures]
 
 
+class TransitionPlanPayload(BaseModel):
+    """Canonical plan chosen by the TypeScript DJ Brain.
+
+    The renderer accepts the plan as data rather than recomputing a second
+    transition. Extra DSP details remain available for the next renderer
+    adapters through `actions` and `choreography`.
+    """
+
+    schema_version: Literal["mixflow.transition-plan.v1"] = Field(alias="schema")
+    from_deck: Literal["A", "B"]
+    to_deck: Literal["A", "B"]
+    strategy: str
+    bars: int = Field(ge=2, le=32)
+    duration_sec: float = Field(gt=0)
+    outgoing_start_sec: float = Field(ge=0)
+    incoming_start_sec: float = Field(ge=0)
+    target_playback_rate: float = Field(gt=0.5, lt=2.0)
+    echo_delay_sec: float = Field(ge=0)
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    vocal_collision_probability: float | None = Field(default=None, ge=0, le=1)
+    reason: str = ""
+    actions: list[dict] = Field(default_factory=list)
+    choreography: dict | None = None
+
+
 class RenderPreviewResponse(BaseModel):
     preview_id: str
     preview_url: str
@@ -54,6 +79,8 @@ class RenderPreviewResponse(BaseModel):
     start_b_sec: float
     candidates_evaluated: int
     selected_profile: str
+    plan_applied: bool = False
+    transition_plan: TransitionPlanPayload | None = None
 
 
 class HealthResponse(BaseModel):
@@ -102,12 +129,41 @@ class FeedbackTrainRequest(BaseModel):
 
 
 class FeedbackTrainResponse(BaseModel):
-    status: Literal["ready"]
+    status: Literal["ready", "pending"]
     mode: Literal["preference", "avoidance"]
+    submitted_records: int
     records: int
     good_records: int
     bad_records: int
     feature_dimension: int
+    dataset_records: int = 0
+    model_id: str
+    model_version: Literal["mixflow.transition-model.v1"]
+    trained_at: str
+    dataset_digest: str
+    published: bool
+    strategy_count: int
+    cv_roc_auc: float | None = None
+    cv_f1_bad: float | None = None
+    evaluation_folds: int = 0
+
+
+class FeedbackStatusResponse(BaseModel):
+    status: Literal["ready", "not_ready"]
+    mode: Literal["preference", "avoidance"] | None = None
+    records: int = 0
+    good_records: int = 0
+    bad_records: int = 0
+    feature_dimension: int
+    model_id: str | None = None
+    model_version: Literal["mixflow.transition-model.v1"] | None = None
+    trained_at: str | None = None
+    dataset_digest: str | None = None
+    published: bool = False
+    strategy_count: int = 0
+    cv_roc_auc: float | None = None
+    cv_f1_bad: float | None = None
+    evaluation_folds: int = 0
 
 
 class FeedbackPredictRequest(BaseModel):
@@ -119,3 +175,4 @@ class FeedbackPredictResponse(BaseModel):
     ready: bool
     good_probability: float | None = None
     bad_probability: float | None = None
+    innovation_score: float | None = None

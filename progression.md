@@ -1,6 +1,6 @@
 # MixFlow — progression
 
-Dernier audit : **28/11/2026**
+Dernier audit : **29/11/2026**
 
 ## Résumé
 
@@ -13,7 +13,7 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 | Vérification | Résultat |
 | --- | --- |
 | `npm run typecheck` | OK |
-| `npm test` | OK — 20 fichiers, 119 tests (28/11) |
+| `npm test` | OK — 24 fichiers, 132 tests (29/11) |
 | `vite build` | OK |
 | Git au début de l’audit | modifications locales existantes, conservées et auditées |
 | `npm run build` | OK — bundle production généré |
@@ -397,3 +397,122 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 - **Ingestion** : import globalement protégé par `try/catch/finally`, rollback des assets et blobs déjà créés en cas d'erreur, progression toujours remise à zéro et message utilisateur explicite.
 - **Analyse fallback** : ajout d'un timeout de 5 secondes sur `loadedmetadata`/`error`, y compris quand le navigateur ne répond jamais.
 - **Vérification** : typecheck OK ; tests audio/fallback et régression AutoMix OK (9 tests).
+
+### 29/11/2026 (Suite 12) — Statut persistant du modèle de transitions
+
+- **Backend** : `TransitionPreferenceModel` conserve maintenant son mode (`preference` ou `avoidance`), le nombre de retours et la répartition `good`/`bad`. Le mode évitement est également sérialisé, ce qui évite de perdre l'apprentissage négatif au redémarrage de FastAPI.
+- **Contrat HTTP** : ajout de `GET /v1/feedback/status`. Le client TypeScript valide et normalise ce statut ; `App` initialise l'indicateur « Modèle backend actif » sans entraîner ni charger CLAP automatiquement.
+- **Offline-first** : si le backend est arrêté ou inaccessible, l'interface conserve son moteur local et masque simplement l'état backend. Aucun appel Python n'est requis pour lire ou exécuter une transition.
+- **Non-régression** : test de restauration du modèle en mode évitement et test du contrat frontend ; `npm run typecheck`, `npm test` (**23 fichiers / 129 tests**), `npm run build` et backend `unittest` (**6 tests**) passent.
+
+### 29/11/2026 (Suite 13) — Dataset backend durable et dédoublonné
+
+- **Synchronisation** : `POST /v1/feedback/train` fusionne maintenant les retours avec `backend/data/models/transition_feedback_dataset.jsonl` par `id`, puis entraîne sur le dataset complet. Un même export envoyé plusieurs fois ne gonfle donc pas artificiellement l'apprentissage.
+- **Résilience** : écriture JSONL atomique, validation minimale `rating/features/decision`, conservation des retours déjà connus et métriques `dataset_records` dans la réponse d'entraînement.
+- **Compatibilité** : le client TS accepte les anciennes réponses sans `dataset_records` ; le mode offline et le bouton d'export local restent inchangés.
+- **Vérification** : backend `unittest` (**7 tests**), `npm run typecheck`, `npm test` (**23 fichiers / 129 tests**) et `npm run build` passent.
+
+### 29/11/2026 (Suite 14) — Score backend comme garde-fou live
+
+- **Pont de décision** : après le calcul immédiat du plan TypeScript, `App` envoie les features de la transition au backend si un modèle persistant est disponible. Le score est limité à `1200 ms` et ne bloque jamais la lecture.
+- **Action prudente** : un score `good < 0.30` demande automatiquement la branche `forceSafe` locale pour la prochaine transition. Le backend ne remplace ni le DSP ni le planificateur temps réel ; une erreur réseau, un backend arrêté, une transition verrouillée ou le mode hors-ligne ne change rien.
+- **Tests** : ajout du module pur `backendTransitionGuard.ts` et de ses cas score bon/mauvais, modèle absent et choix utilisateur explicite.
+- **Vérification** : `npm run typecheck`, `npm test` (**24 fichiers / 132 tests**) et `npm run build` passent.
+
+### 29/11/2026 (Suite 15) — Publication versionnée et tests backend isolés
+
+- **Artefact publié** : chaque entraînement Python calcule l'empreinte SHA-256 du dataset fusionné et publie un manifeste `mixflow.transition-model.v1` (`model_id`, date, digest, métriques) dans l'état persistant. `GET /v1/feedback/status` expose ce manifeste ; `src` affiche l'identifiant actif sans télécharger les coefficients.
+- **Contrat frontend** : `AudioIntelligenceClient` normalise les métadonnées de publication et conserve la compatibilité avec les réponses anciennes ; le panneau diagnostic rend l'identifiant visible.
+- **Isolation QA** : les tests FastAPI remplacent désormais le store et le modèle globaux par des fichiers temporaires à chaque test. Ils ne modifient plus le dataset personnel sous `backend/data/models/`.
+- **Vérification** : `npm run typecheck`, `npm test` (**24 fichiers / 132 tests**), `npm run build` et backend `unittest` (**7 tests**) passent.
+
+### 29/11/2026 (Suite 16) — Contrat d’entraînement incrémental explicite
+
+- **API** : `POST /v1/feedback/train` distingue maintenant `submitted_records` (lot reçu) de `records`/`good_records`/`bad_records` (dataset complet effectivement utilisé pour réentraîner le modèle).
+- **Compatibilité** : le client TS accepte les réponses anciennes en repliant `submitted_records` sur `records` ; l’interface affiche désormais la taille réelle de l’apprentissage.
+- **Vérification** : frontend `24 fichiers / 132 tests`, typecheck et build OK ; backend `7 tests` OK.
+
+### 29/11/2026 (Suite 17) — Feuille de route alignée sur l’architecture Option A
+
+- **État déclaré** : la phase IA indique désormais explicitement que le modèle Python complète le prédicteur TypeScript comme garde-fou, avec fallback offline garanti. L’ONNX et l’apprentissage CLAP sur paires d’embeddings restent ouverts et ne sont pas confondus avec ce modèle de feedback de transitions.
+- **Outillage** : le script `backend/scripts/train_local_dataset.py` imprime aussi l’identifiant, la version, la date et l’empreinte du modèle publié.
+- **Vérification** : typecheck, tests frontend (**24 fichiers / 132 tests**), build, backend (**7 tests**) et aide du script d’entraînement OK.
+
+### 29/11/2026 (Suite 18) — Porte de publication IA appliquée au runtime
+
+- **Garde de qualité** : le modèle backend peut être entraîné en expérimentation, mais n’est publié au scoring live qu’à partir de `150` retours dont `30` `bad`, conformément à `docs/AI_DATASET_AND_METRICS.md`.
+- **Contrat** : les réponses distinguent `pending`/`ready` et exposent `published`. Tant que le seuil n’est pas atteint, `src` garde le moteur TypeScript, le preview n’injecte pas de préférence backend et `/v1/feedback/predict` renvoie `ready=false`.
+- **Tests** : le test API vérifie `not_ready → ready` avec un dataset de `150/30`; le test frontend vérifie le contrat `pending`; le modèle négatif court reste non publié.
+- **Vérification** : `npm run typecheck`, `npm test` (**24 fichiers / 132 tests**), `npm run build` et backend `unittest` (**7 tests**) passent.
+
+### 29/11/2026 (Suite 19) — Validation stricte du contrat dataset
+
+- **Intégrité** : `TransitionFeedbackStore` refuse désormais les schémas JSONL inconnus et normalise uniquement `mixflow.transition-feedback.v1`, comme le parseur TypeScript.
+- **Test** : ajout d’un cas d’injection d’une version `v99`, avec vérification que le fichier durable reste vide.
+- **Vérification** : frontend **24 fichiers / 132 tests**, typecheck et build OK ; backend **8 tests** OK.
+
+### 29/11/2026 (Suite 20) — Diversité minimale avant publication
+
+- **Porte complète** : l’activation backend exige désormais `>= 150` retours, `>= 30` `bad` et `>= 3` stratégies distinctes. Le compteur est persisté dans le manifeste et renvoyé à `src`.
+- **Runtime** : un modèle entraîné mais sous-représenté reste `pending`; le planificateur TypeScript demeure seul actif.
+- **Documentation** : le rôle Python Option A est clarifié : scoring/preview optionnels hors boucle Web Audio, fallback TypeScript obligatoire ; ONNX reste une piste distincte.
+- **Vérification** : backend **8 tests** OK ; les suites frontend, typecheck et build restent vertes (**24 fichiers / 132 tests**).
+
+### 29/11/2026 (Suite 21) — Persistance vérifiée après rechargement
+
+- **Test de redémarrage** : après un entraînement publié, un nouvel objet `TransitionPreferenceModel` recharge le fichier JSON et conserve `published=true`, le même `model_id` et les `3` stratégies comptées.
+- **Vérification** : backend **8 tests** OK ; aucun changement de la suite frontend (**24 fichiers / 132 tests**, typecheck/build déjà verts après la même tranche de code).
+
+### 29/11/2026 (Suite 22) — Nettoyage du dataset local de test
+
+- **Correction de l’état local** : suppression ciblée des quatre fixtures ajoutées avant l’isolation des tests (`good-1`, `good-2`, `bad-1`, `bad-2`), puis réentraînement à partir du dataset réel restant.
+- **Artefact courant** : `176` retours (`23 good`, `153 bad`), `22` stratégies, modèle publié `mixflow.transition-model.v1` avec identifiant `transition-feedback-ab9879fe431c7ab0`.
+- **Vérification finale** : frontend **24 fichiers / 132 tests**, typecheck, build, backend **8 tests** et `git diff --check` OK.
+
+### 29/11/2026 (Suite 23) — Évaluation groupée du modèle Python
+
+- **Évaluation** : `TransitionPreferenceModel` calcule désormais une validation croisée `StratifiedGroupKFold` à 5 folds, groupée par `(fromBpm, toBpm, fromDurationSec, toDurationSec)` pour éviter de réutiliser une même paire entre apprentissage et validation.
+- **Publication** : le manifeste conserve `cv_roc_auc`, `cv_f1_bad` et `evaluation_folds`; un modèle sans évaluation exploitable reste non publié. L’artefact local courant mesure `ROC-AUC 0.5843`, `F1-bad 0.7519`, `5` folds.
+- **Interface** : le panneau diagnostic affiche ces métriques à côté de l’identifiant du modèle actif.
+- **Vérification** : frontend **24 fichiers / 132 tests**, typecheck et build OK ; backend **8 tests** OK.
+
+### 29/11/2026 (Suite 24) — Migration des anciens manifestes
+
+- **Compatibilité redémarrage** : si un manifeste existant ne possède pas encore ses métriques d’évaluation, FastAPI recharge le dataset durable, recalcule les folds et réécrit le manifeste avant d’exposer le modèle.
+- **Vérification** : backend **8 tests** OK ; le build frontend reste validé après la suite 23.
+
+### 29/11/2026 (Suite 25) — DJ Brain : plan canonique partagé
+
+- **Autorité de décision** : `src` sérialise le plan réellement choisi au format `mixflow.transition-plan.v1` avec ses actions, sa durée, ses points d’entrée/sortie et sa confiance.
+- **Renderer Python** : `POST /v1/render-preview` accepte `transition_plan`; Python rend les actions du plan au lieu de recalculer une variante concurrente. Le preview expose `plan_applied=true` et `plan=v1` dans son profil.
+- **Compatibilité** : sans plan transmis, le renderer conserve son ancien mode autonome à 32 variantes pour les scripts historiques.
+- **Vérification** : frontend **24 fichiers / 133 tests**, typecheck/build OK ; backend **9 tests** OK.
+
+### 30/11/2026 (Suite 26) — Notation DJ multi-axes et innovation
+
+- **Notation** : remplacement de `👍/👎` par `✨ Signature DJ`, `✅ Propre`, `🧪 À développer` et `⛔ À éviter`, avec rétrocompatibilité des anciennes valeurs `good/bad`.
+- **Innovation** : ajout d'un second signal explicite (`Réinventée`, `Inspirée`, `Classique`, `Forcée`) et d'une évaluation persistée `quality/timing/energyFlow/innovation`.
+- **Apprentissage** : les notes restent converties en cible de sécurité positive/négative, mais les signatures créatives sont pondérées plus fortement sans récompenser les effets forcés.
+- **Vérification** : frontend **24 fichiers / 134 tests**, typecheck/build OK ; backend **10 tests** OK.
+
+### 30/11/2026 (Suite 27) — Score d’innovation appris séparément
+
+- **Recherche appliquée** : les systèmes de DJ automatique doivent optimiser simultanément timing, phrases, énergie, sécurité et nouveauté ; la créativité utile suit une zone d'équilibre plutôt qu'un maximum d'effets.
+- **Modèle** : ajout d'une régression Ridge parallèle au classifieur qualité/sécurité. `POST /v1/feedback/predict` expose désormais `innovation_score` sans modifier la cible binaire de garde-fou.
+- **Compatibilité** : les anciens artefacts restent chargeables ; le score innovation apparaît après un nouvel entraînement avec les évaluations DJ v2.
+- **Vérification** : frontend **24 fichiers / 134 tests**, typecheck/build OK ; backend **10 tests** OK.
+
+### 30/11/2026 (Suite 28) — Réparation des fichiers audio refusés par FFmpeg
+
+- **Robustesse preview** : si FastAPI renvoie une erreur de décodage MPEG, le client tente un second envoi après décodage navigateur et ré-encodage temporaire en WAV PCM.
+- **Sécurité** : le fallback ne s'active que sur les erreurs `422` de données audio invalides ; les erreurs réseau et les autres erreurs backend restent visibles.
+- **Vérification** : frontend **24 fichiers / 134 tests**, typecheck/build OK ; backend **10 tests** OK.
+
+### 30/11/2026 (Suite 29) — Preview IA comme autorité de transition
+
+- **Contrat de décision Python** : lorsque le renderer choisit seul parmi ses 32 variantes, il renvoie maintenant le plan `mixflow.transition-plan.v1` retenu en plus du WAV (`gain`, `EQ`, filtres, écho, tempo et points d'entrée/sortie).
+- **Pont frontend** : `AudioIntelligenceClient` valide et expose ce plan dans `AudioIntelligencePreview.transitionPlan`; les réponses anciennes sans ce champ restent acceptées.
+- **Architecture cible** : le Preview IA Python devient le seul cerveau AutoMix ; `src` conserve le lecteur Web Audio, le transport et le fallback hors ligne. Après une audition, le plan Python est installé dans `DualDeckEngine` pour la paire courante et remplace la décision locale.
+- **Préparation automatique** : lorsque AutoMix est actif et que le navigateur est en ligne, le preview est désormais demandé en arrière-plan pour chaque paire A→B ; le plan reçu est installé avant le déclenchement si le backend répond à temps.
+- **Limite volontaire** : le WAV du preview reste une référence d'écoute ; le runtime live applique encore ses courbes Web Audio à partir du plan Python. Une future tranche pourra lire directement le rendu pré-calculé, mais elle ne doit être activée qu'après une QA de synchronisation et de latence.
+- **Vérification** : frontend **24 fichiers / 134 tests**, typecheck/build OK ; backend **10 tests** OK.

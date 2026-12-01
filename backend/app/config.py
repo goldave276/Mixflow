@@ -23,6 +23,9 @@ class Settings:
     )
     examples_dir: Path = BACKEND_ROOT / "data" / "examples"
     previews_dir: Path = BACKEND_ROOT / "data" / "previews"
+    transition_dataset_path: Path = (
+        BACKEND_ROOT / "data" / "models" / "transition_feedback_dataset.jsonl"
+    )
     transition_model_path: Path = BACKEND_ROOT / "data" / "models" / "transition_preference.json"
     allowed_origins: tuple[str, ...] = tuple(
         origin.strip()

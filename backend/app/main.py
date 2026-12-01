@@ -11,7 +11,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .audio import AudioDecodeError, analyze_audio_file
 from .config import settings
-from .dataset import ExampleStore
+from .dataset import ExampleStore, TransitionFeedbackStore
 from .embedding import AudioEmbeddingModel
 from .learning import PairPreferenceModel
 from .renderer import RenderError, render_preview
@@ -27,8 +27,10 @@ from .schemas import (
     RenderPreviewResponse,
     FeedbackPredictRequest,
     FeedbackPredictResponse,
+    FeedbackStatusResponse,
     FeedbackTrainRequest,
     FeedbackTrainResponse,
+    TransitionPlanPayload,
 )
 
 
@@ -51,8 +53,24 @@ embedding_model = AudioEmbeddingModel(
     local_files_only=settings.model_local_only,
 )
 example_store = ExampleStore(settings.examples_dir)
+feedback_store = TransitionFeedbackStore(settings.transition_dataset_path)
 preference_model = PairPreferenceModel()
 transition_preference_model = TransitionPreferenceModel(settings.transition_model_path)
+
+# Hydrate les métriques d'un modèle créé avant leur ajout au fichier d'état,
+# sans relancer un entraînement au démarrage du service.
+stored_feedback = feedback_store.load()
+if (
+    transition_preference_model.ready
+    and stored_feedback
+    and (
+        transition_preference_model.records == 0
+        or transition_preference_model.artifact_id is None
+        or transition_preference_model.strategy_count == 0
+        or transition_preference_model.evaluation_folds == 0
+    )
+):
+    transition_preference_model.set_dataset_counts(stored_feedback)
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -122,11 +140,21 @@ async def render_preview_endpoint(
     bars: int = Query(16, ge=2, le=32),
     max_stretch: float = Query(0.08, ge=0.0, le=0.2),
     preference_good_probability: float | None = Query(None, ge=0.0, le=1.0),
+    transition_plan: str | None = Form(None),
 ) -> RenderPreviewResponse:
     temp_a: Path | None = None
     temp_b: Path | None = None
     preview_id = uuid4().hex
     output_path = settings.previews_dir / f"{preview_id}.wav"
+    plan_payload: TransitionPlanPayload | None = None
+    if transition_plan:
+        try:
+            plan_payload = TransitionPlanPayload.model_validate_json(transition_plan)
+        except ValueError as error:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Contrat de transition invalide : {error}",
+            ) from error
     try:
         temp_a = await _save_upload_to_temp(track_a)
         temp_b = await _save_upload_to_temp(track_b)
@@ -139,6 +167,11 @@ async def render_preview_endpoint(
             settings.render_sample_rate,
             max_stretch,
             preference_good_probability=preference_good_probability,
+            transition_plan=(
+                plan_payload.model_dump(by_alias=True)
+                if plan_payload is not None
+                else None
+            ),
         )
     except (AudioDecodeError, OSError, RenderError, ValueError) as error:
         output_path.unlink(missing_ok=True)
@@ -161,25 +194,64 @@ async def render_preview_endpoint(
         start_b_sec=report.start_b_sec,
         candidates_evaluated=report.candidates_evaluated,
         selected_profile=report.selected_profile,
+        plan_applied=plan_payload is not None,
+        transition_plan=(
+            TransitionPlanPayload.model_validate(report.transition_plan)
+            if report.transition_plan is not None
+            else None
+        ),
     )
 
 
 @app.post("/v1/feedback/train", response_model=FeedbackTrainResponse)
 async def train_transition_feedback(payload: FeedbackTrainRequest) -> FeedbackTrainResponse:
     try:
-        good, bad, mode = await run_in_threadpool(
+        merged_records = await run_in_threadpool(feedback_store.merge, payload.records)
+        _good, _bad, mode = await run_in_threadpool(
             transition_preference_model.fit,
-            payload.records,
+            merged_records,
         )
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     return FeedbackTrainResponse(
-        status="ready",
+        status="ready" if transition_preference_model.published else "pending",
         mode=mode,
-        records=len(payload.records),
-        good_records=good,
-        bad_records=bad,
+        submitted_records=len(payload.records),
+        records=len(merged_records),
+        good_records=_good,
+        bad_records=_bad,
         feature_dimension=transition_preference_model.dimension,
+        dataset_records=len(merged_records),
+        model_id=transition_preference_model.artifact_id or "",
+        model_version=transition_preference_model.model_version,
+        trained_at=transition_preference_model.trained_at or "",
+        dataset_digest=transition_preference_model.dataset_hash or "",
+        published=transition_preference_model.published,
+        strategy_count=transition_preference_model.strategy_count,
+        cv_roc_auc=transition_preference_model.cv_roc_auc,
+        cv_f1_bad=transition_preference_model.cv_f1_bad,
+        evaluation_folds=transition_preference_model.evaluation_folds,
+    )
+
+
+@app.get("/v1/feedback/status", response_model=FeedbackStatusResponse)
+def transition_feedback_status() -> FeedbackStatusResponse:
+    return FeedbackStatusResponse(
+        status="ready" if transition_preference_model.published else "not_ready",
+        mode=transition_preference_model.mode,  # type: ignore[arg-type]
+        records=transition_preference_model.records,
+        good_records=transition_preference_model.good_records,
+        bad_records=transition_preference_model.bad_records,
+        feature_dimension=transition_preference_model.dimension,
+        model_id=transition_preference_model.artifact_id,
+        model_version=transition_preference_model.model_version if transition_preference_model.ready else None,
+        trained_at=transition_preference_model.trained_at,
+        dataset_digest=transition_preference_model.dataset_hash,
+        published=transition_preference_model.published,
+        strategy_count=transition_preference_model.strategy_count,
+        cv_roc_auc=transition_preference_model.cv_roc_auc,
+        cv_f1_bad=transition_preference_model.cv_f1_bad,
+        evaluation_folds=transition_preference_model.evaluation_folds,
     )
 
 
@@ -187,7 +259,7 @@ async def train_transition_feedback(payload: FeedbackTrainRequest) -> FeedbackTr
 def predict_transition_feedback(
     payload: FeedbackPredictRequest,
 ) -> FeedbackPredictResponse:
-    if not transition_preference_model.ready:
+    if not transition_preference_model.published:
         return FeedbackPredictResponse(ready=False)
     try:
         good, bad = transition_preference_model.predict(payload.features, payload.decision)
@@ -197,6 +269,10 @@ def predict_transition_feedback(
         ready=True,
         good_probability=good,
         bad_probability=bad,
+        innovation_score=transition_preference_model.predict_innovation(
+            payload.features,
+            payload.decision,
+        ),
     )
 
 

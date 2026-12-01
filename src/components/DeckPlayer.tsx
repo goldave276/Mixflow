@@ -7,15 +7,23 @@ import {
 } from '../audio/djFx';
 import {
   ACTIVE_FEEDBACK_TAGS,
+  FEEDBACK_RATING_DESCRIPTIONS,
+  FEEDBACK_RATING_LABELS,
   FEEDBACK_TAG_LABELS,
   MIN_TRAINING_SAMPLES,
   type CompletedTransitionContext,
+  type DjFeedbackAssessment,
+  isCorrectionRating,
+  type DjFeedbackRating,
   type FeedbackRating,
   type FeedbackTag,
   type TransitionFeedbackRecord,
 } from '../audio/engine/ai/feedbackDataset';
 import type { EngineState } from '../audio/dualDeckEngine';
-import type { AudioIntelligencePreview } from '../audio/ai/audioIntelligenceClient';
+import type {
+  AudioIntelligencePreview,
+  TransitionFeedbackStatus,
+} from '../audio/ai/audioIntelligenceClient';
 import type { RepeatMode } from '../audio/queueOrder';
 import type { AutoStrategy } from '../types/music';
 import { QaDiagnosticsPanel } from './QaDiagnosticsPanel';
@@ -45,7 +53,8 @@ export interface DeckPlayerProps {
   readonly onRateTransition: (
     context: CompletedTransitionContext,
     rating: FeedbackRating,
-    tags: readonly FeedbackTag[]
+    tags: readonly FeedbackTag[],
+    assessment?: Partial<DjFeedbackAssessment>
   ) => void;
   readonly onExportDataset: () => void;
   readonly onImportDataset: (files: readonly File[]) => Promise<void> | void;
@@ -54,6 +63,11 @@ export interface DeckPlayerProps {
   readonly isTrainingBackend: boolean;
   readonly backendTrainingStatus: string | null;
   readonly backendModelReady: boolean;
+  readonly backendModelId: string | null;
+  readonly backendModelQuality: Pick<
+    TransitionFeedbackStatus,
+    'cvRocAuc' | 'cvF1Bad' | 'evaluationFolds'
+  > | null;
   readonly getFrequencyData: (target: Uint8Array<ArrayBuffer>) => boolean;
 }
 
@@ -62,6 +76,27 @@ const REPEAT_LABELS: Readonly<Record<RepeatMode, string>> = {
   all: 'Répéter : tout',
   one: 'Répéter : un titre',
 };
+
+const DJ_RATING_OPTIONS: readonly {
+  readonly rating: DjFeedbackRating;
+  readonly label: string;
+  readonly description: string;
+}[] = (['signature', 'clean', 'needs_work', 'avoid'] as const).map((rating) => ({
+  rating,
+  label: FEEDBACK_RATING_LABELS[rating],
+  description: FEEDBACK_RATING_DESCRIPTIONS[rating],
+}));
+
+const DJ_INNOVATION_OPTIONS: readonly {
+  readonly value: number;
+  readonly label: string;
+  readonly description: string;
+}[] = [
+  { value: 1, label: '🚀 Réinventée', description: 'Une vraie idée de DJ, cohérente et mémorable' },
+  { value: 0.72, label: '💡 Inspirée', description: 'Une variation intéressante qui mérite d’être conservée' },
+  { value: 0.38, label: '🎛 Classique', description: 'Efficace, mais sans prise de risque particulière' },
+  { value: 0.08, label: '⚠️ Forcée', description: 'L’effet semble ajouté sans servir la musique' },
+];
 
 function formatTime(totalSec: number): string {
   if (!Number.isFinite(totalSec) || totalSec <= 0) return '0:00';
@@ -101,6 +136,8 @@ export function DeckPlayer({
   isTrainingBackend,
   backendTrainingStatus,
   backendModelReady,
+  backendModelId,
+  backendModelQuality,
   getFrequencyData,
 }: DeckPlayerProps) {
   const [showFx, setShowFx] = useState(false);
@@ -150,7 +187,12 @@ export function DeckPlayer({
     const nextTags = currentTags.includes(tag)
       ? currentTags.filter((t) => t !== tag)
       : [...currentTags, tag];
-    onRateTransition(lastTransition, 'bad', nextTags);
+    const currentRating = lastTransitionRecord?.rating;
+    onRateTransition(
+      lastTransition,
+      currentRating && isCorrectionRating(currentRating) ? currentRating : 'needs_work',
+      nextTags
+    );
   };
 
   useEffect(() => {
@@ -288,43 +330,45 @@ export function DeckPlayer({
             </span>
           </div>
           <audio controls preload="none" src={aiPreview.previewUrl} />
-          <small>{aiPreview.selectedProfile}</small>
+          <small>
+            {aiPreview.transitionPlan
+              ? '🧠 Plan Python DJ Brain autoritaire · '
+              : aiPreview.planApplied
+                ? '🧠 Plan DJ Brain partagé · '
+                : ''}
+            {aiPreview.selectedProfile}
+          </small>
           {aiPreviewContext && (
             <div className="quick-feedback-bar ai-preview-feedback">
               <div className="quick-feedback-row">
                 <span className="quick-feedback-label">Noter ce Preview IA</span>
                 <div className="quick-feedback-actions">
-                  <button
-                    type="button"
-                    className={`btn btn-secondary btn-sm mode-toggle ${
-                      aiPreviewRecord?.rating === 'good' ? 'active' : ''
-                    }`}
-                    aria-pressed={aiPreviewRecord?.rating === 'good'}
-                    aria-label="Noter le Preview IA comme propre"
-                    onClick={() => onRateTransition(aiPreviewContext, 'good', [])}
-                  >
-                    👍
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn btn-secondary btn-sm mode-toggle ${
-                      aiPreviewRecord?.rating === 'bad' ? 'active' : ''
-                    }`}
-                    aria-pressed={aiPreviewRecord?.rating === 'bad'}
-                    aria-label="Noter le Preview IA comme mauvais"
-                    onClick={() =>
-                      onRateTransition(
-                        aiPreviewContext,
-                        'bad',
-                        aiPreviewRecord?.tags ?? []
-                      )
-                    }
-                  >
-                    👎
-                  </button>
+                  {DJ_RATING_OPTIONS.map((option) => (
+                    <button
+                      key={option.rating}
+                      type="button"
+                      className={`btn btn-secondary btn-sm mode-toggle ${
+                        aiPreviewRecord?.rating === option.rating ? 'active' : ''
+                      }`}
+                      aria-pressed={aiPreviewRecord?.rating === option.rating}
+                      aria-label={`Noter le Preview IA : ${option.label}`}
+                      title={option.description}
+                      onClick={() =>
+                        onRateTransition(
+                          aiPreviewContext,
+                          option.rating,
+                          isCorrectionRating(option.rating)
+                            ? aiPreviewRecord?.tags ?? []
+                            : []
+                        )
+                      }
+                    >
+                      {option.label}
+                    </button>
+                  ))}
                 </div>
               </div>
-              {aiPreviewRecord?.rating === 'bad' && (
+              {aiPreviewRecord && isCorrectionRating(aiPreviewRecord.rating) && (
                 <div className="diag-formats-grid">
                   {ACTIVE_FEEDBACK_TAGS.map((tag) => {
                     const active = aiPreviewRecord.tags.includes(tag);
@@ -339,12 +383,50 @@ export function DeckPlayer({
                           active ? 'active' : ''
                         }`}
                         aria-pressed={active}
-                        onClick={() => onRateTransition(aiPreviewContext, 'bad', nextTags)}
+                        onClick={() =>
+                          onRateTransition(
+                            aiPreviewContext,
+                            aiPreviewRecord?.rating && isCorrectionRating(aiPreviewRecord.rating)
+                              ? aiPreviewRecord.rating
+                              : 'needs_work',
+                            nextTags
+                          )
+                        }
                       >
                         {FEEDBACK_TAG_LABELS[tag]}
                       </button>
                     );
                   })}
+                </div>
+              )}
+              {aiPreviewRecord && (
+                <div className="dj-innovation-feedback" aria-label="Évaluer l'innovation du Preview IA">
+                  <span className="quick-feedback-label">Innovation</span>
+                  <div className="quick-feedback-actions">
+                    {DJ_INNOVATION_OPTIONS.map((option) => {
+                      const active =
+                        Math.abs((aiPreviewRecord.assessment?.innovation ?? -1) - option.value) < 0.05;
+                      return (
+                        <button
+                          key={option.label}
+                          type="button"
+                          className={`btn btn-secondary btn-sm mode-toggle ${active ? 'active' : ''}`}
+                          aria-pressed={active}
+                          title={option.description}
+                          onClick={() =>
+                            onRateTransition(
+                              aiPreviewContext,
+                              aiPreviewRecord.rating,
+                              aiPreviewRecord.tags,
+                              { innovation: option.value }
+                            )
+                          }
+                        >
+                          {option.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>
@@ -363,34 +445,29 @@ export function DeckPlayer({
               {lastTransition.decision.strategy} · {feedbackRecords.length}/{MIN_TRAINING_SAMPLES}
             </span>
             <div className="quick-feedback-actions">
-              <button
-                type="button"
-                className={`btn btn-secondary btn-sm mode-toggle ${
-                  lastTransitionRecord?.rating === 'good' ? 'active' : ''
-                }`}
-                aria-pressed={lastTransitionRecord?.rating === 'good'}
-                aria-label="Noter cette transition comme propre"
-                onClick={() => onRateTransition(lastTransition, 'good', [])}
-              >
-                👍
-              </button>
-              <button
-                type="button"
-                className={`btn btn-secondary btn-sm mode-toggle ${
-                  lastTransitionRecord?.rating === 'bad' ? 'active' : ''
-                }`}
-                aria-pressed={lastTransitionRecord?.rating === 'bad'}
-                aria-label="Noter cette transition comme à revoir"
-                onClick={() =>
-                  onRateTransition(
-                    lastTransition,
-                    'bad',
-                    lastTransitionRecord?.tags ?? []
-                  )
-                }
-              >
-                👎
-              </button>
+              {DJ_RATING_OPTIONS.map((option) => (
+                <button
+                  key={option.rating}
+                  type="button"
+                  className={`btn btn-secondary btn-sm mode-toggle ${
+                    lastTransitionRecord?.rating === option.rating ? 'active' : ''
+                  }`}
+                  aria-pressed={lastTransitionRecord?.rating === option.rating}
+                  aria-label={`Noter cette transition : ${option.label}`}
+                  title={option.description}
+                  onClick={() =>
+                    onRateTransition(
+                      lastTransition,
+                      option.rating,
+                      isCorrectionRating(option.rating)
+                        ? lastTransitionRecord?.tags ?? []
+                        : []
+                    )
+                  }
+                >
+                  {option.label}
+                </button>
+              ))}
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
@@ -411,7 +488,7 @@ export function DeckPlayer({
             {' · '}Voix {Math.round(lastTransition.features.vocalCollisionProb * 100)} %
           </div>
 
-          {lastTransitionRecord?.rating === 'bad' && (
+          {lastTransitionRecord && isCorrectionRating(lastTransitionRecord.rating) && (
             <div className="diag-formats-grid">
               {ACTIVE_FEEDBACK_TAGS.map((tag) => {
                 const active = lastTransitionRecord.tags.includes(tag);
@@ -427,6 +504,36 @@ export function DeckPlayer({
                   </button>
                 );
               })}
+            </div>
+          )}
+          {lastTransitionRecord && (
+            <div className="dj-innovation-feedback" aria-label="Évaluer l'innovation de la transition">
+              <span className="quick-feedback-label">Innovation</span>
+              <div className="quick-feedback-actions">
+                {DJ_INNOVATION_OPTIONS.map((option) => {
+                  const active =
+                    Math.abs((lastTransitionRecord.assessment?.innovation ?? -1) - option.value) < 0.05;
+                  return (
+                    <button
+                      key={option.label}
+                      type="button"
+                      className={`btn btn-secondary btn-sm mode-toggle ${active ? 'active' : ''}`}
+                      aria-pressed={active}
+                      title={option.description}
+                      onClick={() =>
+                        onRateTransition(
+                          lastTransition,
+                          lastTransitionRecord.rating,
+                          lastTransitionRecord.tags,
+                          { innovation: option.value }
+                        )
+                      }
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>
@@ -750,6 +857,8 @@ export function DeckPlayer({
           isTrainingBackend={isTrainingBackend}
           backendTrainingStatus={backendTrainingStatus}
           backendModelReady={backendModelReady}
+          backendModelId={backendModelId}
+          backendModelQuality={backendModelQuality}
         />
       )}
     </section>

@@ -7,6 +7,7 @@ import {
   computeDatasetSummary,
   createFeedbackRecord,
   extractTransitionContext,
+  getDjFeedbackAssessment,
   MIN_TRAINING_NEGATIVE_SAMPLES,
   MIN_TRAINING_SAMPLES,
   parseFeedbackRecords,
@@ -170,6 +171,33 @@ describe('feedbackDataset — Phase 8.1 collecte & métriques', () => {
     const fullSummary = computeDatasetSummary(full);
     expect(fullSummary.readyForTraining).toBe(true);
     expect(fullSummary.badCount).toBe(MIN_TRAINING_NEGATIVE_SAMPLES);
+  });
+
+  it('sépare la qualité DJ de l’innovation et conserve les notes legacy', () => {
+    const ctx = extractTransitionContext({
+      transitionId: 'tr_dj_rating',
+      fromLabel: 'A',
+      toLabel: 'B',
+      fromDurationSec: 180,
+      toDurationSec: 180,
+      plan: SAMPLE_PLAN,
+    });
+
+    const signature = createFeedbackRecord(ctx, 'signature');
+    const needsWork = createFeedbackRecord(ctx, 'needs_work', ['wrong_strategy'], {
+      innovation: 0.72,
+    });
+
+    expect(signature.assessment?.quality).toBe(1);
+    expect(signature.assessment?.innovation).toBe(1);
+    expect(needsWork.assessment?.innovation).toBe(0.72);
+    expect(getDjFeedbackAssessment('good').innovation).toBeCloseTo(0.42);
+
+    const summary = computeDatasetSummary([signature, needsWork]);
+    expect(summary.signatureCount).toBe(1);
+    expect(summary.needsWorkCount).toBe(1);
+    expect(summary.goodCount).toBe(1);
+    expect(summary.badCount).toBe(1);
   });
 
   it('parse robustement localStorage corrompu ou incomplet', () => {

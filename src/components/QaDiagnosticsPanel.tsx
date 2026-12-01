@@ -6,6 +6,7 @@ import {
 import { ALL_REGISTERED_STRATEGIES } from '../audio/engine/ai/strategyRegistry';
 import { browserCanPlayType, probeFormatSupport } from '../audio/formatSupport';
 import type { AutoStrategy, BotTransitionPlan, DeckSnapshot } from '../types/music';
+import type { TransitionFeedbackStatus } from '../audio/ai/audioIntelligenceClient';
 
 export interface QaDiagnosticsPanelProps {
   readonly activeDeck: DeckSnapshot;
@@ -23,6 +24,11 @@ export interface QaDiagnosticsPanelProps {
   readonly isTrainingBackend: boolean;
   readonly backendTrainingStatus: string | null;
   readonly backendModelReady: boolean;
+  readonly backendModelId: string | null;
+  readonly backendModelQuality: Pick<
+    TransitionFeedbackStatus,
+    'cvRocAuc' | 'cvF1Bad' | 'evaluationFolds'
+  > | null;
 }
 
 export function QaDiagnosticsPanel({
@@ -41,6 +47,8 @@ export function QaDiagnosticsPanel({
   isTrainingBackend,
   backendTrainingStatus,
   backendModelReady,
+  backendModelId,
+  backendModelQuality,
 }: QaDiagnosticsPanelProps) {
   const formatReport = useMemo(
     () => Array.from(probeFormatSupport(browserCanPlayType()).entries()),
@@ -196,13 +204,13 @@ export function QaDiagnosticsPanel({
           {datasetSummary.total > 0 && (
             <span className="diag-deck-meta">
               {' '}
-              ({datasetSummary.goodRatePct} % propres)
+              ({datasetSummary.goodRatePct} % positives · ✨ {datasetSummary.signatureCount} · ✅ {datasetSummary.cleanCount} · 🧪 {datasetSummary.needsWorkCount} · ⛔ {datasetSummary.avoidCount})
             </span>
           )}
         </div>
 
         <p className="diag-reason">
-          Notation 👍 / 👎 et tags directement dans la barre en haut du lecteur.
+          Note le geste de DJ : Signature, Propre, À développer ou À éviter. Les tags expliquent ensuite ce que le cerveau doit corriger.
         </p>
 
         <div className="upload-bar">
@@ -256,7 +264,14 @@ export function QaDiagnosticsPanel({
             <span className="badge badge-exact">Prêt pour entraînement Python</span>
           )}
           {backendModelReady && (
-            <span className="badge badge-exact">Modèle backend actif</span>
+            <span className="badge badge-exact">
+              Modèle backend actif{backendModelId ? ` · ${backendModelId.slice(-12)}` : ''}
+            </span>
+          )}
+          {backendModelReady && backendModelQuality && backendModelQuality.cvRocAuc !== null && backendModelQuality.cvF1Bad !== null && (
+            <span className="badge badge-exact">
+              CV : AUC {backendModelQuality.cvRocAuc.toFixed(3)} · F1 bad {backendModelQuality.cvF1Bad.toFixed(3)} ({backendModelQuality.evaluationFolds} folds)
+            </span>
           )}
         </div>
         {backendTrainingStatus && (

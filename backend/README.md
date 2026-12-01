@@ -97,10 +97,32 @@ exemples des deux classes : le service ne fabrique pas de vérité artificielle.
 Le lecteur possède aussi une action « Entraîner le backend ». En mode
 local-first, elle envoie uniquement les enregistrements
 `mixflow.transition-feedback.v1` réellement notés dans `src` à l'instance
-FastAPI locale via `POST /v1/feedback/train`. Ce modèle utilise les paramètres
+FastAPI locale via `POST /v1/feedback/train`. Les notes DJ `signature`, `clean`,
+`needs_work` et `avoid` sont converties en cible de sécurité positive/négative,
+mais leur niveau de qualité et d'innovation est conservé pour pondérer
+l'apprentissage. Ce modèle utilise les paramètres
 MIR et la décision effectivement jouée (stratégie, durée, déclenchement,
 boucle, rate, etc.), pas une liste de transitions préconstruites. Aucun son et
 aucun modèle CLAP ne sont chargés pendant cette action.
+
+Le backend déduplique ces retours par identifiant et conserve le dataset
+fusionné dans `backend/data/models/transition_feedback_dataset.jsonl` (ignoré
+par Git), en plus de sérialiser les coefficients du modèle. `GET
+/v1/feedback/status` permet au lecteur de retrouver cet état après un
+redémarrage. Chaque entraînement publie un manifeste versionné
+`mixflow.transition-model.v1` avec un identifiant dérivé de l'empreinte SHA-256
+du dataset ; le lecteur affiche cet identifiant mais ne dépend jamais du
+fichier de coefficients pour jouer hors-ligne.
+
+Le manifeste conserve aussi l'évaluation groupée (`cv_roc_auc`, `cv_f1_bad`,
+`evaluation_folds`). Le modèle local courant a été évalué sur 5 folds :
+ROC-AUC `0.5843`, F1 de la classe à corriger `0.7519`.
+
+En dessous du seuil de publication (`150` retours dont `30` `bad` et `3`
+stratégies), le service
+peut entraîner un modèle expérimental mais expose `status=pending` et refuse
+son score au runtime (`ready=false`). Le moteur TypeScript reste alors le seul
+planificateur actif.
 
 CLAP reste une fonction optionnelle d'analyse offline. Elle est désactivée par
 défaut avec `MIXFLOW_ENABLE_CLAP=0` et ne doit être activée que sur une machine
@@ -150,6 +172,24 @@ multipart `track_a` et `track_b`. Il renvoie un `preview_url` WAV streamable et
 le profil réellement sélectionné. Le client TS `AudioIntelligenceClient`
 expose `renderPreview(blobA, blobB)` pour brancher ce résultat au lecteur sans
 coupler le mode offline au backend.
+
+Quand `src` connaît déjà une transition, il transmet aussi le champ multipart
+`transition_plan` au format `mixflow.transition-plan.v1`. Dans ce cas, le plan
+TypeScript est l'autorité : Python rend ses actions et n'effectue pas un
+second choix concurrent. La réponse expose `plan_applied=true` et le profil
+commence par `plan=v1`. Sans ce champ, le renderer conserve son mode de
+recherche autonome à 32 variantes pour les scripts et les tests historiques.
+
+Dans le mode autonome, la réponse contient également `transition_plan` : le
+plan `mixflow.transition-plan.v1` choisi par Python, avec ses actions gain/EQ/
+filtre/écho. Il s'agit de la future source d'autorité du lecteur live ; le WAV
+reste la référence d'audition. Le plan est maintenant la source d'autorité de
+la décision AutoMix ; après une audition manuelle ou une préparation
+automatique, ce plan est
+installé dans `DualDeckEngine` pour la paire courante ; `src` exécute alors ce
+plan sans recalculer une décision concurrente. Le rendu live utilise encore
+les courbes Web Audio du lecteur : le WAV n'est pas injecté directement dans
+la boucle temps réel tant que la QA de synchronisation n'est pas terminée.
 
 ## Architecture local-first
 
