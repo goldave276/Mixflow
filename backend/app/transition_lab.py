@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import shutil
+import subprocess
 
 import librosa
 import numpy as np
@@ -23,7 +25,6 @@ from .renderer import (
     _smoothstep,
     _split_low,
     _stretch_stereo,
-    decode_mono,
     decode_stereo_window,
 )
 
@@ -158,6 +159,23 @@ def _find_groove_bar_entry(mono_b: np.ndarray, downbeat_b: float, period_b: floa
     return downbeat_b
 
 
+def _probe_duration(path: Path) -> float | None:
+    ffprobe = shutil.which("ffprobe")
+    if ffprobe is None:
+        return None
+    res = subprocess.run(
+        [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=nk=1:nw=1", str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    try:
+        val = float(res.stdout.strip())
+        return val if val > 0 else None
+    except ValueError:
+        return None
+
+
 def prepare_pair(
     path_a: Path,
     path_b: Path,
@@ -171,10 +189,17 @@ def prepare_pair(
     """Choisit la sortie active de A et l'entrée groove de B, alignées sur le temps 1 des mesures."""
     trans_beats = bars * 4
     try:
-        mono_a = decode_mono(path_a, BEAT_TRACK_SR)
-        duration_a = mono_a.size / BEAT_TRACK_SR
-        tail_start = max(0.0, duration_a - 90.0)
-        beats_a = _beat_times(mono_a[int(tail_start * BEAT_TRACK_SR) :], tail_start)
+        probed_a = _probe_duration(path_a)
+        if probed_a is not None and probed_a > 90.0:
+            tail_start = probed_a - 90.0
+            mono_a_tail = _decode_channels(path_a, BEAT_TRACK_SR, 1, tail_start, 90.0)
+            duration_a = tail_start + mono_a_tail.size / BEAT_TRACK_SR
+            mono_a_offset = tail_start
+        else:
+            mono_a_tail = _decode_channels(path_a, BEAT_TRACK_SR, 1)
+            duration_a = mono_a_tail.size / BEAT_TRACK_SR
+            mono_a_offset = 0.0
+        beats_a = _beat_times(mono_a_tail, mono_a_offset)
         mono_b = _decode_channels(path_b, BEAT_TRACK_SR, 1, 0.0, 75.0)
         beats_b = _beat_times(mono_b, 0.0)
     except RenderError as error:
@@ -184,9 +209,15 @@ def prepare_pair(
 
     period_hint = _local_period(beats_a, max(8, beats_a.size - 16))
     # Ajuste finement la grille de A sur les 65 dernières secondes puis cale sur le temps 1.
-    tail_fit_start = max(0.0, duration_a - 65.0)
-    period_a, beat0_a = _fit_region(mono_a, tail_fit_start, duration_a - 2.0, period_hint)
-    downbeat_a = _snap_downbeat(mono_a, beat0_a, period_a)
+    tail_fit_start = max(mono_a_offset, duration_a - 65.0)
+    period_a, beat0_a = _fit_region(
+        mono_a_tail,
+        tail_fit_start - mono_a_offset,
+        (duration_a - 2.0) - mono_a_offset,
+        period_hint,
+    )
+    beat0_a += mono_a_offset
+    downbeat_a = _snap_downbeat(mono_a_tail, beat0_a - mono_a_offset, period_a) + mono_a_offset
 
     # Dernière mesure de A où l'énergie reste active (>= 45% du niveau du tail) avec place pour la transition.
     bar_sec_a = 4.0 * period_a
@@ -195,7 +226,9 @@ def prepare_pair(
     pos = downbeat_a
     while pos + needed_a <= duration_a - 0.5:
         if pos - lead_beats * period_a >= 0.0:
-            candidates_a.append((pos, _window_rms(mono_a, pos, trans_beats * period_a * 0.5)))
+            candidates_a.append(
+                (pos, _window_rms(mono_a_tail, pos - mono_a_offset, trans_beats * period_a * 0.5))
+            )
         pos += bar_sec_a
     if not candidates_a:
         raise LabError("Aucune sortie valide trouvée dans A")

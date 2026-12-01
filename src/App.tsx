@@ -13,6 +13,7 @@ import {
   DualDeckEngine,
   type EngineState,
   type QueueEntry,
+  type StemsBridgePayload,
 } from './audio/dualDeckEngine';
 import {
   appendFeedbackRecord,
@@ -190,6 +191,7 @@ export function App() {
   const [backendTrainingStatus, setBackendTrainingStatus] = useState<string | null>(null);
   const backendGuardedPairsRef = useRef<Set<string>>(new Set());
   const autoPreviewPairsRef = useRef<Set<string>>(new Set());
+  const prewarmedBridgesRef = useRef<Map<string, StemsBridgePayload>>(new Map());
 
   const refreshQuota = useCallback(async () => {
     const quota = await getStorageQuota();
@@ -442,6 +444,18 @@ export function App() {
     }
 
     const pairKey = [currentEntry.itemId, nextEntry.itemId].join(':');
+    const cachedBridge = prewarmedBridgesRef.current.get(pairKey);
+    if (cachedBridge) {
+      if (!engineState.stemsBridgeReady) {
+        setStemsPrepState('preparing');
+        void engine.setStemsBridge(cachedBridge).then((ok) => {
+          setStemsPrepState(ok ? 'ready' : 'fallback');
+        });
+      } else {
+        setStemsPrepState('ready');
+      }
+      return;
+    }
     if (autoPreviewPairsRef.current.has(pairKey)) {
       if (engineState.stemsBridgeReady) {
         setStemsPrepState('ready');
@@ -493,16 +507,66 @@ export function App() {
           preview.bridgeResumeBSec !== null &&
           preview.bridgeDurationSec !== null
         ) {
-          const loaded = await engine.setStemsBridge({
+          const bridgePayload: StemsBridgePayload = {
             fromItemId: currentEntry.itemId,
             toItemId: nextEntry.itemId,
             wavUrl: preview.previewUrl,
             startASec: preview.bridgeStartASec,
             resumeBSec: preview.bridgeResumeBSec,
             durationSec: preview.bridgeDurationSec,
-          });
+          };
+          prewarmedBridgesRef.current.set(pairKey, bridgePayload);
+          const loaded = await engine.setStemsBridge(bridgePayload);
           if (!cancelled) {
             setStemsPrepState(loaded ? 'ready' : 'fallback');
+            // Lookahead : pré-préparer B -> C en arrière-plan pendant que A joue.
+            const lookaheadIndex =
+              engineState.nextIndex >= 0 && engineState.nextIndex + 1 < queueEntries.length
+                ? engineState.nextIndex + 1
+                : -1;
+            const afterEntry = lookaheadIndex >= 0 ? queueEntries[lookaheadIndex] : undefined;
+            if (afterEntry && afterEntry.itemId !== nextEntry.itemId) {
+              const nextKey = [nextEntry.itemId, afterEntry.itemId].join(':');
+              if (
+                !prewarmedBridgesRef.current.has(nextKey) &&
+                !autoPreviewPairsRef.current.has(nextKey)
+              ) {
+                autoPreviewPairsRef.current.add(nextKey);
+                void Promise.all([
+                  readAudioBlob(nextEntry.asset.opfsPath),
+                  readAudioBlob(afterEntry.asset.opfsPath),
+                ])
+                  .then(([b1, b2]) =>
+                    b1 && b2
+                      ? audioIntelligenceClient.renderPreview(b1, b2, {
+                          fileNameA: nextEntry.asset.fileName,
+                          fileNameB: afterEntry.asset.fileName,
+                          bars: 8,
+                          maxStretch: 0.08,
+                          useStems: true,
+                        })
+                      : null
+                  )
+                  .then((nextPreview) => {
+                    if (
+                      nextPreview &&
+                      nextPreview.bridgeStartASec !== null &&
+                      nextPreview.bridgeResumeBSec !== null &&
+                      nextPreview.bridgeDurationSec !== null
+                    ) {
+                      prewarmedBridgesRef.current.set(nextKey, {
+                        fromItemId: nextEntry.itemId,
+                        toItemId: afterEntry.itemId,
+                        wavUrl: nextPreview.previewUrl,
+                        startASec: nextPreview.bridgeStartASec,
+                        resumeBSec: nextPreview.bridgeResumeBSec,
+                        durationSec: nextPreview.bridgeDurationSec,
+                      });
+                    }
+                  })
+                  .catch(() => undefined);
+              }
+            }
           }
           return;
         }

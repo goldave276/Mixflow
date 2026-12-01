@@ -18,7 +18,7 @@ from pathlib import Path
 
 import librosa
 import numpy as np
-from scipy.signal import butter, sosfilt
+from scipy.signal import butter, resample_poly, sosfilt
 
 ANALYSIS_SR = 22050
 HOP = 512
@@ -245,7 +245,9 @@ def measure(audio: np.ndarray, sample_rate: int) -> dict[str, float]:
     stereo = _as_stereo(audio)
     clip_fraction = float(np.mean(np.abs(stereo) >= 0.995))
     stereo = _trim_silence(stereo, sample_rate)
-    if sample_rate != ANALYSIS_SR:
+    if sample_rate == 2 * ANALYSIS_SR:
+        stereo = resample_poly(stereo, 1, 2, axis=-1).astype(np.float32)
+    elif sample_rate != ANALYSIS_SR:
         stereo = np.stack(
             [librosa.resample(channel, orig_sr=sample_rate, target_sr=ANALYSIS_SR) for channel in stereo]
         ).astype(np.float32)

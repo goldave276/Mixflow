@@ -371,6 +371,12 @@ def predict_preferences(payload: PreferencePredictRequest) -> PreferencePredictR
     )
 
 
+def _prune_old_previews(directory: Path, max_files: int = 40) -> None:
+    wavs = sorted(directory.glob("*.wav"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in wavs[max_files:]:
+        old.unlink(missing_ok=True)
+
+
 def _load_critic() -> TransitionCritic:
     profile = settings.transition_model_path.with_name("critic_reference_profile.json")
     if profile.is_file():
@@ -408,10 +414,11 @@ def _try_render_stem_preview(
         _load_critic(),
         policy=policy,
         taste_model=taste,
-        n_candidates=12,
+        n_candidates=6,
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     sf.write(output_path, best.mix.T, LAB_SR, subtype="PCM_16")
+    _prune_old_previews(output_path.parent)
     transition_sec = round(pair.trans_beats * pair.period_a, 3)
     outgoing_start = round(pair.a_start_sec + pair.lead_beats * pair.period_a, 3)
     plan = {
@@ -484,7 +491,7 @@ def _generate_duel_sync(
             for name in STEM_NAMES:
                 stems_a[name], stems_b[name] = pair.place(raw_a[name], pair.stretch_b(raw_b[name]))
             best, ranked = search_best_transition(
-                pair, stems_a, stems_b, critic, policy=policy, taste_model=taste, n_candidates=12
+                pair, stems_a, stems_b, critic, policy=policy, taste_model=taste, n_candidates=6
             )
             challenger = ranked[min(len(ranked) - 1, max(1, len(ranked) // 2))]
             out_a.parent.mkdir(parents=True, exist_ok=True)

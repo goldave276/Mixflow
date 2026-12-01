@@ -1,17 +1,19 @@
 """Séparation en stems (drums / bass / other / vocals) d'une fenêtre de transition.
 
-Demucs vit dans un environnement Python ISOLÉ (`backend/.venv-stems`) appelé en
-sous-processus : il ne touche pas aux dépendances du backend, libère toute sa RAM à
-la fin et reste optionnel (la PWA et le moteur existant fonctionnent sans lui).
-On ne sépare que la fenêtre utile (~20-30 s), jamais le morceau entier, et le
-résultat est mis en cache par empreinte du signal.
+Demucs vit dans un environnement Python ISOLÉ (`backend/.venv-stems`) gardé
+en mémoire via un worker persistant (`scripts/demucs_worker.py`) sur GPU CUDA
+(ou CPU en repli) : le modèle `htdemucs` n'est chargé qu'une seule fois, et
+chaque fenêtre est mise en cache par empreinte du signal.
 """
 
 from __future__ import annotations
 
+import atexit
 import hashlib
+import json
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -21,9 +23,13 @@ from .config import BACKEND_ROOT
 
 STEM_NAMES = ("drums", "bass", "other", "vocals")
 STEMS_PYTHON = BACKEND_ROOT / ".venv-stems" / "Scripts" / "python.exe"
+WORKER_SCRIPT = BACKEND_ROOT / "scripts" / "demucs_worker.py"
 STEMS_CACHE = BACKEND_ROOT / ".cache" / "stems"
 DEMUCS_SAMPLE_RATE = 44100
 MODEL = "htdemucs"
+
+_WORKER_LOCK = threading.Lock()
+_WORKER_PROC: subprocess.Popen[str] | None = None
 
 
 class StemUnavailable(RuntimeError):
@@ -32,6 +38,42 @@ class StemUnavailable(RuntimeError):
 
 def stems_available() -> bool:
     return STEMS_PYTHON.is_file()
+
+
+def _shutdown_worker() -> None:
+    global _WORKER_PROC
+    if _WORKER_PROC is not None:
+        try:
+            _WORKER_PROC.kill()
+        except OSError:
+            pass
+        _WORKER_PROC = None
+
+
+atexit.register(_shutdown_worker)
+
+
+def _get_worker() -> subprocess.Popen[str]:
+    global _WORKER_PROC
+    if _WORKER_PROC is not None and _WORKER_PROC.poll() is None:
+        return _WORKER_PROC
+    _shutdown_worker()
+    proc = subprocess.Popen(
+        [str(STEMS_PYTHON), str(WORKER_SCRIPT)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    assert proc.stdout is not None
+    ready_line = proc.stdout.readline().strip()
+    if not ready_line:
+        err = proc.stderr.read() if proc.stderr else ""
+        proc.kill()
+        raise StemUnavailable(f"Worker Demucs arrêté au démarrage : {err[-300:]}")
+    _WORKER_PROC = proc
+    return proc
 
 
 def _fingerprint(audio: np.ndarray) -> str:
@@ -58,20 +100,25 @@ def separate_window(audio: np.ndarray, sample_rate: int = DEMUCS_SAMPLE_RATE) ->
     with tempfile.TemporaryDirectory(prefix="mixflow_stems_") as work:
         work_dir = Path(work)
         source = work_dir / "window.wav"
+        out_dir = work_dir / "out"
         sf.write(source, audio.T, sample_rate, subtype="FLOAT")
-        command = [
-            str(STEMS_PYTHON), "-m", "demucs",
-            "-n", MODEL, "-d", "cpu", "--float32",
-            "-o", str(work_dir / "out"), str(source),
-        ]
-        completed = subprocess.run(command, capture_output=True, text=True, check=False)
-        produced = work_dir / "out" / MODEL / "window"
-        if completed.returncode != 0 or not (produced / "vocals.wav").is_file():
-            tail = (completed.stderr or completed.stdout)[-400:]
-            raise StemUnavailable(f"Demucs a échoué ({completed.returncode}) : {tail}")
+
+        with _WORKER_LOCK:
+            worker = _get_worker()
+            assert worker.stdin is not None and worker.stdout is not None
+            worker.stdin.write(json.dumps({"wav": str(source), "out": str(out_dir)}) + "\n")
+            worker.stdin.flush()
+            reply = worker.stdout.readline().strip()
+            if not reply:
+                _shutdown_worker()
+                raise StemUnavailable("Worker Demucs interrompu pendant la séparation")
+            payload = json.loads(reply)
+            if not payload.get("ok"):
+                raise StemUnavailable(f"Demucs a échoué : {payload.get('error', 'inconnu')}")
+
         cache_dir.mkdir(parents=True, exist_ok=True)
         for name in STEM_NAMES:
-            (cache_dir / f"{name}.wav").write_bytes((produced / f"{name}.wav").read_bytes())
+            (cache_dir / f"{name}.wav").write_bytes((out_dir / f"{name}.wav").read_bytes())
     return _load(cache_dir, audio.shape[1])
 
 
