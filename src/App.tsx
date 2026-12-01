@@ -4,7 +4,6 @@ import {
   AudioIntelligenceClient,
   type DuelPair,
   type DuelStatus,
-  type TransitionFeedbackStatus,
 } from './audio/ai/audioIntelligenceClient';
 import { shouldApplyBackendSafetyGuard } from './audio/ai/backendTransitionGuard';
 import { sortTracksHarmonically } from './audio/autoMixBot';
@@ -16,20 +15,7 @@ import {
   type StemsBridgePayload,
 } from './audio/dualDeckEngine';
 import {
-  appendFeedbackRecord,
-  createFeedbackRecord,
-  loadFeedbackRecords,
-  mergeFeedbackRecords,
-  parseFeedbackJsonl,
-  saveFeedbackRecords,
-  serializeDatasetToJsonl,
   extractTransitionContext,
-  isCorrectionRating,
-  type DjFeedbackAssessment,
-  type CompletedTransitionContext,
-  type FeedbackRating,
-  type FeedbackTag,
-  type TransitionFeedbackRecord,
 } from './audio/engine/ai/feedbackDataset';
 import { DeckPlayer } from './components/DeckPlayer';
 import { PlaylistView } from './components/PlaylistView';
@@ -173,9 +159,6 @@ export function App() {
   const [ingestionProgress, setIngestionProgress] = useState<string | null>(null);
   const [isGeneratingDemo, setIsGeneratingDemo] = useState<boolean>(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
-  const [feedbackRecords, setFeedbackRecords] = useState<
-    readonly TransitionFeedbackRecord[]
-  >(() => loadFeedbackRecords());
   const [stemsPrepState, setStemsPrepState] = useState<'idle' | 'preparing' | 'ready' | 'fallback'>('idle');
   const [activeDuel, setActiveDuel] = useState<DuelPair | null>(null);
   const [duelStatus, setDuelStatus] = useState<DuelStatus | null>(null);
