@@ -179,7 +179,7 @@ def fit_grid(onset: np.ndarray, offset: int, base_period: float) -> tuple[float,
         if abs(value) > abs(best_value):
             best_period, best_value = float(period), value
     n0 = (-float(np.angle(best_value)) * best_period / (2.0 * np.pi)) % best_period
-    foreign = base_period * np.linspace(1.37, 1.45, 81)
+    foreign = best_period * np.linspace(1.37, 1.45, 81)
     noise = max(abs(_coherence(onset, float(period), offset)) for period in foreign)
     return best_period, n0, float(abs(best_value)), float(noise)
 

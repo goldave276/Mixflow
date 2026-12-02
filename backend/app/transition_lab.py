@@ -147,6 +147,32 @@ def _fit_region(mono: np.ndarray, start_sec: float, end_sec: float, base_period_
     return period * HOP / BEAT_TRACK_SR, start_sec + n0 * HOP / BEAT_TRACK_SR
 
 
+def _fit_region_candidates(
+    mono: np.ndarray,
+    start_sec: float,
+    end_sec: float,
+    primary_period: float,
+    extra_periods: tuple[float, ...] = (),
+) -> tuple[float, float]:
+    """Tente la période principale puis ses harmoniques métriques (3:2, 2:3) si la grille échoue."""
+    candidates = [primary_period, primary_period * 1.5, primary_period * (2.0 / 3.0), *extra_periods]
+    first_error: LabError | None = None
+    seen: list[float] = []
+    for cand in candidates:
+        if not (0.30 <= cand <= 1.05):
+            continue
+        if any(abs(cand - prev) < 0.01 for prev in seen):
+            continue
+        seen.append(cand)
+        try:
+            return _fit_region(mono, start_sec, end_sec, cand)
+        except LabError as error:
+            if first_error is None:
+                first_error = error
+    assert first_error is not None
+    raise first_error
+
+
 def _snap_downbeat(mono: np.ndarray, beat_zero_sec: float, period_sec: float, bars: int = 6) -> float:
     """Identifie le temps 1 de la mesure (phase 0..3) pour éviter les entrées à contre-mesure."""
     onset = emphasis(librosa.onset.onset_strength(y=mono, sr=BEAT_TRACK_SR, hop_length=HOP))
@@ -246,7 +272,7 @@ def prepare_pair(
     period_hint = _local_period(beats_a, max(8, beats_a.size - 16))
     # Ajuste finement la grille de A sur sa deuxième moitié puis cale sur le temps 1.
     tail_fit_start = max(mono_a_offset, duration_a - min(120.0, max(65.0, duration_a * 0.5)))
-    period_a, beat0_a = _fit_region(
+    period_a, beat0_a = _fit_region_candidates(
         mono_a_tail,
         tail_fit_start - mono_a_offset,
         (duration_a - 2.0) - mono_a_offset,
@@ -286,7 +312,13 @@ def prepare_pair(
         raise LabError(f"Tempos incompatibles (rate {period_b_hint / period_a:.3f})")
     b_first = float(beats_b[0])
     b_fit_end = max(b_first + 20.0, mono_b.size / BEAT_TRACK_SR - 1.0)
-    period_b, beat0_b = _fit_region(mono_b, b_first, b_fit_end, period_b_hint)
+    period_b, beat0_b = _fit_region_candidates(
+        mono_b,
+        b_first,
+        b_fit_end,
+        period_b_hint,
+        extra_periods=(period_a,),
+    )
     ratio = period_b / period_a
     if abs(ratio - 1.0) > MAX_RATE_DEVIATION:
         if not allow_tempo_mismatch:
