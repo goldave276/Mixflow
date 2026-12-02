@@ -50,7 +50,7 @@ class StemAction:
             vocal_ramp_beats=float(np.clip(self.vocal_ramp_beats, 2.0, 6.0)),
             filter_sweep=float(np.clip(self.filter_sweep, -1.0, 1.0)),
             vocal_echo=float(np.clip(self.vocal_echo, 0.0, 1.0)),
-            loop_out_beats=float(np.clip(self.loop_out_beats, 0.0, 4.0)),
+            loop_out_beats=float(np.clip(self.loop_out_beats, 0.0, 8.0)),
         )
 
     def to_vector(self) -> np.ndarray:
@@ -82,11 +82,25 @@ class StemAction:
 
     @property
     def quantized_loop_beats(self) -> int:
+        if self.loop_out_beats >= 6.0:
+            return 8
         if self.loop_out_beats >= 3.0:
             return 4
         if self.loop_out_beats >= 1.5:
             return 2
+        if self.loop_out_beats >= 0.75:
+            return 1
         return 0
+
+    @property
+    def echo_beat_fraction(self) -> float:
+        if self.vocal_echo > 0.75:
+            return 1.0
+        if self.vocal_echo > 0.45:
+            return 0.75
+        if self.vocal_echo > 0.15:
+            return 0.5
+        return 0.0
 
 
 def describe_stem_action(action: StemAction) -> str:
@@ -98,8 +112,10 @@ def describe_stem_action(action: StemAction) -> str:
         parts.append(f"Filtre LPF B ({int(round(abs(action.filter_sweep) * 100))}%)")
     else:
         parts.append("Filtre aucun")
-    if action.vocal_echo > 0.15:
-        parts.append(f"Écho voix A ({int(round(action.vocal_echo * 100))}%)")
+    frac = action.echo_beat_fraction
+    if frac > 0.0:
+        label = "1t" if frac >= 1.0 else ("3/4t" if frac >= 0.75 else "1/2t")
+        parts.append(f"Écho {label} voix A")
     else:
         parts.append("Écho aucun")
     loop_b = action.quantized_loop_beats
@@ -270,12 +286,13 @@ def _apply_vocal_echo(
     pair: PairWindows,
     a_out_beat: float,
     intensity: float,
+    beat_fraction: float,
 ) -> np.ndarray:
-    """Ajoute un écho 1/2 temps à la coupure de la voix de A."""
+    """Ajoute un écho (1/2, 3/4 ou 1 temps) à la coupure de la voix de A."""
     dry = vocals_a * gain_voc_a
-    if intensity <= 0.15:
+    if intensity <= 0.15 or beat_fraction <= 0.0:
         return dry
-    delay = max(128, int(round(0.5 * pair.period_a * pair.sr)))
+    delay = max(128, int(round(beat_fraction * pair.period_a * pair.sr)))
     trigger = min(dry.shape[1], max(0, pair.lead_n + pair.beat(max(0.0, a_out_beat - 1.0))))
     if trigger <= 0 or trigger + delay >= dry.shape[1]:
         return dry
@@ -323,7 +340,14 @@ def mix_stems(
     mix = np.zeros_like(stems_a[STEM_NAMES[0]])
     for name in STEM_NAMES:
         if name == "vocals" and pair is not None and act.vocal_echo > 0.15:
-            part_a = _apply_vocal_echo(work_a[name], plan.gains_a[name], pair, plan.a_vocal_out_beat, act.vocal_echo)
+            part_a = _apply_vocal_echo(
+                work_a[name],
+                plan.gains_a[name],
+                pair,
+                plan.a_vocal_out_beat,
+                act.vocal_echo,
+                act.echo_beat_fraction,
+            )
         else:
             part_a = work_a[name] * plan.gains_a[name]
         mix += part_a + work_b[name] * plan.gains_b[name]

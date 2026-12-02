@@ -318,7 +318,7 @@ def search_best_transition(
     )
     explore_mult = 1.0 + max(0.0, float(originality)) * 0.6
     low_bounds = np.asarray([0.25, 4.0, 0.25, 2.0, 0.25, 0.125, 0.0, 2.0, -1.0, 0.0, 0.0], dtype=np.float64)
-    high_bounds = np.asarray([0.75, 8.0, 0.75, 6.0, 1.0, 1.0, 0.875, 6.0, 1.0, 1.0, 4.0], dtype=np.float64)
+    high_bounds = np.asarray([0.75, 8.0, 0.75, 6.0, 1.0, 1.0, 0.875, 6.0, 1.0, 1.0, 8.0], dtype=np.float64)
 
     rng = np.random.default_rng(seed)
     actions: list[StemAction] = [center]
