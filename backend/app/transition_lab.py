@@ -100,15 +100,25 @@ def _fit_region(mono: np.ndarray, start_sec: float, end_sec: float, base_period_
 
     librosa quantifie le tempo (112,3 / 117,5 BPM...), ce qui cache de vrais écarts entre
     deux morceaux et produit des mix « propres » qui dérivent. On ajuste donc la période au
-    1/4000e près sur la région réellement mixée.
+    1/4000e près sur la région réellement mixée. Si le spectre complet est brouillé par
+    les voix/shakers, on tente la détection sur la bande basses/kick (`mel[:10]`).
     """
     end_sec = min(end_sec, mono.size / BEAT_TRACK_SR)
     segment = mono[int(start_sec * BEAT_TRACK_SR) : int(end_sec * BEAT_TRACK_SR)]
     if segment.size < 8 * BEAT_TRACK_SR:
         raise LabError("Région trop courte pour caler la grille")
-    onset = emphasis(librosa.onset.onset_strength(y=segment, sr=BEAT_TRACK_SR, hop_length=HOP))
+    onset_full = emphasis(librosa.onset.onset_strength(y=segment, sr=BEAT_TRACK_SR, hop_length=HOP))
     base = base_period_sec * BEAT_TRACK_SR / HOP
-    period, n0, confidence, noise = fit_grid(onset, 0, base)
+    period, n0, confidence, noise = fit_grid(onset_full, 0, base)
+    if confidence < max(0.12, 1.4 * noise):
+        mel = librosa.feature.melspectrogram(
+            y=segment, sr=BEAT_TRACK_SR, n_fft=1024, hop_length=HOP, n_mels=64, fmax=BEAT_TRACK_SR / 2
+        )
+        log_mel = librosa.power_to_db(mel, ref=1.0)
+        onset_low = emphasis(librosa.onset.onset_strength(S=log_mel[:10], sr=BEAT_TRACK_SR, hop_length=HOP))
+        low_period, low_n0, low_conf, low_noise = fit_grid(onset_low, 0, base)
+        if low_conf > confidence:
+            period, n0, confidence, noise = low_period, low_n0, low_conf, low_noise
     if confidence < max(0.12, 1.4 * noise):
         raise LabError(f"Grille non fiable (confiance {confidence:.2f} / bruit {noise:.2f})")
     return period * HOP / BEAT_TRACK_SR, start_sec + n0 * HOP / BEAT_TRACK_SR
