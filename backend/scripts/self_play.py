@@ -34,11 +34,24 @@ from app.stems import STEM_NAMES, StemUnavailable, separate_window
 from app.transition_lab import LabError, prepare_pair
 
 
-def _load_critic() -> TransitionCritic:
-    profile = settings.transition_model_path.with_name("critic_reference_profile.json")
-    if profile.is_file():
-        return TransitionCritic(CriticProfile.from_json(json.loads(profile.read_text(encoding="utf-8"))))
-    return TransitionCritic()
+def _load_critic(strict_factor: float = 1.0) -> TransitionCritic:
+    profile_path = settings.transition_model_path.with_name("critic_reference_profile.json")
+    profile = (
+        CriticProfile.from_json(json.loads(profile_path.read_text(encoding="utf-8")))
+        if profile_path.is_file()
+        else CriticProfile()
+    )
+    if strict_factor != 1.0:
+        tightened = {
+            key: (max(1e-5, tol * strict_factor), max(1e-4, scale * strict_factor))
+            for key, (tol, scale) in profile.limits.items()
+        }
+        profile = CriticProfile(
+            limits=tightened,
+            source=f"{profile.source}*strict({strict_factor:.2f})",
+            references=profile.references,
+        )
+    return TransitionCritic(profile)
 
 
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus", ".aac"}
@@ -62,8 +75,13 @@ def _collect_tracks(folders: list[Path]) -> list[Path]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pairs", type=int, default=25)
+    parser.add_argument("--duration-minutes", type=float, default=0.0, help="Durée max en minutes (0 = illimité, borné par --pairs)")
     parser.add_argument("--candidates", type=int, default=12)
     parser.add_argument("--bars", type=int, default=8)
+    parser.add_argument("--strict-critic", type=float, default=1.0, help="Multiplicateur des tolérances du critique (< 1.0 = plus sévère)")
+    parser.add_argument("--min-critic", type=float, default=0.0, help="Score critique minimal pour enregistrer une expérience")
+    parser.add_argument("--min-score", type=float, default=0.0, help="Score total minimal pour enregistrer une expérience")
+    parser.add_argument("--originality", type=float, default=0.0, help="Intensité d'exploration créative (0.0 = standard, 1.0 = forte)")
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument(
         "--folder",
@@ -88,26 +106,37 @@ def main() -> int:
 
     known_labels = {str(row.get("pair", "")) for row in load_jsonl(EXPERIENCES_PATH)}
 
-    critic = _load_critic()
+    critic = _load_critic(args.strict_critic)
     taste = BradleyTerryTasteModel.load()
     policy = StemPolicyModel.load()
+    deadline = (
+        time.monotonic() + args.duration_minutes * 60.0
+        if args.duration_minutes > 0.0
+        else None
+    )
     print(
         f"Bibliothèque : {len(tracks)} titres ({len(all_pairs)} paires possibles, "
         f"{len(known_labels)} déjà apprises) | Policy={'prête' if policy.ready else 'prior'} "
         f"({policy.experience_count} exp.), Goût={'prêt' if taste.ready else 'neutre'} "
-        f"({taste.duel_count} duels)"
+        f"({taste.duel_count} duels) | strict={args.strict_critic:.2f}, "
+        f"min_crit={args.min_critic:.2f}, orig={args.originality:.2f}, cand={args.candidates}",
+        flush=True,
     )
 
     processed = 0
+    rejected = 0
     for path_a, path_b in all_pairs:
-        if processed >= args.pairs:
+        if deadline is not None:
+            if time.monotonic() >= deadline:
+                break
+        elif processed >= args.pairs:
             break
         label = f"{path_a.stem} -> {path_b.stem}"
         if label in known_labels:
             continue
         try:
             pair = prepare_pair(path_a, path_b, bars=args.bars)
-        except LabError:
+        except (LabError, OSError, ValueError):
             continue
 
         t0 = time.perf_counter()
@@ -115,7 +144,7 @@ def main() -> int:
             raw_a = separate_window(pair.a_raw, pair.sr)
             raw_b = separate_window(pair.b_raw, pair.sr)
         except StemUnavailable as error:
-            print(f"Arrêt : {error}")
+            print(f"Arrêt : {error}", flush=True)
             return 2
 
         stems_a: dict[str, object] = {}
@@ -142,22 +171,40 @@ def main() -> int:
             policy=policy,
             taste_model=taste,
             n_candidates=args.candidates,
-            seed=seed + processed,
+            seed=seed + processed + rejected,
+            originality=args.originality,
         )
+        dt = time.perf_counter() - t0
+        pol_txt = f" | pol={policy_eval.total_score:.3f}" if policy_eval is not None else ""
+        if best.report.overall < args.min_critic or best.total_score < args.min_score:
+            rejected += 1
+            print(
+                f"[REJETÉ #{rejected}] {path_a.stem[:24]} -> {path_b.stem[:24]} "
+                f"| best={best.total_score:.3f} (voc={best.plan.vocal_overlap:.3f}, "
+                f"crit={best.report.overall:.3f} < {args.min_critic:.2f}) [{dt:.1f}s]",
+                flush=True,
+            )
+            continue
+
         policy = record_experience(label, pair_features, best)
         known_labels.add(label)
         processed += 1
-        dt = time.perf_counter() - t0
-        pol_txt = f" | pol={policy_eval.total_score:.3f}" if policy_eval is not None else ""
+        target_txt = (
+            f"{int((deadline - time.monotonic()) // 60)}m rest."
+            if deadline is not None
+            else f"{processed}/{args.pairs}"
+        )
         print(
-            f"[{processed}/{args.pairs}] {path_a.stem[:24]} -> {path_b.stem[:24]} "
+            f"[{processed} | {target_txt}] {path_a.stem[:24]} -> {path_b.stem[:24]} "
             f"| prior={baseline.total_score:.3f}{pol_txt} -> best={best.total_score:.3f} "
-            f"(voc={best.plan.vocal_overlap:.3f}, crit={best.report.overall:.3f}) [{dt:.1f}s]"
+            f"(voc={best.plan.vocal_overlap:.3f}, crit={best.report.overall:.3f}) [{dt:.1f}s]",
+            flush=True,
         )
 
     print(
-        f"\nCycle terminé : {processed} paires ajoutées | "
-        f"Policy={'prête' if policy.ready else 'en collecte'} ({policy.experience_count} exp.)"
+        f"\nCycle terminé : {processed} paires ajoutées ({rejected} rejetées par critique) | "
+        f"Policy={'prête' if policy.ready else 'en collecte'} ({policy.experience_count} exp.)",
+        flush=True,
     )
     return 0
 

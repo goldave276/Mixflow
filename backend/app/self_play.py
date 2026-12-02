@@ -294,24 +294,32 @@ def search_best_transition(
     taste_model: BradleyTerryTasteModel | None = None,
     n_candidates: int = 16,
     seed: int = 42,
+    originality: float = 0.0,
 ) -> tuple[CandidateResult, list[CandidateResult]]:
     """Explore des variations autour de la Policy et garde le meilleur résultat."""
     pair_features = extract_pair_features(pair, stems_a, stems_b)
     center = policy.predict(pair_features) if policy is not None else StemAction()
     center_vec = center.to_vector()
     noise_scales = np.asarray([0.15, 1.5, 0.15, 1.2, 0.25, 0.25, 0.25, 1.2], dtype=np.float64)
+    explore_mult = 1.0 + max(0.0, float(originality)) * 0.6
+    low_bounds = np.asarray([0.25, 4.0, 0.25, 2.0, 0.25, 0.125, 0.0, 2.0], dtype=np.float64)
+    high_bounds = np.asarray([0.75, 8.0, 0.75, 6.0, 1.0, 1.0, 0.875, 6.0], dtype=np.float64)
 
     rng = np.random.default_rng(seed)
     actions: list[StemAction] = [center]
     for idx in range(max(1, n_candidates - 1)):
-        if idx % 5 == 4:
-            # Redémarrage diversifié pour éviter de s'enfermer dans un optimum local.
-            base = StemAction().to_vector()
-            scale = noise_scales * 1.4
+        if originality > 0.0 and idx % 3 == 2:
+            # Exploration créative sur tout l'espace valide pour tester l'originalité.
+            sample = rng.uniform(low_bounds, high_bounds)
         else:
-            base = center_vec
-            scale = noise_scales
-        sample = base + rng.normal(0.0, scale)
+            if idx % 5 == 4:
+                # Redémarrage diversifié pour éviter de s'enfermer dans un optimum local.
+                base = StemAction().to_vector()
+                scale = noise_scales * 1.4 * explore_mult
+            else:
+                base = center_vec
+                scale = noise_scales * explore_mult
+            sample = base + rng.normal(0.0, scale)
         actions.append(StemAction.from_vector(sample))
 
     evaluated = [
