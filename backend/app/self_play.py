@@ -330,12 +330,60 @@ def search_best_transition(
         dtype=np.float64,
     )
     explore_mult = 1.0 + max(0.0, float(originality)) * 0.6
-    low_bounds = np.asarray([0.25, 4.0, 0.25, 2.0, 0.25, 0.125, 0.0, 2.0, -1.0, 0.0, 0.0], dtype=np.float64)
+    low_bounds = np.asarray([0.25, 1.0, 0.25, 0.25, 0.25, 0.125, 0.0, 1.0, -1.0, 0.0, 0.0], dtype=np.float64)
     high_bounds = np.asarray([0.75, 8.0, 0.75, 6.0, 1.0, 1.0, 0.875, 6.0, 1.0, 1.0, 8.0], dtype=np.float64)
 
     rng = np.random.default_rng(seed)
     actions: list[StemAction] = [center]
-    for idx in range(max(1, n_candidates - 1)):
+    if originality >= 0.25 and n_candidates >= 4:
+        actions.extend(
+            [
+                # Club HPF Drop + Echo Wash
+                StemAction(
+                    drums_swap_pos=0.5,
+                    drums_swap_width=1.0,
+                    bass_swap_pos=0.5,
+                    bass_swap_width=0.25,
+                    other_overlap=0.45,
+                    a_vocal_out_pos=0.5,
+                    b_vocal_in_pos=0.5,
+                    vocal_ramp_beats=1.5,
+                    filter_sweep=0.85,
+                    vocal_echo=0.70,
+                    loop_out_beats=0.0,
+                ),
+                # LPF Opening + Crisp Bass Swap
+                StemAction(
+                    drums_swap_pos=0.5,
+                    drums_swap_width=2.0,
+                    bass_swap_pos=0.5,
+                    bass_swap_width=0.5,
+                    other_overlap=0.75,
+                    a_vocal_out_pos=0.5,
+                    b_vocal_in_pos=0.375,
+                    vocal_ramp_beats=2.0,
+                    filter_sweep=-0.80,
+                    vocal_echo=0.35,
+                    loop_out_beats=0.0,
+                ),
+                # 4-Beat Tension Loop + HPF Cut
+                StemAction(
+                    drums_swap_pos=0.625,
+                    drums_swap_width=1.0,
+                    bass_swap_pos=0.625,
+                    bass_swap_width=0.25,
+                    other_overlap=0.40,
+                    a_vocal_out_pos=0.5,
+                    b_vocal_in_pos=0.625,
+                    vocal_ramp_beats=1.5,
+                    filter_sweep=0.90,
+                    vocal_echo=0.60,
+                    loop_out_beats=4.0,
+                ),
+            ]
+        )
+    idx = 0
+    while len(actions) < max(1, n_candidates):
         if originality > 0.0 and idx % 3 == 2:
             # Exploration créative sur tout l'espace valide pour tester l'originalité.
             sample = rng.uniform(low_bounds, high_bounds)
@@ -349,6 +397,8 @@ def search_best_transition(
                 scale = noise_scales * explore_mult
             sample = base + rng.normal(0.0, scale)
         actions.append(StemAction.from_vector(sample))
+        idx += 1
+    actions = actions[: max(1, n_candidates)]
 
     evaluated = [
         evaluate_candidate(pair, stems_a, stems_b, act, critic, taste_model)

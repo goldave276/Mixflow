@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import random
 import tempfile
 from uuid import uuid4
 from pathlib import Path
@@ -504,17 +505,42 @@ def _generate_duel_sync(
                 critic,
                 policy=policy,
                 taste_model=taste,
-                n_candidates=10,
-                originality=0.9,
+                n_candidates=12,
+                originality=0.95,
             )
-            best_desc = describe_stem_action(best.action)
-            challenger = next(
-                (cand for cand in ranked[1:] if describe_stem_action(cand.action) != best_desc),
-                ranked[min(len(ranked) - 1, max(1, len(ranked) // 2))],
+
+            def _is_bold(c: object) -> bool:
+                act = c.action  # type: ignore[attr-defined]
+                return abs(act.filter_sweep) >= 0.55 or act.vocal_echo >= 0.45 or act.bass_swap_width <= 0.75
+
+            bold_cands = [c for c in ranked if _is_bold(c)]
+            smooth_cands = [c for c in ranked if not _is_bold(c)]
+            best_bold = bold_cands[0] if bold_cands else ranked[0]
+            best_bold_desc = describe_stem_action(best_bold.action)
+            if smooth_cands and best_bold is ranked[0]:
+                best_contrast = smooth_cands[0]
+            elif bold_cands and best_bold is not ranked[0]:
+                best_contrast = ranked[0]
+            else:
+                best_contrast = next(
+                    (
+                        c
+                        for c in ranked
+                        if c is not best_bold
+                        and describe_stem_action(c.action) != best_bold_desc
+                        and (
+                            c.action.filter_sweep * best_bold.action.filter_sweep <= 0.0
+                            or c.action.quantized_loop_beats != best_bold.action.quantized_loop_beats
+                        )
+                    ),
+                    ranked[min(len(ranked) - 1, max(1, len(ranked) // 2))],
+                )
+            opt_a, opt_b = (
+                (best_contrast, best_bold) if random.random() < 0.5 else (best_bold, best_contrast)
             )
             out_a.parent.mkdir(parents=True, exist_ok=True)
-            sf.write(out_a, best.mix.T, LAB_SR, subtype="PCM_16")
-            sf.write(out_b, challenger.mix.T, LAB_SR, subtype="PCM_16")
+            sf.write(out_a, opt_a.mix.T, LAB_SR, subtype="PCM_16")
+            sf.write(out_b, opt_b.mix.T, LAB_SR, subtype="PCM_16")
             mode = "stems"
             return DuelGenerateResponse(
                 duel_id=duel_id,
@@ -522,12 +548,12 @@ def _generate_duel_sync(
                 mode="stems",
                 preview_a_url=f"/v1/previews/{id_a}",
                 preview_b_url=f"/v1/previews/{id_b}",
-                score_a=round(best.total_score, 4),
-                score_b=round(challenger.total_score, 4),
-                vocal_overlap_a=round(best.plan.vocal_overlap, 4),
-                vocal_overlap_b=round(challenger.plan.vocal_overlap, 4),
-                features_a=best.outcome_features,
-                features_b=challenger.outcome_features,
+                score_a=round(opt_a.total_score, 4),
+                score_b=round(opt_b.total_score, 4),
+                vocal_overlap_a=round(opt_a.plan.vocal_overlap, 4),
+                vocal_overlap_b=round(opt_b.plan.vocal_overlap, 4),
+                features_a=opt_a.outcome_features,
+                features_b=opt_b.outcome_features,
             )
         except StemUnavailable:
             pass

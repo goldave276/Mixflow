@@ -296,10 +296,17 @@ def prepare_pair(
         raise LabError("Aucune sortie valide trouvée dans A")
     peak_a = max(rms for _, rms in candidates_a)
     exit_sec = candidates_a[-1][0]
+    found_energetic = False
     for cand_pos, rms in reversed(candidates_a):
-        if rms >= 0.45 * peak_a:
+        if rms >= 0.62 * peak_a:
             exit_sec = cand_pos
+            found_energetic = True
             break
+    if not found_energetic:
+        for cand_pos, rms in reversed(candidates_a):
+            if rms >= 0.45 * peak_a:
+                exit_sec = cand_pos
+                break
     a_start = exit_sec - lead_beats * period_a
 
     # Grille de B, temps 1 de mesure, puis première mesure avec vrai groove.

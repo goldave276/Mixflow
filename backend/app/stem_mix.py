@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.signal import butter, sosfilt
+from scipy.signal import butter, sosfilt, sosfilt_zi
 
 from .stems import STEM_NAMES
 from .transition_lab import PairWindows, finalize, ramp
@@ -41,13 +41,13 @@ class StemAction:
     def clamped(self) -> "StemAction":
         return StemAction(
             drums_swap_pos=float(np.clip(self.drums_swap_pos, 0.25, 0.75)),
-            drums_swap_width=float(np.clip(self.drums_swap_width, 4.0, 8.0)),
+            drums_swap_width=float(np.clip(self.drums_swap_width, 1.0, 8.0)),
             bass_swap_pos=float(np.clip(self.bass_swap_pos, 0.25, 0.75)),
-            bass_swap_width=float(np.clip(self.bass_swap_width, 2.0, 6.0)),
+            bass_swap_width=float(np.clip(self.bass_swap_width, 0.25, 6.0)),
             other_overlap=float(np.clip(self.other_overlap, 0.25, 1.0)),
             a_vocal_out_pos=float(np.clip(self.a_vocal_out_pos, 0.125, 1.0)),
             b_vocal_in_pos=float(np.clip(self.b_vocal_in_pos, 0.0, 0.875)),
-            vocal_ramp_beats=float(np.clip(self.vocal_ramp_beats, 2.0, 6.0)),
+            vocal_ramp_beats=float(np.clip(self.vocal_ramp_beats, 1.0, 6.0)),
             filter_sweep=float(np.clip(self.filter_sweep, -1.0, 1.0)),
             vocal_echo=float(np.clip(self.vocal_echo, 0.0, 1.0)),
             loop_out_beats=float(np.clip(self.loop_out_beats, 0.0, 8.0)),
@@ -106,6 +106,8 @@ class StemAction:
 def describe_stem_action(action: StemAction) -> str:
     """Résumé lisible des effets DJ choisis par l'IA."""
     parts: list[str] = []
+    if action.bass_swap_width <= 0.75:
+        parts.append("Bass cut")
     if action.filter_sweep > 0.15:
         parts.append(f"Filtre HPF A ({int(round(action.filter_sweep * 100))}%)")
     elif action.filter_sweep < -0.15:
@@ -264,48 +266,143 @@ def _apply_loop_out(stem: np.ndarray, pair: PairWindows, loop_beats: int) -> np.
     return out
 
 
-def _apply_filter_sweep(
+def _biquad_sos(sr: int, cutoff_hz: float, q: float, btype: str) -> np.ndarray:
+    """Coefficients biquad passe-haut/passe-bas résonant (Audio EQ Cookbook) au format SOS (1, 6)."""
+    fc = float(np.clip(cutoff_hz, 30.0, 0.45 * float(sr)))
+    w0 = 2.0 * np.pi * fc / float(sr)
+    cos_w0 = float(np.cos(w0))
+    alpha = float(np.sin(w0)) / (2.0 * max(q, 0.5))
+    a0 = 1.0 + alpha
+    if btype == "highpass":
+        b0 = (1.0 + cos_w0) * 0.5
+        b1 = -(1.0 + cos_w0)
+        b2 = (1.0 + cos_w0) * 0.5
+    elif btype == "lowpass":
+        b0 = (1.0 - cos_w0) * 0.5
+        b1 = 1.0 - cos_w0
+        b2 = (1.0 - cos_w0) * 0.5
+    else:
+        raise ValueError(f"Type de filtre biquad inconnu : {btype}")
+    a1 = -2.0 * cos_w0
+    a2 = 1.0 - alpha
+    return np.asarray([[b0 / a0, b1 / a0, b2 / a0, 1.0, a1 / a0, a2 / a0]], dtype=np.float64)
+
+
+def _apply_sweeping_filter(
     audio: np.ndarray,
     sr: int,
-    cutoff_hz: float,
+    start_idx: int,
+    end_idx: int,
+    fc_start: float,
+    fc_end: float,
+    q: float,
     btype: str,
-    ramp_curve: np.ndarray,
 ) -> np.ndarray:
-    """Mélange progressivement le signal sec et filtré selon `ramp_curve` (0..1)."""
-    nyquist = 0.5 * float(sr)
-    norm_freq = float(np.clip(cutoff_hz / max(nyquist, 1.0), 0.02, 0.90))
-    sos = butter(2, norm_freq, btype=btype, output="sos")
-    filtered = sosfilt(sos, audio, axis=1).astype(np.float32)
-    wet = ramp_curve.astype(np.float32)[None, :]
-    return audio * (1.0 - wet) + filtered * wet
+    """Balaye un filtre DJ 100 % wet en continu par blocs de ~25 ms avec état zi."""
+    n_samples = audio.shape[1]
+    s_idx = max(0, min(start_idx, n_samples))
+    e_idx = max(s_idx, min(end_idx, n_samples))
+    sweep_len = e_idx - s_idx
+    if sweep_len < 64:
+        return audio
+
+    out = audio.copy()
+    block = max(128, sr // 40)
+    log_start = float(np.log(np.clip(fc_start, 30.0, 0.45 * float(sr))))
+    log_end = float(np.log(np.clip(fc_end, 30.0, 0.45 * float(sr))))
+
+    wet_buf = np.empty((audio.shape[0], sweep_len), dtype=np.float32)
+    zi: np.ndarray | None = None
+    pos = 0
+    while pos < sweep_len:
+        stop = min(sweep_len, pos + block)
+        t = (pos + 0.5 * (stop - pos)) / float(sweep_len)
+        fc = float(np.exp(log_start + (log_end - log_start) * t))
+        sos = _biquad_sos(sr, fc, q, btype)
+        chunk = audio[:, s_idx + pos : s_idx + stop].astype(np.float64)
+        if zi is None:
+            base_zi = sosfilt_zi(sos)
+            zi = base_zi[:, None, :] * chunk[:, :1]
+        filtered, zi = sosfilt(sos, chunk, axis=1, zi=zi)
+        wet_buf[:, pos:stop] = filtered.astype(np.float32)
+        pos = stop
+
+    # Courte rampe cosinus aux bords pour éviter tout clic, cœur 100 % wet.
+    blend = np.ones(sweep_len, dtype=np.float32)
+    edge = max(16, min(block, sweep_len // 8))
+    fade = 0.5 - 0.5 * np.cos(np.linspace(0.0, np.pi, edge, dtype=np.float32))
+    blend[:edge] = fade
+    if btype == "lowpass":
+        blend[-edge:] = fade[::-1]
+    out[:, s_idx:e_idx] = audio[:, s_idx:e_idx] * (1.0 - blend[None, :]) + wet_buf * blend[None, :]
+    if btype == "highpass" and e_idx < n_samples:
+        # Maintien du passe-haut final au-delà de la rampe de fermeture de A.
+        sos_end = _biquad_sos(sr, float(np.exp(log_end)), q, "highpass")
+        tail_chunk = audio[:, e_idx:].astype(np.float64)
+        if zi is not None:
+            tail_filt, _ = sosfilt(sos_end, tail_chunk, axis=1, zi=zi)
+        else:
+            tail_filt = sosfilt(sos_end, tail_chunk, axis=1)
+        out[:, e_idx:] = tail_filt.astype(np.float32)
+    return out
 
 
-def _apply_vocal_echo(
-    vocals_a: np.ndarray,
-    gain_voc_a: np.ndarray,
+def _apply_echo_wash(
+    work_a: dict[str, np.ndarray],
     pair: PairWindows,
     a_out_beat: float,
     intensity: float,
     beat_fraction: float,
-) -> np.ndarray:
-    """Ajoute un écho (1/2, 3/4 ou 1 temps) à la coupure de la voix de A."""
-    dry = vocals_a * gain_voc_a
+) -> np.ndarray | None:
+    """Construit un écho-wash DJ passe-bande ping-pong + queue reverb sur vocals + 0.55*other de A."""
     if intensity <= 0.15 or beat_fraction <= 0.0:
-        return dry
+        return None
+    total_n = pair.total_n
     delay = max(128, int(round(beat_fraction * pair.period_a * pair.sr)))
-    trigger = min(dry.shape[1], max(0, pair.lead_n + pair.beat(max(0.0, a_out_beat - 1.0))))
-    if trigger <= 0 or trigger + delay >= dry.shape[1]:
-        return dry
-    out = dry.copy()
-    tap_source = vocals_a.copy()
-    tap_source[:, : max(0, trigger - delay)] = 0.0
-    tap_source[:, trigger:] = 0.0
-    for tap_idx, base_decay in enumerate((0.42, 0.21, 0.10), start=1):
-        shift = delay * tap_idx
-        if shift >= out.shape[1]:
+    capture_len = max(256, min(total_n, pair.beat(2.0)))
+    trigger = min(total_n, max(capture_len, pair.lead_n + pair.beat(max(1.0, a_out_beat))))
+    cap_start = trigger - capture_len
+    if trigger + delay >= total_n or cap_start < 0:
+        return None
+
+    raw_slice = (
+        work_a["vocals"][:, cap_start:trigger] + 0.55 * work_a["other"][:, cap_start:trigger]
+    ).astype(np.float64)
+    edge = max(32, min(capture_len // 4, int(0.04 * pair.sr)))
+    win = np.ones(capture_len, dtype=np.float64)
+    ramp_edge = 0.5 - 0.5 * np.cos(np.linspace(0.0, np.pi, edge, dtype=np.float64))
+    win[:edge] = ramp_edge
+    win[-edge:] = ramp_edge[::-1]
+    raw_slice *= win[None, :]
+
+    nyq = 0.5 * float(pair.sr)
+    low = min(320.0 / max(nyq, 1.0), 0.30)
+    high = min(4200.0 / max(nyq, 1.0), 0.85)
+    if high <= low + 0.05:
+        high = min(0.85, low + 0.10)
+    sos = butter(2, [low, high], btype="bandpass", output="sos")
+    washed = sosfilt(sos, raw_slice, axis=1).astype(np.float32)
+
+    wash_tl = np.zeros((2, total_n), dtype=np.float32)
+    pan_lr = (
+        np.asarray([[1.0], [0.55]], dtype=np.float32),
+        np.asarray([[0.55], [1.0]], dtype=np.float32),
+    )
+    for tap_idx, decay in enumerate((0.56, 0.39, 0.26, 0.17, 0.10), start=1):
+        out_start = cap_start + delay * tap_idx
+        if out_start >= total_n:
             break
-        out[:, shift:] += tap_source[:, :-shift] * np.float32(base_decay * intensity)
-    return out
+        take = min(capture_len, total_n - out_start)
+        pan = pan_lr[(tap_idx - 1) % 2]
+        wash_tl[:, out_start : out_start + take] += washed[:, :take] * pan * np.float32(decay * intensity)
+
+    # Queue de réverbération douce sur la nappe d'écho
+    reverb_tl = np.zeros_like(wash_tl)
+    for ms in (19, 37, 61):
+        shift = max(64, int(round((ms / 1000.0) * pair.sr)))
+        if shift < total_n:
+            reverb_tl[:, shift:] += wash_tl[:, :-shift] * np.float32(0.18 * intensity)
+    return wash_tl + reverb_tl
 
 
 def mix_stems(
@@ -324,33 +421,38 @@ def mix_stems(
     work_b = dict(stems_b)
 
     if pair is not None and act.filter_sweep > 0.15:
-        # Passe-haut de fermeture progressif sur A (drums + other)
-        sweep = ramp(pair.total_n, pair.lead_n + pair.beat(pair.trans_beats * 0.25), pair.lead_n + pair.trans_n) * act.filter_sweep
-        cutoff = 450.0 + 950.0 * act.filter_sweep
-        for name in ("drums", "other"):
-            work_a[name] = _apply_filter_sweep(work_a[name], pair.sr, cutoff, "highpass", sweep)
+        # Passe-haut de fermeture balayé 100 % wet sur A (drums + other + bass)
+        s_idx = pair.lead_n + pair.beat(pair.trans_beats * 0.15)
+        e_idx = pair.lead_n + pair.trans_n
+        fc_end = min(0.42 * float(pair.sr), 900.0 + 2600.0 * act.filter_sweep)
+        q = 1.0 + 0.65 * act.filter_sweep
+        for name in ("drums", "other", "bass"):
+            work_a[name] = _apply_sweeping_filter(
+                work_a[name], pair.sr, s_idx, e_idx, 90.0, fc_end, q, "highpass"
+            )
     elif pair is not None and act.filter_sweep < -0.15:
-        # Passe-bas d'ouverture progressif sur B (drums + other)
+        # Passe-bas d'ouverture balayé 100 % wet sur B (drums + other)
         strength = abs(act.filter_sweep)
-        sweep = (1.0 - ramp(pair.total_n, pair.lead_n, pair.lead_n + pair.beat(pair.trans_beats * 0.65))) * strength
-        cutoff = 1400.0 - 750.0 * strength
+        s_idx = pair.lead_n
+        e_idx = pair.lead_n + pair.beat(pair.trans_beats * 0.65)
+        fc_start = max(260.0, 850.0 - 550.0 * strength)
+        fc_end = min(0.45 * float(pair.sr), 16000.0)
+        q = 1.0 + 0.55 * strength
         for name in ("drums", "other"):
-            work_b[name] = _apply_filter_sweep(work_b[name], pair.sr, cutoff, "lowpass", sweep)
+            work_b[name] = _apply_sweeping_filter(
+                work_b[name], pair.sr, s_idx, e_idx, fc_start, fc_end, q, "lowpass"
+            )
 
     mix = np.zeros_like(stems_a[STEM_NAMES[0]])
     for name in STEM_NAMES:
-        if name == "vocals" and pair is not None and act.vocal_echo > 0.15:
-            part_a = _apply_vocal_echo(
-                work_a[name],
-                plan.gains_a[name],
-                pair,
-                plan.a_vocal_out_beat,
-                act.vocal_echo,
-                act.echo_beat_fraction,
-            )
-        else:
-            part_a = work_a[name] * plan.gains_a[name]
-        mix += part_a + work_b[name] * plan.gains_b[name]
+        mix += work_a[name] * plan.gains_a[name] + work_b[name] * plan.gains_b[name]
+
+    if pair is not None and act.vocal_echo > 0.15:
+        wash = _apply_echo_wash(
+            work_a, pair, plan.a_vocal_out_beat, act.vocal_echo, act.echo_beat_fraction
+        )
+        if wash is not None:
+            mix += wash
     return finalize(mix)
 
 

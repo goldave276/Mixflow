@@ -82,15 +82,32 @@ class StemMixTests(unittest.TestCase):
 
     def test_filter_echo_and_loop_effects_render_cleanly(self) -> None:
         dry = mix_stems(self.stems_a, self.stems_b, self.plan)
-        fx_action = StemAction(filter_sweep=0.8, vocal_echo=0.7, loop_out_beats=4.0)
+        fx_action = StemAction(
+            drums_swap_width=1.0,
+            bass_swap_width=0.25,
+            filter_sweep=0.85,
+            vocal_echo=0.7,
+            loop_out_beats=4.0,
+        )
         fx_plan = build_stem_plan(self.pair, self.stems_a, self.stems_b, fx_action)
         fx_mix = mix_stems(self.stems_a, self.stems_b, fx_plan)
         self.assertEqual(fx_mix.shape, (2, self.pair.total_n))
         self.assertTrue(np.all(np.isfinite(fx_mix)))
         self.assertLessEqual(float(np.max(np.abs(fx_mix))), 0.98 + 1e-6)
-        self.assertGreater(float(np.mean(np.abs(fx_mix - dry))), 1e-4)
-        self.assertIn("Filtre HPF A", describe_stem_action(fx_action))
-        self.assertIn("Boucle 4t", describe_stem_action(fx_action))
+        self.assertGreater(float(np.mean(np.abs(fx_mix - dry))), 1e-3)
+        desc_hpf = describe_stem_action(fx_action)
+        self.assertIn("Bass cut", desc_hpf)
+        self.assertIn("Filtre HPF A", desc_hpf)
+        self.assertIn("Boucle 4t", desc_hpf)
+
+        lpf_action = StemAction(bass_swap_width=0.5, filter_sweep=-0.8, vocal_echo=0.5)
+        lpf_plan = build_stem_plan(self.pair, self.stems_a, self.stems_b, lpf_action)
+        lpf_mix = mix_stems(self.stems_a, self.stems_b, lpf_plan)
+        self.assertEqual(lpf_mix.shape, (2, self.pair.total_n))
+        self.assertTrue(np.all(np.isfinite(lpf_mix)))
+        self.assertLessEqual(float(np.max(np.abs(lpf_mix))), 0.98 + 1e-6)
+        self.assertGreater(float(np.mean(np.abs(lpf_mix - dry))), 1e-3)
+        self.assertIn("Filtre LPF B", describe_stem_action(lpf_action))
 
 
 if __name__ == "__main__":
