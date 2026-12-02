@@ -202,6 +202,8 @@ class DuelGenerateResponse(BaseModel):
     vocal_overlap_b: float
     features_a: list[float]
     features_b: list[float]
+    description_a: str | None = None
+    description_b: str | None = None
 
 
 class DuelVoteRequest(BaseModel):

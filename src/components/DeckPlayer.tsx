@@ -21,6 +21,13 @@ export interface DeckPlayerProps {
   readonly onGenerateDuel: () => Promise<void> | void;
   readonly onVoteDuel: (winner: 'a' | 'b' | 'tie') => Promise<void> | void;
   readonly activeDuel: DuelPair | null;
+  readonly lastDuelReveal: {
+    readonly pair: string;
+    readonly winner: 'a' | 'b' | 'tie';
+    readonly descriptionA: string | null;
+    readonly descriptionB: string | null;
+  } | null;
+  readonly onDismissDuelReveal: () => void;
   readonly duelStatus: DuelStatus | null;
   readonly isGeneratingDuel: boolean;
   readonly isVotingDuel: boolean;
@@ -59,6 +66,8 @@ export function DeckPlayer({
   onGenerateDuel,
   onVoteDuel,
   activeDuel,
+  lastDuelReveal,
+  onDismissDuelReveal,
   duelStatus,
   isGeneratingDuel,
   isVotingDuel,
@@ -275,6 +284,42 @@ export function DeckPlayer({
           </div>
         </div>
       )}
+
+      {!activeDuel &&
+        lastDuelReveal &&
+        (lastDuelReveal.descriptionA || lastDuelReveal.descriptionB) && (
+          <div className="quick-feedback-bar" aria-label="Recettes du dernier duel">
+            <div className="quick-feedback-meta">
+              <strong>
+                {lastDuelReveal.winner === 'a'
+                  ? '✅ Préféré : Version A'
+                  : lastDuelReveal.winner === 'b'
+                    ? '✅ Préféré : Version B'
+                    : '🤝 Égalité'}
+              </strong>
+              <span> · {lastDuelReveal.pair}</span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                style={{ marginLeft: 'auto' }}
+                aria-label="Fermer le résumé du duel"
+                onClick={onDismissDuelReveal}
+              >
+                ✕
+              </button>
+            </div>
+            {lastDuelReveal.descriptionA && (
+              <p className="diag-reason">
+                <strong>A :</strong> {lastDuelReveal.descriptionA}
+              </p>
+            )}
+            {lastDuelReveal.descriptionB && (
+              <p className="diag-reason">
+                <strong>B :</strong> {lastDuelReveal.descriptionB}
+              </p>
+            )}
+          </div>
+        )}
 
       <canvas
         ref={canvasRef}

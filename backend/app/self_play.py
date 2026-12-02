@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import librosa
 import numpy as np
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.preprocessing import StandardScaler
@@ -54,12 +55,37 @@ def _active_ratio(stem: np.ndarray, start: int, end: int, threshold: float = 0.0
     return float(np.mean(rms > threshold))
 
 
+def _harmonic_compatibility(
+    pair: PairWindows,
+    stems_a: dict[str, np.ndarray],
+    stems_b: dict[str, np.ndarray],
+) -> float:
+    """Similarité cosinus (0..1) des profils harmoniques (chroma) de `other` sur la transition."""
+    start = max(0, pair.lead_n)
+    end = min(stems_a["other"].shape[1], stems_b["other"].shape[1], pair.lead_n + pair.trans_n)
+    if end - start < 2048:
+        return 0.5
+    seg_a = np.mean(stems_a["other"][:, start:end], axis=0).astype(np.float32)
+    seg_b = np.mean(stems_b["other"][:, start:end], axis=0).astype(np.float32)
+    rms_a = float(np.sqrt(np.mean(seg_a.astype(np.float64) ** 2)))
+    rms_b = float(np.sqrt(np.mean(seg_b.astype(np.float64) ** 2)))
+    if rms_a < 1e-4 or rms_b < 1e-4:
+        return 0.5
+    chroma_a = np.mean(librosa.feature.chroma_stft(y=seg_a, sr=pair.sr), axis=1)
+    chroma_b = np.mean(librosa.feature.chroma_stft(y=seg_b, sr=pair.sr), axis=1)
+    norm_a = float(np.linalg.norm(chroma_a))
+    norm_b = float(np.linalg.norm(chroma_b))
+    if norm_a < 1e-8 or norm_b < 1e-8:
+        return 0.5
+    return float(np.clip(np.dot(chroma_a, chroma_b) / (norm_a * norm_b), 0.0, 1.0))
+
+
 def extract_pair_features(
     pair: PairWindows,
     stems_a: dict[str, np.ndarray],
     stems_b: dict[str, np.ndarray],
 ) -> list[float]:
-    """10 descripteurs scalaires de la paire (A, B) sur la fenêtre de transition."""
+    """11 descripteurs scalaires de la paire (A, B) sur la fenêtre de transition."""
     start = pair.lead_n
     end = pair.lead_n + pair.trans_n
     bpm_a = 60.0 / max(pair.period_a, 1e-3)
@@ -74,14 +100,15 @@ def extract_pair_features(
         round(_stem_rms(stems_b["drums"], start, end), 5),
         round(_stem_rms(stems_a["other"], start, end), 5),
         round(_stem_rms(stems_b["other"], start, end), 5),
+        round(_harmonic_compatibility(pair, stems_a, stems_b), 5),
     ]
 
 
-def _pad_vector(values: list[float], target_len: int) -> np.ndarray:
+def _pad_vector(values: list[float], target_len: int, fill: float = 0.0) -> np.ndarray:
     arr = np.asarray(values, dtype=np.float64).reshape(-1)
     if arr.size >= target_len:
         return arr[:target_len]
-    return np.concatenate([arr, np.zeros(target_len - arr.size, dtype=np.float64)])
+    return np.concatenate([arr, np.full(target_len - arr.size, fill, dtype=np.float64)])
 
 
 def extract_outcome_features(
@@ -119,6 +146,8 @@ def evaluate_candidate(
     action: StemAction,
     critic: TransitionCritic,
     taste_model: "BradleyTerryTasteModel | None" = None,
+    *,
+    harmonic_compat: float | None = None,
 ) -> CandidateResult:
     """Rend une action sur les stems et la note via l'Oreille interne + modèle de goût."""
     clamped = action.clamped()
@@ -127,6 +156,7 @@ def evaluate_candidate(
     report = critic.score(mix, pair.sr)
     outcome = extract_outcome_features(plan, report, clamped)
     taste = taste_model.score(outcome) if taste_model is not None else 0.5
+    harm = _harmonic_compatibility(pair, stems_a, stems_b) if harmonic_compat is None else float(harmonic_compat)
 
     vocal_score = float(np.clip(1.0 - plan.vocal_overlap * 5.0, 0.0, 1.0))
     # Pénalité dure en cas de clipping ou de trou de volume manifeste.
@@ -136,7 +166,15 @@ def evaluate_candidate(
     if report.scores["loudness"] < 0.3:
         safety_penalty += 0.25
 
-    total = 0.45 * report.overall + 0.35 * vocal_score + 0.20 * taste - safety_penalty
+    clash_penalty = 0.0
+    if harm < 0.65 and clamped.other_overlap > 0.35:
+        filter_relief = 0.5 if abs(clamped.filter_sweep) >= 0.45 else 1.0
+        clash_penalty = (0.65 - harm) * (clamped.other_overlap - 0.35) * 0.25 * filter_relief
+
+    if taste_model is not None and taste_model.ready:
+        total = 0.40 * report.overall + 0.30 * vocal_score + 0.30 * taste - safety_penalty - clash_penalty
+    else:
+        total = 0.45 * report.overall + 0.35 * vocal_score + 0.20 * taste - safety_penalty - clash_penalty
     return CandidateResult(
         action=clamped,
         plan=plan,
@@ -247,7 +285,7 @@ class StemPolicyModel:
         if len(experiences) < MIN_EXPERIENCES_FOR_POLICY:
             self.coef = None
             return False
-        x = np.asarray([e["pair_features"] for e in experiences], dtype=np.float64)
+        x = np.vstack([_pad_vector(e["pair_features"], 11, fill=0.5) for e in experiences])
         y = np.vstack([_pad_vector(e["action"], 11) for e in experiences])
         weights = np.asarray([max(0.1, float(e.get("score", 0.5))) for e in experiences], dtype=np.float64)
 
@@ -277,7 +315,8 @@ class StemPolicyModel:
     def predict(self, pair_features: list[float]) -> StemAction:
         if not self.ready or self.coef is None or self.intercept is None or self.mean is None or self.scale is None:
             return StemAction()
-        x = (np.asarray(pair_features, dtype=np.float64) - self.mean) / self.scale
+        vec = _pad_vector(pair_features, self.mean.size, fill=0.5)
+        x = (vec - self.mean) / self.scale
         raw = self.coef @ x + self.intercept
         return StemAction.from_vector(raw)
 
@@ -401,7 +440,15 @@ def search_best_transition(
     actions = actions[: max(1, n_candidates)]
 
     evaluated = [
-        evaluate_candidate(pair, stems_a, stems_b, act, critic, taste_model)
+        evaluate_candidate(
+            pair,
+            stems_a,
+            stems_b,
+            act,
+            critic,
+            taste_model,
+            harmonic_compat=pair_features[-1],
+        )
         for act in actions
     ]
     evaluated.sort(key=lambda item: item.total_score, reverse=True)

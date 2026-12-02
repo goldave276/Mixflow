@@ -422,6 +422,7 @@ def _try_render_stem_preview(
         policy=policy,
         taste_model=taste,
         n_candidates=8,
+        seed=random.randint(1, 2**31 - 1),
         originality=0.35,
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -505,42 +506,46 @@ def _generate_duel_sync(
                 critic,
                 policy=policy,
                 taste_model=taste,
-                n_candidates=12,
-                originality=0.95,
+                n_candidates=14,
+                seed=random.randint(1, 2**31 - 1),
+                originality=1.0,
             )
 
-            def _is_bold(c: object) -> bool:
-                act = c.action  # type: ignore[attr-defined]
-                return abs(act.filter_sweep) >= 0.55 or act.vocal_echo >= 0.45 or act.bass_swap_width <= 0.75
+            def _style_bucket(cand: object) -> str:
+                act = cand.action  # type: ignore[attr-defined]
+                if act.quantized_loop_beats > 0:
+                    return "loop"
+                if act.filter_sweep > 0.45:
+                    return "hpf_drop"
+                if act.filter_sweep < -0.45:
+                    return "lpf_open"
+                if act.vocal_echo > 0.45:
+                    return "echo_wash"
+                if act.bass_swap_width <= 0.75:
+                    return "bass_cut"
+                return "smooth"
 
-            bold_cands = [c for c in ranked if _is_bold(c)]
-            smooth_cands = [c for c in ranked if not _is_bold(c)]
-            best_bold = bold_cands[0] if bold_cands else ranked[0]
-            best_bold_desc = describe_stem_action(best_bold.action)
-            if smooth_cands and best_bold is ranked[0]:
-                best_contrast = smooth_cands[0]
-            elif bold_cands and best_bold is not ranked[0]:
-                best_contrast = ranked[0]
+            by_bucket: dict[str, object] = {}
+            for cand in ranked:
+                bucket = _style_bucket(cand)
+                if bucket not in by_bucket:
+                    by_bucket[bucket] = cand
+
+            if len(by_bucket) >= 2:
+                bucket_list = list(by_bucket.values())
+                first = random.choice(bucket_list[:2])
+                remaining = [c for c in bucket_list[:4] if c is not first] or [
+                    c for c in bucket_list if c is not first
+                ]
+                second = random.choice(remaining)
             else:
-                best_contrast = next(
-                    (
-                        c
-                        for c in ranked
-                        if c is not best_bold
-                        and describe_stem_action(c.action) != best_bold_desc
-                        and (
-                            c.action.filter_sweep * best_bold.action.filter_sweep <= 0.0
-                            or c.action.quantized_loop_beats != best_bold.action.quantized_loop_beats
-                        )
-                    ),
-                    ranked[min(len(ranked) - 1, max(1, len(ranked) // 2))],
-                )
-            opt_a, opt_b = (
-                (best_contrast, best_bold) if random.random() < 0.5 else (best_bold, best_contrast)
-            )
+                first = ranked[0]
+                second = ranked[min(len(ranked) - 1, max(1, len(ranked) // 2))]
+
+            opt_a, opt_b = (second, first) if random.random() < 0.5 else (first, second)
             out_a.parent.mkdir(parents=True, exist_ok=True)
-            sf.write(out_a, opt_a.mix.T, LAB_SR, subtype="PCM_16")
-            sf.write(out_b, opt_b.mix.T, LAB_SR, subtype="PCM_16")
+            sf.write(out_a, opt_a.mix.T, LAB_SR, subtype="PCM_16")  # type: ignore[attr-defined]
+            sf.write(out_b, opt_b.mix.T, LAB_SR, subtype="PCM_16")  # type: ignore[attr-defined]
             mode = "stems"
             return DuelGenerateResponse(
                 duel_id=duel_id,
@@ -548,12 +553,14 @@ def _generate_duel_sync(
                 mode="stems",
                 preview_a_url=f"/v1/previews/{id_a}",
                 preview_b_url=f"/v1/previews/{id_b}",
-                score_a=round(opt_a.total_score, 4),
-                score_b=round(opt_b.total_score, 4),
-                vocal_overlap_a=round(opt_a.plan.vocal_overlap, 4),
-                vocal_overlap_b=round(opt_b.plan.vocal_overlap, 4),
-                features_a=opt_a.outcome_features,
-                features_b=opt_b.outcome_features,
+                score_a=round(opt_a.total_score, 4),  # type: ignore[attr-defined]
+                score_b=round(opt_b.total_score, 4),  # type: ignore[attr-defined]
+                vocal_overlap_a=round(opt_a.plan.vocal_overlap, 4),  # type: ignore[attr-defined]
+                vocal_overlap_b=round(opt_b.plan.vocal_overlap, 4),  # type: ignore[attr-defined]
+                features_a=opt_a.outcome_features,  # type: ignore[attr-defined]
+                features_b=opt_b.outcome_features,  # type: ignore[attr-defined]
+                description_a=describe_stem_action(opt_a.action),  # type: ignore[attr-defined]
+                description_b=describe_stem_action(opt_b.action),  # type: ignore[attr-defined]
             )
         except StemUnavailable:
             pass
@@ -581,6 +588,8 @@ def _generate_duel_sync(
         vocal_overlap_b=0.0,
         features_a=feat_a,
         features_b=feat_b,
+        description_a="Mix stéréo (bass swap)",
+        description_b="Mix stéréo (fondu)",
     )
 
 

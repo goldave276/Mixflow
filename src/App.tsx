@@ -162,6 +162,12 @@ export function App() {
   const [stemsPrepState, setStemsPrepState] = useState<'idle' | 'preparing' | 'ready' | 'fallback'>('idle');
   const [stemsPrepReason, setStemsPrepReason] = useState<string | null>(null);
   const [activeDuel, setActiveDuel] = useState<DuelPair | null>(null);
+  const [lastDuelReveal, setLastDuelReveal] = useState<{
+    readonly pair: string;
+    readonly winner: 'a' | 'b' | 'tie';
+    readonly descriptionA: string | null;
+    readonly descriptionB: string | null;
+  } | null>(null);
   const [duelStatus, setDuelStatus] = useState<DuelStatus | null>(null);
   const [isGeneratingDuel, setIsGeneratingDuel] = useState(false);
   const [isVotingDuel, setIsVotingDuel] = useState(false);
@@ -602,6 +608,7 @@ export function App() {
 
     setIsGeneratingDuel(true);
     setActiveDuel(null);
+    setLastDuelReveal(null);
     setGlobalError(null);
     try {
       const [blobA, blobB] = await Promise.all([
@@ -636,6 +643,12 @@ export function App() {
       try {
         const status = await audioIntelligenceClient.voteDuel(activeDuel, winner);
         setDuelStatus(status);
+        setLastDuelReveal({
+          pair: activeDuel.pair,
+          winner,
+          descriptionA: activeDuel.descriptionA,
+          descriptionB: activeDuel.descriptionB,
+        });
         setActiveDuel(null);
       } catch (error) {
         setGlobalError(
@@ -1178,6 +1191,8 @@ export function App() {
           onGenerateDuel={() => void handleGenerateDuel()}
           onVoteDuel={(winner) => void handleVoteDuel(winner)}
           activeDuel={activeDuel}
+          lastDuelReveal={lastDuelReveal}
+          onDismissDuelReveal={() => setLastDuelReveal(null)}
           duelStatus={duelStatus}
           isGeneratingDuel={isGeneratingDuel}
           isVotingDuel={isVotingDuel}

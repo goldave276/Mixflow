@@ -100,6 +100,8 @@ export interface DuelPair {
   readonly vocalOverlapB: number;
   readonly featuresA: readonly number[];
   readonly featuresB: readonly number[];
+  readonly descriptionA: string | null;
+  readonly descriptionB: string | null;
 }
 
 export interface PairPreferenceExample {
@@ -712,6 +714,8 @@ export class AudioIntelligenceClient {
           vocalOverlapB: requiredNumber(value.vocal_overlap_b, 'vocal_overlap_b'),
           featuresA: requiredNumberArray(value.features_a, 'features_a'),
           featuresB: requiredNumberArray(value.features_b, 'features_b'),
+          descriptionA: typeof value.description_a === 'string' ? value.description_a : null,
+          descriptionB: typeof value.description_b === 'string' ? value.description_b : null,
         };
       });
     };
