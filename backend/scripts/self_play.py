@@ -221,8 +221,9 @@ def main() -> int:
             rejected += 1
             print(
                 f"[REJETÉ #{rejected}] {path_a.stem[:24]} -> {path_b.stem[:24]} "
-                f"| best={best.total_score:.3f} (voc={best.plan.vocal_overlap:.3f}, "
-                f"crit={best.report.overall:.3f} < {args.min_critic:.2f}) [{dt:.1f}s]",
+                f"| score={best.total_score:.3f} (min {args.min_score:.2f}), "
+                f"voc={best.plan.vocal_overlap:.3f}, "
+                f"crit={best.report.overall:.3f} (min {args.min_critic:.2f}) [{dt:.1f}s]",
                 flush=True,
             )
             continue

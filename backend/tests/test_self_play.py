@@ -92,6 +92,25 @@ class SelfPlayTests(unittest.TestCase):
             self.assertTrue(reloaded.ready)
             self.assertAlmostEqual(reloaded.score(good_feat), m3.score(good_feat), places=5)
 
+    def test_bradley_terry_score_stays_calibrated_on_constant_features(self) -> None:
+        duels = [
+            {
+                "features_a": [0.02, 0.99, 1.0, 0.9, 1.0, 0.95, 0.5, 1.0, 0.5, 0.25, 0.5, 0.5, 0.5, 1.5, 0.85, 0.7, 0.0],
+                "features_b": [0.02, 0.988, 1.0, 0.8, 1.0, 0.94, 0.5, 4.0, 0.5, 2.0, 0.6, 0.6, 0.4, 4.0, 0.0, 0.0, 0.0],
+                "winner": "a",
+            }
+            for _ in range(4)
+        ]
+        model = BradleyTerryTasteModel()
+        self.assertTrue(model.fit(duels))
+        assert model.scale is not None
+        self.assertGreaterEqual(float(model.scale.min()), 0.05)
+        score_win = model.score(duels[0]["features_a"])
+        score_lose = model.score(duels[0]["features_b"])
+        self.assertGreater(score_win, score_lose)
+        self.assertGreater(score_win, 0.55)
+        self.assertLess(score_win, 0.99)
+
     def test_policy_learns_bounded_actions_and_persists(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             exp_path = Path(tmp) / "exp.jsonl"

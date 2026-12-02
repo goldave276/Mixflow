@@ -233,12 +233,18 @@ class BradleyTerryTasteModel:
             max((len(d["features_a"]) for d in usable), default=17),
             max((len(d["features_b"]) for d in usable), default=17),
         )
+        all_fa = [_pad_vector(d["features_a"], target_dim) for d in usable]
+        all_fb = [_pad_vector(d["features_b"], target_dim) for d in usable]
+        scaler = StandardScaler(with_mean=True, with_std=True)
+        scaler.fit(np.vstack(all_fa + all_fb))
+        scale = np.maximum(scaler.scale_, 0.05)
+
         x_rows: list[np.ndarray] = []
         y_rows: list[int] = []
-        for duel in usable:
-            fa = _pad_vector(duel["features_a"], target_dim)
-            fb = _pad_vector(duel["features_b"], target_dim)
-            diff = (fa - fb) if duel["winner"] == "a" else (fb - fa)
+        for duel, fa, fb in zip(usable, all_fa, all_fb):
+            za = (fa - scaler.mean_) / scale
+            zb = (fb - scaler.mean_) / scale
+            diff = (za - zb) if duel["winner"] == "a" else (zb - za)
             x_rows.append(diff)
             y_rows.append(1)
             x_rows.append(-diff)
@@ -246,12 +252,10 @@ class BradleyTerryTasteModel:
 
         x = np.vstack(x_rows)
         y = np.asarray(y_rows, dtype=np.int64)
-        scaler = StandardScaler(with_mean=True, with_std=True)
-        x_scaled = scaler.fit_transform(x)
         clf = LogisticRegression(C=0.5, max_iter=500, fit_intercept=False)
-        clf.fit(x_scaled, y)
+        clf.fit(x, y)
         self.mean = scaler.mean_
-        self.scale = np.where(scaler.scale_ > 1e-8, scaler.scale_, 1.0)
+        self.scale = scale
         self.coef = clf.coef_[0]
         return True
 
