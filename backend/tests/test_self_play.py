@@ -115,6 +115,32 @@ class SelfPlayTests(unittest.TestCase):
             self.assertTrue(reloaded.ready)
             self.assertEqual(reloaded.predict(pf), predicted)
 
+    def test_policy_fx_head_is_not_diluted_by_legacy_8d_experiences(self) -> None:
+        base_features = [1.0, 0.0, 0.2, 0.2, 0.1, 0.1, 0.2, 0.2, 0.2, 0.2]
+        legacy_action = [0.5, 4.0, 0.5, 2.0, 0.625, 0.625, 0.375, 4.0]
+        fx_action = [*legacy_action, 0.8, 0.7, 4.0]
+        experiences = [
+            {
+                "pair_features": [v + i * 0.002 for v in base_features],
+                "action": legacy_action,
+                "score": 0.9,
+            }
+            for i in range(40)
+        ] + [
+            {
+                "pair_features": [v + i * 0.01 for v in base_features],
+                "action": fx_action,
+                "score": 0.9,
+            }
+            for i in range(6)
+        ]
+        pol = StemPolicyModel()
+        self.assertTrue(pol.fit(experiences))
+        pred = pol.predict(base_features)
+        self.assertGreater(pred.filter_sweep, 0.6)
+        self.assertGreater(pred.vocal_echo, 0.5)
+        self.assertGreater(pred.loop_out_beats, 3.0)
+
     def test_duel_api_status_generate_and_vote(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

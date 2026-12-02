@@ -420,7 +420,8 @@ def _try_render_stem_preview(
         _load_critic(),
         policy=policy,
         taste_model=taste,
-        n_candidates=6,
+        n_candidates=8,
+        originality=0.35,
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     sf.write(output_path, best.mix.T, LAB_SR, subtype="PCM_16")
@@ -497,9 +498,20 @@ def _generate_duel_sync(
             for name in STEM_NAMES:
                 stems_a[name], stems_b[name] = pair.place(raw_a[name], pair.stretch_b(raw_b[name]))
             best, ranked = search_best_transition(
-                pair, stems_a, stems_b, critic, policy=policy, taste_model=taste, n_candidates=6
+                pair,
+                stems_a,
+                stems_b,
+                critic,
+                policy=policy,
+                taste_model=taste,
+                n_candidates=10,
+                originality=0.9,
             )
-            challenger = ranked[min(len(ranked) - 1, max(1, len(ranked) // 2))]
+            best_desc = describe_stem_action(best.action)
+            challenger = next(
+                (cand for cand in ranked[1:] if describe_stem_action(cand.action) != best_desc),
+                ranked[min(len(ranked) - 1, max(1, len(ranked) // 2))],
+            )
             out_a.parent.mkdir(parents=True, exist_ok=True)
             sf.write(out_a, best.mix.T, LAB_SR, subtype="PCM_16")
             sf.write(out_b, challenger.mix.T, LAB_SR, subtype="PCM_16")

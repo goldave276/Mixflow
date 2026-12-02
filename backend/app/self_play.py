@@ -253,12 +253,25 @@ class StemPolicyModel:
 
         scaler = StandardScaler()
         x_scaled = scaler.fit_transform(x)
-        reg = Ridge(alpha=2.0)
-        reg.fit(x_scaled, y, sample_weight=weights)
+        reg_core = Ridge(alpha=2.0)
+        reg_core.fit(x_scaled, y[:, :8], sample_weight=weights)
+
+        # Entraîne les 3 têtes FX (filtre, écho, boucle) uniquement sur les expériences 11D
+        # afin d'éviter la dilution vers 0 par les anciennes expériences 8D.
+        mask_11d = np.asarray([len(e.get("action", [])) >= 11 for e in experiences], dtype=bool)
+        if int(np.sum(mask_11d)) >= MIN_EXPERIENCES_FOR_POLICY:
+            reg_fx = Ridge(alpha=2.0)
+            reg_fx.fit(x_scaled[mask_11d], y[mask_11d, 8:11], sample_weight=weights[mask_11d])
+            fx_coef = reg_fx.coef_
+            fx_intercept = reg_fx.intercept_
+        else:
+            fx_coef = np.zeros((3, x_scaled.shape[1]), dtype=np.float64)
+            fx_intercept = np.zeros(3, dtype=np.float64)
+
         self.mean = scaler.mean_
         self.scale = np.where(scaler.scale_ > 1e-8, scaler.scale_, 1.0)
-        self.coef = reg.coef_
-        self.intercept = reg.intercept_
+        self.coef = np.vstack([reg_core.coef_, fx_coef])
+        self.intercept = np.concatenate([reg_core.intercept_, fx_intercept])
         return True
 
     def predict(self, pair_features: list[float]) -> StemAction:
