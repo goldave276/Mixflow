@@ -1,7 +1,7 @@
-﻿param(
+param(
   [string]$Time = "02:00",
-  [int]$Pairs = 20,
-  [int]$Candidates = 16,
+  [int]$Pairs = 50,
+  [int]$Candidates = 12,
   [switch]$Unregister
 )
 

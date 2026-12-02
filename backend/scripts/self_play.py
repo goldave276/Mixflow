@@ -20,10 +20,12 @@ from pathlib import Path
 from app.config import settings
 from app.critic import CriticProfile, TransitionCritic
 from app.self_play import (
+    EXPERIENCES_PATH,
     BradleyTerryTasteModel,
     StemPolicyModel,
     evaluate_candidate,
     extract_pair_features,
+    load_jsonl,
     record_experience,
     search_best_transition,
 )
@@ -39,34 +41,70 @@ def _load_critic() -> TransitionCritic:
     return TransitionCritic()
 
 
+AUDIO_EXTENSIONS = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus", ".aac"}
+
+
+def _collect_tracks(folders: list[Path]) -> list[Path]:
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for folder in folders:
+        if not folder.is_dir():
+            continue
+        for item in sorted(folder.rglob("*")):
+            if item.is_file() and item.suffix.lower() in AUDIO_EXTENSIONS and "Copie" not in item.name:
+                resolved = item.resolve()
+                if resolved not in seen:
+                    seen.add(resolved)
+                    found.append(item)
+    return found
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pairs", type=int, default=4)
-    parser.add_argument("--candidates", type=int, default=16)
+    parser.add_argument("--pairs", type=int, default=25)
+    parser.add_argument("--candidates", type=int, default=12)
     parser.add_argument("--bars", type=int, default=8)
-    parser.add_argument("--seed", type=int, default=11)
-    parser.add_argument("--folder", type=Path, default=Path.home() / "Downloads" / "Telegram Desktop")
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument(
+        "--folder",
+        type=Path,
+        action="append",
+        help="Dossier(s) audio à explorer (cumulable)",
+    )
     args = parser.parse_args()
 
-    tracks = sorted(args.folder.glob("*.mp3"))
+    folders = args.folder or [
+        Path.home() / "Downloads" / "Telegram Desktop",
+        Path.home() / "Music",
+    ]
+    tracks = _collect_tracks(folders)
     if len(tracks) < 2:
-        parser.error("Pas assez de morceaux MP3 dans le dossier.")
-    random.Random(args.seed).shuffle(tracks)
+        parser.error("Pas assez de morceaux audio dans les dossiers.")
+
+    seed = args.seed if args.seed is not None else int(time.time())
+    rng = random.Random(seed)
+    all_pairs = [(a, b) for i, a in enumerate(tracks) for j, b in enumerate(tracks) if i != j]
+    rng.shuffle(all_pairs)
+
+    known_labels = {str(row.get("pair", "")) for row in load_jsonl(EXPERIENCES_PATH)}
 
     critic = _load_critic()
     taste = BradleyTerryTasteModel.load()
     policy = StemPolicyModel.load()
     print(
-        f"État initial : Policy={'prête' if policy.ready else 'prior'} "
+        f"Bibliothèque : {len(tracks)} titres ({len(all_pairs)} paires possibles, "
+        f"{len(known_labels)} déjà apprises) | Policy={'prête' if policy.ready else 'prior'} "
         f"({policy.experience_count} exp.), Goût={'prêt' if taste.ready else 'neutre'} "
         f"({taste.duel_count} duels)"
     )
 
     processed = 0
-    idx = 0
-    while processed < args.pairs and idx + 1 < len(tracks):
-        path_a, path_b = tracks[idx], tracks[idx + 1]
-        idx += 2
+    for path_a, path_b in all_pairs:
+        if processed >= args.pairs:
+            break
+        label = f"{path_a.stem} -> {path_b.stem}"
+        if label in known_labels:
+            continue
         try:
             pair = prepare_pair(path_a, path_b, bars=args.bars)
         except LabError:
@@ -104,10 +142,10 @@ def main() -> int:
             policy=policy,
             taste_model=taste,
             n_candidates=args.candidates,
-            seed=args.seed + processed,
+            seed=seed + processed,
         )
-        label = f"{path_a.stem} -> {path_b.stem}"
         policy = record_experience(label, pair_features, best)
+        known_labels.add(label)
         processed += 1
         dt = time.perf_counter() - t0
         pol_txt = f" | pol={policy_eval.total_score:.3f}" if policy_eval is not None else ""
