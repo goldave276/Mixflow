@@ -177,7 +177,7 @@ def _window_rms(mono: np.ndarray, start_sec: float, duration_sec: float) -> floa
 def _find_groove_bar_entry(mono_b: np.ndarray, downbeat_b: float, period_b: float) -> float:
     """Première mesure de B où le groove est installé (évite intros ambiantes et tags)."""
     bar_sec = 4.0 * period_b
-    max_sec = min(36.0, mono_b.size / BEAT_TRACK_SR - 4.0 * bar_sec)
+    max_sec = max(downbeat_b, mono_b.size / BEAT_TRACK_SR - 4.0 * bar_sec)
     bars: list[tuple[float, float]] = []
     pos = downbeat_b
     while pos <= max(downbeat_b, max_sec):
@@ -285,9 +285,8 @@ def prepare_pair(
     if abs(period_b_hint / period_a - 1.0) > MAX_RATE_DEVIATION + 0.03 and not allow_tempo_mismatch:
         raise LabError(f"Tempos incompatibles (rate {period_b_hint / period_a:.3f})")
     b_first = float(beats_b[0])
-    period_b, beat0_b = _fit_region(
-        mono_b, b_first, min(70.0, b_first + (trans_beats + tail_beats + 16) * period_b_hint), period_b_hint
-    )
+    b_fit_end = max(b_first + 20.0, mono_b.size / BEAT_TRACK_SR - 1.0)
+    period_b, beat0_b = _fit_region(mono_b, b_first, b_fit_end, period_b_hint)
     ratio = period_b / period_a
     if abs(ratio - 1.0) > MAX_RATE_DEVIATION:
         if not allow_tempo_mismatch:

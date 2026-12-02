@@ -84,17 +84,22 @@ function candidateTier(
   if (isFallback || !durOk) return 3;
 
   const ratio = foldedBpmRatio(current?.bpm, candidate?.bpm);
-  if (conf >= 0.6 && (ratio === null || ratio <= 0.06)) return 1;
-  if (conf >= 0.45 && (ratio === null || ratio <= 0.08)) return 2;
+  if (conf >= 0.6 && ratio !== null && ratio <= 0.06) return 1;
+  if (
+    conf >= 0.45 &&
+    ((ratio !== null && ratio <= 0.08) ||
+      (current?.bpm === undefined && candidate?.bpm !== undefined && conf >= 0.6))
+  ) {
+    return 2;
+  }
   return 3;
 }
 
 function compatibilityScore(
   current: ShuffleTrackHint | undefined,
-  candidate: ShuffleTrackHint | undefined,
-  randomJitter: number
+  candidate: ShuffleTrackHint | undefined
 ): number {
-  let score = randomJitter;
+  let score = 0;
   const ratio = foldedBpmRatio(current?.bpm, candidate?.bpm);
   if (ratio !== null) {
     score += 60 - ratio * 600;
@@ -113,12 +118,19 @@ function compatibilityScore(
   return score;
 }
 
+function isDuelReadyStart(track: ShuffleTrackHint | undefined): boolean {
+  if (!track || track.analysisKind === 'fallback') return false;
+  if ((track.confidence ?? 0.7) < 0.6) return false;
+  if (track.durationSec !== undefined && track.durationSec < 45) return false;
+  return track.bpm !== undefined && track.bpm > 0;
+}
+
 /**
  * Ordre de lecture (permutation des index de la queue).
  * En shuffle, `anchorIndex` (piste en cours) est placé en tête pour que
  * toutes les autres pistes restent jouables après elle.
- * Quand `tracks` est fourni, le tirage reste aléatoire mais privilégie les
- * enchaînements à BPM compatibles (±8 %) et bonne confiance d'analyse.
+ * Quand `tracks` est fourni, le tirage est aléatoire pondéré au sein du
+ * meilleur palier BPM compatible (±6 % puis ±8 %) pour passer le duel tout en variant l'ordre.
  */
 export function buildPlaybackOrder(
   length: number,
@@ -147,26 +159,53 @@ export function buildPlaybackOrder(
   }
 
   const ordered: number[] = [];
-  let currentIdx = hasAnchor ? anchorIndex : (pool.shift() ?? 0);
+  let currentIdx: number;
+  if (hasAnchor) {
+    currentIdx = anchorIndex;
+  } else {
+    const startPos = pool.findIndex((idx) => isDuelReadyStart(tracks[idx]));
+    const pickedStart = pool.splice(startPos >= 0 ? startPos : 0, 1)[0];
+    currentIdx = pickedStart ?? 0;
+  }
   ordered.push(currentIdx);
 
+  const temperature = 28;
   while (pool.length > 0) {
-    let bestPos = 0;
     let bestTier: 1 | 2 | 3 = 3;
-    let bestScore = -Infinity;
     const currentHint = tracks[currentIdx];
+    const tiers = pool.map((candIdx) => {
+      const tier = candidateTier(currentHint, tracks[candIdx]);
+      if (tier < bestTier) bestTier = tier;
+      return tier;
+    });
+
+    const candidates: Array<{ poolPos: number; score: number }> = [];
+    let maxScore = -Infinity;
     for (let i = 0; i < pool.length; i++) {
-      const candIdx = pool[i]!;
-      const candHint = tracks[candIdx];
-      const tier = candidateTier(currentHint, candHint);
-      const score = compatibilityScore(currentHint, candHint, rng() * 14);
-      if (tier < bestTier || (tier === bestTier && score > bestScore)) {
-        bestTier = tier;
-        bestScore = score;
-        bestPos = i;
+      if (tiers[i] !== bestTier) continue;
+      const score = compatibilityScore(currentHint, tracks[pool[i]!]);
+      if (score > maxScore) maxScore = score;
+      candidates.push({ poolPos: i, score });
+    }
+
+    let totalWeight = 0;
+    const weights = candidates.map((cand) => {
+      const w = Math.exp((cand.score - maxScore) / temperature);
+      totalWeight += w;
+      return w;
+    });
+
+    let target = rng() * totalWeight;
+    let chosenPoolPos = candidates[0]?.poolPos ?? 0;
+    for (let i = 0; i < candidates.length; i++) {
+      target -= weights[i]!;
+      if (target <= 0 || i === candidates.length - 1) {
+        chosenPoolPos = candidates[i]!.poolPos;
+        break;
       }
     }
-    const [picked] = pool.splice(bestPos, 1);
+
+    const [picked] = pool.splice(chosenPoolPos, 1);
     if (picked !== undefined) {
       ordered.push(picked);
       currentIdx = picked;

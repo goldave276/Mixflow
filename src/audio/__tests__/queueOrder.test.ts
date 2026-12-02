@@ -56,16 +56,52 @@ describe('queueOrder — shuffle déterministe', () => {
       { bpm: 116, confidence: 0.52, analysisKind: 'mir' as const, camelotKey: '4B', energy: 0.9, durationSec: 180 }, // 4: Tier 2 (conf < 0.60)
     ];
     const order1 = buildPlaybackOrder(tracks.length, true, 101, 0, tracks);
-    const order2 = buildPlaybackOrder(tracks.length, true, 202, 0, tracks);
+    const ordersAcrossSeeds = Array.from({ length: 8 }, (_, k) =>
+      buildPlaybackOrder(tracks.length, true, 101 + k * 97, 0, tracks)
+    );
 
     expect(order1[0]).toBe(0);
     expect([...order1].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4]);
     // Tier 1 (2 et 3) passe avant Tier 2 (4), qui passe avant Tier 3 (1)
-    expect(new Set([order1[1], order1[2]])).toEqual(new Set([2, 3]));
-    expect(order1[3]).toBe(4);
-    expect(order1[4]).toBe(1);
-    expect(order2[4]).toBe(1);
-    expect(order1).not.toEqual(order2);
+    for (const ord of ordersAcrossSeeds) {
+      expect(new Set([ord[1], ord[2]])).toEqual(new Set([2, 3]));
+      expect(ord[3]).toBe(4);
+      expect(ord[4]).toBe(1);
+    }
+    expect(new Set(ordersAcrossSeeds.map((o) => o.join(','))).size).toBeGreaterThan(1);
+  });
+
+  it('shuffle aléatoire mais compatible BPM : varie vraiment sur 12 pistes compatibles et isole les écarts BPM', () => {
+    const pool = [
+      ...Array.from({ length: 12 }, (_, i) => ({
+        bpm: 112 + (i % 7), // 112..118 BPM (tous dans ±6 % les uns des autres)
+        confidence: 0.85,
+        analysisKind: 'mir' as const,
+        camelotKey: i % 2 === 0 ? '8A' : '9A',
+        energy: 0.65,
+        durationSec: 200,
+      })),
+      { bpm: 85, confidence: 0.9, analysisKind: 'mir' as const, camelotKey: '8A', energy: 0.65, durationSec: 200 }, // 12: incompatible BPM
+      { bpm: 145, confidence: 0.9, analysisKind: 'mir' as const, camelotKey: '8A', energy: 0.65, durationSec: 200 }, // 13: incompatible BPM
+      { bpm: 115, confidence: 0.2, analysisKind: 'fallback' as const, camelotKey: '8A', energy: 0.65, durationSec: 200 }, // 14: fallback
+    ];
+
+    const secondTracks = new Set<number>();
+    for (let s = 1; s <= 10; s++) {
+      const ord = buildPlaybackOrder(pool.length, true, s * 7919, 0, pool);
+      expect(ord[0]).toBe(0);
+      secondTracks.add(ord[1]!);
+      // Les 12 pistes compatibles BPM doivent passer avant les pistes incompatibles/fallback (12, 13, 14)
+      for (let pos = 0; pos < 12; pos++) {
+        expect(ord[pos]).toBeLessThan(12);
+      }
+      for (let pos = 1; pos < 12; pos++) {
+        const prevBpm = pool[ord[pos - 1]!]!.bpm;
+        const currBpm = pool[ord[pos]!]!.bpm;
+        expect(Math.abs(currBpm / prevBpm - 1)).toBeLessThanOrEqual(0.0601);
+      }
+    }
+    expect(secondTracks.size).toBeGreaterThanOrEqual(5);
   });
 });
 
