@@ -176,14 +176,18 @@ async def render_preview_endpoint(
         temp_a = await _save_upload_to_temp(track_a)
         temp_b = await _save_upload_to_temp(track_b)
         report: PreviewReport | None = None
-        if use_stems and plan_payload is None and stems_available():
-            report = await run_in_threadpool(
-                _try_render_stem_preview,
-                temp_a,
-                temp_b,
-                output_path,
-                bars,
-            )
+        stem_fallback_reason: str | None = None
+        if use_stems and plan_payload is None:
+            if stems_available():
+                report, stem_fallback_reason = await run_in_threadpool(
+                    _try_render_stem_preview,
+                    temp_a,
+                    temp_b,
+                    output_path,
+                    bars,
+                )
+            else:
+                stem_fallback_reason = "Environnement stems indisponible"
         if report is None:
             report = await run_in_threadpool(
                 render_preview,
@@ -230,6 +234,7 @@ async def render_preview_endpoint(
         bridge_start_a_sec=report.bridge_start_a_sec,
         bridge_resume_b_sec=report.bridge_resume_b_sec,
         bridge_duration_sec=report.bridge_duration_sec,
+        stem_fallback_reason=stem_fallback_reason,
     )
 
 
@@ -389,7 +394,7 @@ def _try_render_stem_preview(
     path_b: Path,
     output_path: Path,
     bars: int,
-) -> PreviewReport | None:
+) -> tuple[PreviewReport | None, str | None]:
     try:
         pair = prepare_pair(
             path_a,
@@ -399,8 +404,8 @@ def _try_render_stem_preview(
         )
         raw_a = separate_window(pair.a_raw, pair.sr)
         raw_b = separate_window(pair.b_raw, pair.sr)
-    except (LabError, StemUnavailable, OSError, ValueError):
-        return None
+    except (LabError, StemUnavailable, OSError, ValueError) as error:
+        return None, str(error)
     stems_a = {}
     stems_b = {}
     for name in STEM_NAMES:
@@ -461,7 +466,7 @@ def _try_render_stem_preview(
             4,
         ),
         bridge_duration_sec=round(pair.total_n / pair.sr, 4),
-    )
+    ), None
 
 
 def _generate_duel_sync(

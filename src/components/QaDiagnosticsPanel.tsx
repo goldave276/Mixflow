@@ -7,6 +7,8 @@ export interface QaDiagnosticsPanelProps {
   readonly activeDeck: DeckSnapshot;
   readonly transition: BotTransitionPlan | null;
   readonly duelStatus: DuelStatus | null;
+  readonly stemsPrepState: 'idle' | 'preparing' | 'ready' | 'fallback';
+  readonly stemsPrepReason: string | null;
   readonly onSkipNext: () => void;
 }
 
@@ -14,6 +16,8 @@ export function QaDiagnosticsPanel({
   activeDeck,
   transition,
   duelStatus,
+  stemsPrepState,
+  stemsPrepReason,
   onSkipNext,
 }: QaDiagnosticsPanelProps) {
   const formatReport = useMemo(
@@ -151,6 +155,11 @@ export function QaDiagnosticsPanel({
         ) : (
           <p className="diag-reason">
             Backend local non détecté : le lecteur utilise le fondu navigateur en secours.
+          </p>
+        )}
+        {stemsPrepState === 'fallback' && stemsPrepReason && (
+          <p className="diag-reason">
+            Secours transition active : {stemsPrepReason}
           </p>
         )}
       </div>

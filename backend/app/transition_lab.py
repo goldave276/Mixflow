@@ -119,6 +119,29 @@ def _fit_region(mono: np.ndarray, start_sec: float, end_sec: float, base_period_
         low_period, low_n0, low_conf, low_noise = fit_grid(onset_low, 0, base)
         if low_conf > confidence:
             period, n0, confidence, noise = low_period, low_n0, low_conf, low_noise
+    if confidence < max(0.12, 1.4 * noise) and segment.size > 40 * BEAT_TRACK_SR:
+        # Si l'intro/outro calme dilue la grille, cible la tranche de 35 s la plus énergique.
+        win = 35 * BEAT_TRACK_SR
+        hop_samples = 5 * BEAT_TRACK_SR
+        best_pos, best_rms = 0, -1.0
+        for s in range(0, segment.size - win + 1, hop_samples):
+            rms = float(np.mean(segment[s : s + win].astype(np.float64) ** 2))
+            if rms > best_rms:
+                best_rms, best_pos = rms, s
+        sub = segment[best_pos : best_pos + win]
+        sub_full = emphasis(librosa.onset.onset_strength(y=sub, sr=BEAT_TRACK_SR, hop_length=HOP))
+        sub_p, sub_n0, sub_c, sub_noise = fit_grid(sub_full, 0, base)
+        if sub_c < max(0.12, 1.4 * sub_noise):
+            mel = librosa.feature.melspectrogram(
+                y=sub, sr=BEAT_TRACK_SR, n_fft=1024, hop_length=HOP, n_mels=64, fmax=BEAT_TRACK_SR / 2
+            )
+            log_mel = librosa.power_to_db(mel, ref=1.0)
+            sub_low = emphasis(librosa.onset.onset_strength(S=log_mel[:10], sr=BEAT_TRACK_SR, hop_length=HOP))
+            lp, ln0, lc, lnoise = fit_grid(sub_low, 0, base)
+            if lc > sub_c:
+                sub_p, sub_n0, sub_c, sub_noise = lp, ln0, lc, lnoise
+        if sub_c >= max(0.12, 1.4 * sub_noise):
+            return sub_p * HOP / BEAT_TRACK_SR, start_sec + best_pos / BEAT_TRACK_SR + sub_n0 * HOP / BEAT_TRACK_SR
     if confidence < max(0.12, 1.4 * noise):
         raise LabError(f"Grille non fiable (confiance {confidence:.2f} / bruit {noise:.2f})")
     return period * HOP / BEAT_TRACK_SR, start_sec + n0 * HOP / BEAT_TRACK_SR
@@ -201,8 +224,9 @@ def prepare_pair(
     try:
         probed_a = _probe_duration(path_a)
         if probed_a is not None and probed_a > 90.0:
-            tail_start = probed_a - 90.0
-            mono_a_tail = _decode_channels(path_a, BEAT_TRACK_SR, 1, tail_start, 90.0)
+            half_a = min(120.0, max(90.0, probed_a * 0.5))
+            tail_start = max(0.0, probed_a - half_a)
+            mono_a_tail = _decode_channels(path_a, BEAT_TRACK_SR, 1, tail_start, half_a)
             duration_a = tail_start + mono_a_tail.size / BEAT_TRACK_SR
             mono_a_offset = tail_start
         else:
@@ -210,7 +234,9 @@ def prepare_pair(
             duration_a = mono_a_tail.size / BEAT_TRACK_SR
             mono_a_offset = 0.0
         beats_a = _beat_times(mono_a_tail, mono_a_offset)
-        mono_b = _decode_channels(path_b, BEAT_TRACK_SR, 1, 0.0, 75.0)
+        probed_b = _probe_duration(path_b)
+        half_b = min(120.0, max(75.0, probed_b * 0.5)) if probed_b is not None else 90.0
+        mono_b = _decode_channels(path_b, BEAT_TRACK_SR, 1, 0.0, half_b)
         beats_b = _beat_times(mono_b, 0.0)
     except RenderError as error:
         raise LabError(str(error)) from error
@@ -218,8 +244,8 @@ def prepare_pair(
         raise LabError("Pas assez de temps détectés")
 
     period_hint = _local_period(beats_a, max(8, beats_a.size - 16))
-    # Ajuste finement la grille de A sur les 65 dernières secondes puis cale sur le temps 1.
-    tail_fit_start = max(mono_a_offset, duration_a - 65.0)
+    # Ajuste finement la grille de A sur sa deuxième moitié puis cale sur le temps 1.
+    tail_fit_start = max(mono_a_offset, duration_a - min(120.0, max(65.0, duration_a * 0.5)))
     period_a, beat0_a = _fit_region(
         mono_a_tail,
         tail_fit_start - mono_a_offset,

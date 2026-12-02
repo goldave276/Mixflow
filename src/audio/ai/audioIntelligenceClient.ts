@@ -66,6 +66,7 @@ export interface AudioIntelligencePreview {
   readonly bridgeStartASec: number | null;
   readonly bridgeResumeBSec: number | null;
   readonly bridgeDurationSec: number | null;
+  readonly stemFallbackReason: string | null;
 }
 
 export interface AudioIntelligencePreviewOptions {
@@ -272,6 +273,7 @@ function parsePreviewResponse(value: unknown): AudioIntelligencePreview {
     bridgeStartASec: optionalNumber(value.bridge_start_a_sec, 'bridge_start_a_sec') ?? null,
     bridgeResumeBSec: optionalNumber(value.bridge_resume_b_sec, 'bridge_resume_b_sec') ?? null,
     bridgeDurationSec: optionalNumber(value.bridge_duration_sec, 'bridge_duration_sec') ?? null,
+    stemFallbackReason: typeof value.stem_fallback_reason === 'string' ? value.stem_fallback_reason : null,
   };
 }
 

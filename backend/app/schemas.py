@@ -84,6 +84,7 @@ class RenderPreviewResponse(BaseModel):
     bridge_start_a_sec: float | None = None
     bridge_resume_b_sec: float | None = None
     bridge_duration_sec: float | None = None
+    stem_fallback_reason: str | None = None
 
 
 class HealthResponse(BaseModel):

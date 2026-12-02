@@ -17,6 +17,7 @@ export interface DeckPlayerProps {
   readonly onNext: () => void;
   readonly onJumpToTransition: () => Promise<void> | void;
   readonly stemsPrepState: 'idle' | 'preparing' | 'ready' | 'fallback';
+  readonly stemsPrepReason: string | null;
   readonly onGenerateDuel: () => Promise<void> | void;
   readonly onVoteDuel: (winner: 'a' | 'b' | 'tie') => Promise<void> | void;
   readonly activeDuel: DuelPair | null;
@@ -54,6 +55,7 @@ export function DeckPlayer({
   onNext,
   onJumpToTransition,
   stemsPrepState,
+  stemsPrepReason,
   onGenerateDuel,
   onVoteDuel,
   activeDuel,
@@ -184,7 +186,11 @@ export function DeckPlayer({
                   className="btn btn-secondary btn-sm"
                   disabled={isJumpingToTransition || stemsPrepState === 'preparing'}
                   aria-label="Écouter directement la transition choisie"
-                  title="Sauter 5 s avant la transition AutoMix (activé dès que l'IA Stems est prête)"
+                  title={
+                    stemsPrepState === 'fallback' && stemsPrepReason
+                      ? `Mode Secours : ${stemsPrepReason}`
+                      : "Sauter 5 s avant la transition AutoMix (activé dès que l'IA Stems est prête)"
+                  }
                   onClick={() => {
                     setIsJumpingToTransition(true);
                     Promise.resolve(onJumpToTransition()).finally(() => {
@@ -419,6 +425,8 @@ export function DeckPlayer({
           activeDeck={activeDeck}
           transition={engineState.transition}
           duelStatus={duelStatus}
+          stemsPrepState={stemsPrepState}
+          stemsPrepReason={stemsPrepReason}
           onSkipNext={onNext}
         />
       )}

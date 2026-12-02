@@ -160,6 +160,7 @@ export function App() {
   const [isGeneratingDemo, setIsGeneratingDemo] = useState<boolean>(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
   const [stemsPrepState, setStemsPrepState] = useState<'idle' | 'preparing' | 'ready' | 'fallback'>('idle');
+  const [stemsPrepReason, setStemsPrepReason] = useState<string | null>(null);
   const [activeDuel, setActiveDuel] = useState<DuelPair | null>(null);
   const [duelStatus, setDuelStatus] = useState<DuelStatus | null>(null);
   const [isGeneratingDuel, setIsGeneratingDuel] = useState(false);
@@ -408,6 +409,7 @@ export function App() {
       engineState.nextIndex >= 0 ? queueEntries[engineState.nextIndex] : undefined;
     if (!config.enabled || !isOnline || !currentEntry || !nextEntry) {
       setStemsPrepState('idle');
+      setStemsPrepReason(null);
       return;
     }
 
@@ -416,17 +418,21 @@ export function App() {
     if (cachedBridge) {
       if (!engineState.stemsBridgeReady) {
         setStemsPrepState('preparing');
+        setStemsPrepReason(null);
         void engine.setStemsBridge(cachedBridge).then((ok) => {
           setStemsPrepState(ok ? 'ready' : 'fallback');
+          setStemsPrepReason(ok ? null : 'Décodage audio du pont Stems impossible');
         });
       } else {
         setStemsPrepState('ready');
+        setStemsPrepReason(null);
       }
       return;
     }
     if (autoPreviewPairsRef.current.has(pairKey)) {
       if (engineState.stemsBridgeReady) {
         setStemsPrepState('ready');
+        setStemsPrepReason(null);
       }
       return;
     }
@@ -434,6 +440,7 @@ export function App() {
 
     let cancelled = false;
     setStemsPrepState('preparing');
+    setStemsPrepReason(null);
     const controller = new AbortController();
     const timeoutId = globalThis.setTimeout(() => controller.abort(), 180_000);
     void Promise.all([
@@ -487,6 +494,7 @@ export function App() {
           const loaded = await engine.setStemsBridge(bridgePayload);
           if (!cancelled) {
             setStemsPrepState(loaded ? 'ready' : 'fallback');
+            setStemsPrepReason(loaded ? null : 'Décodage audio du pont Stems impossible');
             // Lookahead : pré-préparer B -> C en arrière-plan pendant que A joue.
             const lookaheadIndex =
               engineState.nextIndex >= 0 && engineState.nextIndex + 1 < queueEntries.length
@@ -540,11 +548,19 @@ export function App() {
         }
         if (!cancelled) {
           setStemsPrepState('fallback');
+          setStemsPrepReason(
+            preview.stemFallbackReason ?? 'Séparation Stems non appliquée pour cette paire'
+          );
         }
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!cancelled) {
           setStemsPrepState('fallback');
+          setStemsPrepReason(
+            error instanceof Error && error.message.trim().length > 0
+              ? error.message
+              : 'Backend local non joignable'
+          );
         }
       })
       .finally(() => globalThis.clearTimeout(timeoutId));
@@ -1158,6 +1174,7 @@ export function App() {
           onNext={() => void engine.skipNext()}
           onJumpToTransition={() => engine.jumpToPlannedTransition(5)}
           stemsPrepState={stemsPrepState}
+          stemsPrepReason={stemsPrepReason}
           onGenerateDuel={() => void handleGenerateDuel()}
           onVoteDuel={(winner) => void handleVoteDuel(winner)}
           activeDuel={activeDuel}
