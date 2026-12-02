@@ -3,6 +3,8 @@
  * Aucune dépendance DOM → testable en Node et réutilisable par le moteur audio.
  */
 
+import { computeCamelotCompatibility } from './engine/mir/harmony';
+
 export type RepeatMode = 'off' | 'one' | 'all';
 
 export const REPEAT_MODES: readonly RepeatMode[] = ['off', 'all', 'one'];
@@ -58,6 +60,33 @@ export interface ShuffleTrackHint {
   readonly bpm?: number;
   readonly confidence?: number;
   readonly analysisKind?: 'mir' | 'fallback';
+  readonly camelotKey?: string;
+  readonly energy?: number;
+  readonly durationSec?: number;
+}
+
+function foldedBpmRatio(bpmA?: number, bpmB?: number): number | null {
+  if (!bpmA || !bpmB || bpmA <= 0 || bpmB <= 0) return null;
+  return Math.min(
+    Math.abs(bpmB / bpmA - 1),
+    Math.abs((2 * bpmB) / bpmA - 1),
+    Math.abs((0.5 * bpmB) / bpmA - 1)
+  );
+}
+
+function candidateTier(
+  current: ShuffleTrackHint | undefined,
+  candidate: ShuffleTrackHint | undefined
+): 1 | 2 | 3 {
+  const isFallback = candidate?.analysisKind === 'fallback';
+  const conf = candidate?.confidence ?? 0.7;
+  const durOk = candidate?.durationSec === undefined || candidate.durationSec >= 45;
+  if (isFallback || !durOk) return 3;
+
+  const ratio = foldedBpmRatio(current?.bpm, candidate?.bpm);
+  if (conf >= 0.6 && (ratio === null || ratio <= 0.06)) return 1;
+  if (conf >= 0.45 && (ratio === null || ratio <= 0.08)) return 2;
+  return 3;
 }
 
 function compatibilityScore(
@@ -66,26 +95,20 @@ function compatibilityScore(
   randomJitter: number
 ): number {
   let score = randomJitter;
-  const reliable =
-    candidate?.analysisKind !== 'fallback' &&
-    (candidate?.confidence === undefined || candidate.confidence >= 0.45);
-  score += reliable ? 40 : -25;
+  const ratio = foldedBpmRatio(current?.bpm, candidate?.bpm);
+  if (ratio !== null) {
+    score += 60 - ratio * 600;
+  }
 
-  const bpmA = current?.bpm;
-  const bpmB = candidate?.bpm;
-  if (bpmA && bpmB && bpmA > 0 && bpmB > 0) {
-    const ratio = Math.min(
-      Math.abs(bpmB / bpmA - 1),
-      Math.abs((2 * bpmB) / bpmA - 1),
-      Math.abs((0.5 * bpmB) / bpmA - 1)
-    );
-    if (ratio <= 0.08) {
-      score += 60 - ratio * 200;
-    } else if (ratio <= 0.14) {
-      score += 15;
-    } else {
-      score -= 20;
-    }
+  const conf = candidate?.confidence ?? 0.7;
+  score += (conf - 0.5) * 30;
+
+  if (current?.camelotKey && candidate?.camelotKey) {
+    score += computeCamelotCompatibility(current.camelotKey, candidate.camelotKey) * 28;
+  }
+
+  if (current?.energy !== undefined && candidate?.energy !== undefined) {
+    score -= Math.abs(candidate.energy - current.energy) * 18;
   }
   return score;
 }
@@ -129,12 +152,16 @@ export function buildPlaybackOrder(
 
   while (pool.length > 0) {
     let bestPos = 0;
+    let bestTier: 1 | 2 | 3 = 3;
     let bestScore = -Infinity;
     const currentHint = tracks[currentIdx];
     for (let i = 0; i < pool.length; i++) {
       const candIdx = pool[i]!;
-      const score = compatibilityScore(currentHint, tracks[candIdx], rng() * 18);
-      if (score > bestScore) {
+      const candHint = tracks[candIdx];
+      const tier = candidateTier(currentHint, candHint);
+      const score = compatibilityScore(currentHint, candHint, rng() * 14);
+      if (tier < bestTier || (tier === bestTier && score > bestScore)) {
+        bestTier = tier;
         bestScore = score;
         bestPos = i;
       }

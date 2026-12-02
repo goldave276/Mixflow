@@ -994,6 +994,9 @@ export class DualDeckEngine {
         bpm: entry.asset.analysis?.bpm,
         confidence: entry.asset.analysis?.confidence,
         analysisKind: entry.asset.analysis?.analysisKind,
+        camelotKey: entry.asset.analysis?.camelotKey,
+        energy: entry.asset.analysis?.mir?.emotionalEnergy,
+        durationSec: entry.asset.durationSec,
       }))
     );
   }

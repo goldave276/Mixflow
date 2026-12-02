@@ -47,23 +47,24 @@ describe('queueOrder — shuffle déterministe', () => {
     }
   });
 
-  it('shuffle intelligent : privilégie BPM compatibles et bonne confiance tout en restant aléatoire', () => {
+  it('shuffle intelligent : privilégie BPM compatibles (±6 %), confiance >= 0.60, Camelot et énergie', () => {
     const tracks = [
-      { bpm: 114, confidence: 0.9, analysisKind: 'mir' as const }, // 0: ancre
-      { bpm: 85, confidence: 0.2, analysisKind: 'fallback' as const }, // 1: incompatible + faible confiance
-      { bpm: 115, confidence: 0.85, analysisKind: 'mir' as const }, // 2: compatible
-      { bpm: 113, confidence: 0.88, analysisKind: 'mir' as const }, // 3: compatible
-      { bpm: 116, confidence: 0.82, analysisKind: 'mir' as const }, // 4: compatible
+      { bpm: 114, confidence: 0.9, analysisKind: 'mir' as const, camelotKey: '8A', energy: 0.65, durationSec: 180 }, // 0: ancre
+      { bpm: 85, confidence: 0.2, analysisKind: 'fallback' as const, camelotKey: '2B', energy: 0.2, durationSec: 180 }, // 1: Tier 3
+      { bpm: 115, confidence: 0.85, analysisKind: 'mir' as const, camelotKey: '8A', energy: 0.68, durationSec: 190 }, // 2: Tier 1
+      { bpm: 113, confidence: 0.88, analysisKind: 'mir' as const, camelotKey: '9A', energy: 0.62, durationSec: 200 }, // 3: Tier 1
+      { bpm: 116, confidence: 0.52, analysisKind: 'mir' as const, camelotKey: '4B', energy: 0.9, durationSec: 180 }, // 4: Tier 2 (conf < 0.60)
     ];
     const order1 = buildPlaybackOrder(tracks.length, true, 101, 0, tracks);
     const order2 = buildPlaybackOrder(tracks.length, true, 202, 0, tracks);
 
     expect(order1[0]).toBe(0);
     expect([...order1].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4]);
-    // Le titre incompatible et de faible confiance (index 1) est repoussé à la fin
+    // Tier 1 (2 et 3) passe avant Tier 2 (4), qui passe avant Tier 3 (1)
+    expect(new Set([order1[1], order1[2]])).toEqual(new Set([2, 3]));
+    expect(order1[3]).toBe(4);
     expect(order1[4]).toBe(1);
     expect(order2[4]).toBe(1);
-    // L'ordre parmi les titres compatibles reste varié selon la graine
     expect(order1).not.toEqual(order2);
   });
 });
