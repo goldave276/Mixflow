@@ -83,6 +83,8 @@ def main() -> int:
     parser.add_argument("--min-critic", type=float, default=0.0, help="Score critique minimal pour enregistrer une expérience")
     parser.add_argument("--min-score", type=float, default=0.0, help="Score total minimal pour enregistrer une expérience")
     parser.add_argument("--originality", type=float, default=0.0, help="Intensité d'exploration créative (0.0 = standard, 1.0 = forte)")
+    parser.add_argument("--focus-keywords", type=str, default="", help="Mots-clés prioritaires séparés par des virgules (ex. artistes Amapiano)")
+    parser.add_argument("--allow-retrain-8d", action="store_true", help="Autorise le réentraînement des paires encore en ancien format 8D/10-features")
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument(
         "--folder",
@@ -103,9 +105,41 @@ def main() -> int:
     seed = args.seed if args.seed is not None else int(time.time())
     rng = random.Random(seed)
     all_pairs = [(a, b) for i, a in enumerate(tracks) for j, b in enumerate(tracks) if i != j]
-    rng.shuffle(all_pairs)
+    keywords = [k.strip().lower() for k in args.focus_keywords.split(",") if k.strip()]
+    if keywords:
+        def _is_focus(p: Path) -> bool:
+            low = p.name.lower()
+            return any(k in low for k in keywords)
 
-    known_labels = {str(row.get("pair", "")) for row in load_jsonl(EXPERIENCES_PATH)}
+        both_focus = [pair for pair in all_pairs if _is_focus(pair[0]) and _is_focus(pair[1])]
+        one_focus = [pair for pair in all_pairs if _is_focus(pair[0]) ^ _is_focus(pair[1])]
+        other_pairs = [pair for pair in all_pairs if not _is_focus(pair[0]) and not _is_focus(pair[1])]
+        rng.shuffle(both_focus)
+        rng.shuffle(one_focus)
+        rng.shuffle(other_pairs)
+        interleaved: list[tuple[Path, Path]] = []
+        i_b = i_1 = i_o = 0
+        while i_b < len(both_focus) or i_1 < len(one_focus) or i_o < len(other_pairs):
+            for _ in range(2):
+                if i_b < len(both_focus):
+                    interleaved.append(both_focus[i_b])
+                    i_b += 1
+            if i_1 < len(one_focus):
+                interleaved.append(one_focus[i_1])
+                i_1 += 1
+            if i_o < len(other_pairs) and (i_b >= len(both_focus) or len(interleaved) % 4 == 3):
+                interleaved.append(other_pairs[i_o])
+                i_o += 1
+        all_pairs = interleaved
+    else:
+        rng.shuffle(all_pairs)
+
+    known_labels = {
+        str(row.get("pair", ""))
+        for row in load_jsonl(EXPERIENCES_PATH)
+        if not args.allow_retrain_8d
+        or (len(row.get("action", [])) >= 11 and len(row.get("pair_features", [])) >= 11)
+    }
 
     critic = _load_critic(args.strict_critic)
     taste = BradleyTerryTasteModel.load()
@@ -205,7 +239,7 @@ def main() -> int:
         print(
             f"[{processed} | {target_txt}] {path_a.stem[:24]} -> {path_b.stem[:24]} "
             f"| prior={baseline.total_score:.3f}{pol_txt} -> best={best.total_score:.3f} "
-            f"(voc={best.plan.vocal_overlap:.3f}, crit={best.report.overall:.3f}) [{dt:.1f}s]",
+            f"(voc={best.plan.vocal_overlap:.3f}, crit={best.report.overall:.3f}, {action_signature(best.action)}) [{dt:.1f}s]",
             flush=True,
         )
 

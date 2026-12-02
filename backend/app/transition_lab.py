@@ -201,17 +201,22 @@ def _window_rms(mono: np.ndarray, start_sec: float, duration_sec: float) -> floa
 
 
 def _find_groove_bar_entry(mono_b: np.ndarray, downbeat_b: float, period_b: float) -> float:
-    """Première mesure de B où le groove est installé (évite intros ambiantes et tags)."""
+    """Première mesure de B où le groove soutenu (4 mesures) est installé."""
     bar_sec = 4.0 * period_b
-    max_sec = max(downbeat_b, mono_b.size / BEAT_TRACK_SR - 4.0 * bar_sec)
+    avail_sec = mono_b.size / BEAT_TRACK_SR
+    max_sec = max(downbeat_b, avail_sec - 4.0 * bar_sec)
     bars: list[tuple[float, float]] = []
     pos = downbeat_b
     while pos <= max(downbeat_b, max_sec):
-        bars.append((pos, _window_rms(mono_b, pos, 2.0 * bar_sec)))
+        win_sec = min(4.0 * bar_sec, max(2.0 * bar_sec, avail_sec - pos))
+        bars.append((pos, _window_rms(mono_b, pos, win_sec)))
         pos += bar_sec
     if not bars:
         return downbeat_b
     peak = max(rms for _, rms in bars)
+    for pos, rms in bars:
+        if rms >= 0.72 * peak:
+            return pos
     for pos, rms in bars:
         if rms >= 0.55 * peak:
             return pos
@@ -337,8 +342,24 @@ def prepare_pair(
     b_start = _find_groove_bar_entry(mono_b, downbeat_b, period_b)
 
     a_full = decode_stereo_window(path_a, sr, a_start, (lead_beats + trans_beats) * period_a)
+    a_sliced = _slice_or_pad(a_full, 0.0, (lead_beats + trans_beats) * period_a, sr)
     b_native_sec = (trans_beats + tail_beats) * period_a * ratio
     b_raw = decode_stereo_window(path_b, sr, b_start, b_native_sec + 0.05)
+
+    # Trim DJ progressif sur B : égalise la transition puis ramène en douceur vers 1.0 sur la queue.
+    rms_a = float(np.sqrt(np.mean(a_sliced.astype(np.float64) ** 2)))
+    rms_b = float(np.sqrt(np.mean(b_raw.astype(np.float64) ** 2)))
+    if rms_a > 1e-4 and rms_b > 1e-4 and b_raw.shape[1] > 16:
+        trim = float(np.clip(rms_a / rms_b, 0.75, 1.38))
+        if abs(trim - 1.0) > 0.02:
+            trans_samples = min(b_raw.shape[1], max(1, int(round(trans_beats * period_a * ratio * sr))))
+            t_ramp = ramp(b_raw.shape[1], trans_samples, b_raw.shape[1])
+            gain_env = (trim * (1.0 - t_ramp) + 1.0 * t_ramp).astype(np.float32)
+            b_raw = (b_raw * gain_env[None, :]).astype(np.float32)
+            peak_b = float(np.max(np.abs(b_raw)))
+            if peak_b > 0.98:
+                b_raw = (b_raw * np.float32(0.98 / peak_b)).astype(np.float32)
+
     return PairWindows(
         sr=sr,
         period_a=period_a,
@@ -346,7 +367,7 @@ def prepare_pair(
         lead_beats=lead_beats,
         trans_beats=trans_beats,
         tail_beats=tail_beats,
-        a_raw=_slice_or_pad(a_full, 0.0, (lead_beats + trans_beats) * period_a, sr),
+        a_raw=a_sliced,
         b_raw=b_raw,
         a_start_sec=a_start,
         b_start_sec=b_start,
