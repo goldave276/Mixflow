@@ -23,11 +23,12 @@ from .self_play import (
     BradleyTerryTasteModel,
     StemPolicyModel,
     evaluate_candidate,
+    load_recent_signatures,
     record_duel,
+    record_recent_signature,
     search_best_transition,
 )
-from .stem_mix import StemAction
-from .stem_mix import describe_stem_action
+from .stem_mix import StemAction, action_signature, describe_stem_action
 from .stems import STEM_NAMES, StemUnavailable, separate_window, stems_available
 from .transition_lab import LAB_SR, LabError, mix_baseline, prepare_pair
 from .transition_learning import TransitionPreferenceModel
@@ -414,6 +415,7 @@ def _try_render_stem_preview(
         stems_a[name], stems_b[name] = pair.place(raw_a[name], pair.stretch_b(raw_b[name]))
     policy = StemPolicyModel.load()
     taste = BradleyTerryTasteModel.load()
+    recent = load_recent_signatures()
     best, ranked = search_best_transition(
         pair,
         stems_a,
@@ -421,10 +423,12 @@ def _try_render_stem_preview(
         _load_critic(),
         policy=policy,
         taste_model=taste,
-        n_candidates=8,
+        n_candidates=10,
         seed=random.randint(1, 2**31 - 1),
-        originality=0.35,
+        originality=0.55,
+        recent_signatures=recent,
     )
+    record_recent_signature(action_signature(best.action))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     sf.write(output_path, best.mix.T, LAB_SR, subtype="PCM_16")
     _prune_old_previews(output_path.parent)
@@ -499,6 +503,7 @@ def _generate_duel_sync(
             stems_b = {}
             for name in STEM_NAMES:
                 stems_a[name], stems_b[name] = pair.place(raw_a[name], pair.stretch_b(raw_b[name]))
+            recent = load_recent_signatures()
             best, ranked = search_best_transition(
                 pair,
                 stems_a,
@@ -509,6 +514,7 @@ def _generate_duel_sync(
                 n_candidates=14,
                 seed=random.randint(1, 2**31 - 1),
                 originality=1.0,
+                recent_signatures=recent,
             )
 
             def _style_bucket(cand: object) -> str:
@@ -525,8 +531,16 @@ def _generate_duel_sync(
                     return "bass_cut"
                 return "smooth"
 
+            sig_counts: dict[str, int] = {}
+            for s in recent:
+                sig_counts[s] = sig_counts.get(s, 0) + 1
+            fresh_pool = [
+                cand for cand in ranked if sig_counts.get(action_signature(cand.action), 0) < 2
+            ]
+            candidate_pool = fresh_pool if len(fresh_pool) >= 2 else ranked
+
             by_bucket: dict[str, object] = {}
-            for cand in ranked:
+            for cand in candidate_pool:
                 bucket = _style_bucket(cand)
                 if bucket not in by_bucket:
                     by_bucket[bucket] = cand
@@ -539,10 +553,12 @@ def _generate_duel_sync(
                 ]
                 second = random.choice(remaining)
             else:
-                first = ranked[0]
-                second = ranked[min(len(ranked) - 1, max(1, len(ranked) // 2))]
+                first = candidate_pool[0]
+                second = candidate_pool[min(len(candidate_pool) - 1, max(1, len(candidate_pool) // 2))]
 
             opt_a, opt_b = (second, first) if random.random() < 0.5 else (first, second)
+            record_recent_signature(action_signature(opt_a.action))  # type: ignore[attr-defined]
+            record_recent_signature(action_signature(opt_b.action))  # type: ignore[attr-defined]
             out_a.parent.mkdir(parents=True, exist_ok=True)
             sf.write(out_a, opt_a.mix.T, LAB_SR, subtype="PCM_16")  # type: ignore[attr-defined]
             sf.write(out_b, opt_b.mix.T, LAB_SR, subtype="PCM_16")  # type: ignore[attr-defined]

@@ -125,6 +125,16 @@ def describe_stem_action(action: StemAction) -> str:
     return " · ".join(parts)
 
 
+def action_signature(action: StemAction) -> str:
+    """Signature discrète du style DJ (EQ/basses + filtre + écho + boucle) pour l'anti-répétition."""
+    bass = "cut" if action.bass_swap_width <= 0.75 else ("short" if action.bass_swap_width <= 2.5 else "long")
+    flt = "hpf" if action.filter_sweep > 0.15 else ("lpf" if action.filter_sweep < -0.15 else "none")
+    frac = action.echo_beat_fraction
+    echo = "1t" if frac >= 1.0 else ("3/4t" if frac >= 0.75 else ("1/2t" if frac > 0.0 else "none"))
+    loop = f"loop{action.quantized_loop_beats}"
+    return f"{bass}|{flt}|{echo}|{loop}"
+
+
 @dataclass(frozen=True)
 class StemPlan:
     gains_a: dict[str, np.ndarray]

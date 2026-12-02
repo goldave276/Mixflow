@@ -26,16 +26,39 @@ from sklearn.preprocessing import StandardScaler
 
 from .config import settings
 from .critic import CriticReport, TransitionCritic
-from .stem_mix import StemAction, StemPlan, build_stem_plan, mix_stems
+from .stem_mix import StemAction, StemPlan, action_signature, build_stem_plan, mix_stems
 from .transition_lab import LAB_SR, PairWindows
 
 MIN_DUELS_FOR_TASTE = 3
 MIN_EXPERIENCES_FOR_POLICY = 4
+RECENT_HISTORY_WINDOW = 24
 
 DUELS_PATH = settings.transition_model_path.with_name("transition_duels.jsonl")
 TASTE_MODEL_PATH = settings.transition_model_path.with_name("taste_model.json")
 EXPERIENCES_PATH = settings.transition_model_path.with_name("self_play_experiences.jsonl")
 POLICY_MODEL_PATH = settings.transition_model_path.with_name("stem_policy.json")
+RECENT_SIGNATURES_PATH = settings.transition_model_path.with_name("recent_transition_signatures.json")
+
+
+def load_recent_signatures(path: Path = RECENT_SIGNATURES_PATH) -> list[str]:
+    """Charge l'historique glissant des dernières signatures de transitions."""
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [str(item) for item in data if isinstance(item, str)][-RECENT_HISTORY_WINDOW:]
+
+
+def record_recent_signature(signature: str, path: Path = RECENT_SIGNATURES_PATH) -> list[str]:
+    """Ajoute une signature à l'historique glissant (max `RECENT_HISTORY_WINDOW`)."""
+    history = [*load_recent_signatures(path), signature][-RECENT_HISTORY_WINDOW:]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8")
+    return history
 
 
 def _stem_rms(stem: np.ndarray, start: int, end: int) -> float:
@@ -359,8 +382,9 @@ def search_best_transition(
     n_candidates: int = 16,
     seed: int = 42,
     originality: float = 0.0,
+    recent_signatures: list[str] | None = None,
 ) -> tuple[CandidateResult, list[CandidateResult]]:
-    """Explore des variations autour de la Policy et garde le meilleur résultat."""
+    """Explore des variations autour de la Policy, bannit toute recette déjà vue 2 fois et garde le meilleur résultat."""
     pair_features = extract_pair_features(pair, stems_a, stems_b)
     center = policy.predict(pair_features) if policy is not None else StemAction()
     center_vec = center.to_vector()
@@ -372,60 +396,76 @@ def search_best_transition(
     low_bounds = np.asarray([0.25, 1.0, 0.25, 0.25, 0.25, 0.125, 0.0, 1.0, -1.0, 0.0, 0.0], dtype=np.float64)
     high_bounds = np.asarray([0.75, 8.0, 0.75, 6.0, 1.0, 1.0, 0.875, 6.0, 1.0, 1.0, 8.0], dtype=np.float64)
 
+    counts: dict[str, int] = {}
+    if recent_signatures:
+        for sig in recent_signatures:
+            counts[sig] = counts.get(sig, 0) + 1
+    last_sig = recent_signatures[-1] if recent_signatures else None
+
     rng = np.random.default_rng(seed)
     actions: list[StemAction] = [center]
     if originality >= 0.25 and n_candidates >= 4:
+        loop_choice = float(rng.choice([2.0, 4.0, 8.0]))
         actions.extend(
             [
-                # Club HPF Drop + Echo Wash
+                # Club HPF Drop + Echo Wash (varié à chaque tirage)
                 StemAction(
-                    drums_swap_pos=0.5,
+                    drums_swap_pos=0.5 + float(rng.uniform(-0.08, 0.08)),
                     drums_swap_width=1.0,
-                    bass_swap_pos=0.5,
+                    bass_swap_pos=0.5 + float(rng.uniform(-0.08, 0.08)),
                     bass_swap_width=0.25,
                     other_overlap=0.45,
                     a_vocal_out_pos=0.5,
                     b_vocal_in_pos=0.5,
                     vocal_ramp_beats=1.5,
-                    filter_sweep=0.85,
-                    vocal_echo=0.70,
+                    filter_sweep=0.85 + float(rng.uniform(-0.12, 0.12)),
+                    vocal_echo=0.70 + float(rng.uniform(-0.12, 0.12)),
                     loop_out_beats=0.0,
-                ),
-                # LPF Opening + Crisp Bass Swap
+                ).clamped(),
+                # LPF Opening + Crisp Bass Swap (varié à chaque tirage)
                 StemAction(
-                    drums_swap_pos=0.5,
+                    drums_swap_pos=0.5 + float(rng.uniform(-0.08, 0.08)),
                     drums_swap_width=2.0,
-                    bass_swap_pos=0.5,
+                    bass_swap_pos=0.5 + float(rng.uniform(-0.08, 0.08)),
                     bass_swap_width=0.5,
                     other_overlap=0.75,
                     a_vocal_out_pos=0.5,
                     b_vocal_in_pos=0.375,
                     vocal_ramp_beats=2.0,
-                    filter_sweep=-0.80,
-                    vocal_echo=0.35,
+                    filter_sweep=-0.80 + float(rng.uniform(-0.12, 0.12)),
+                    vocal_echo=0.35 + float(rng.uniform(-0.12, 0.12)),
                     loop_out_beats=0.0,
-                ),
-                # 4-Beat Tension Loop + HPF Cut
+                ).clamped(),
+                # Tension Loop + HPF Cut (boucle 2/4/8t variée à chaque tirage)
                 StemAction(
-                    drums_swap_pos=0.625,
+                    drums_swap_pos=0.625 + float(rng.uniform(-0.08, 0.08)),
                     drums_swap_width=1.0,
-                    bass_swap_pos=0.625,
+                    bass_swap_pos=0.625 + float(rng.uniform(-0.08, 0.08)),
                     bass_swap_width=0.25,
                     other_overlap=0.40,
                     a_vocal_out_pos=0.5,
                     b_vocal_in_pos=0.625,
                     vocal_ramp_beats=1.5,
-                    filter_sweep=0.90,
-                    vocal_echo=0.60,
-                    loop_out_beats=4.0,
-                ),
+                    filter_sweep=0.88 + float(rng.uniform(-0.12, 0.12)),
+                    vocal_echo=0.60 + float(rng.uniform(-0.12, 0.12)),
+                    loop_out_beats=loop_choice,
+                ).clamped(),
             ]
         )
     idx = 0
     while len(actions) < max(1, n_candidates):
-        if originality > 0.0 and idx % 3 == 2:
-            # Exploration créative sur tout l'espace valide pour tester l'originalité.
-            sample = rng.uniform(low_bounds, high_bounds)
+        force_novel_uniform = (recent_signatures is not None and idx % 2 == 0) or (
+            originality > 0.0 and idx % 3 == 2
+        )
+        if force_novel_uniform:
+            # Exploration créative sur tout l'espace valide en évitant les signatures déjà vues >= 2 fois.
+            chosen_act = StemAction.from_vector(rng.uniform(low_bounds, high_bounds))
+            for _ in range(12):
+                cand_act = StemAction.from_vector(rng.uniform(low_bounds, high_bounds))
+                chosen_act = cand_act
+                if counts.get(action_signature(cand_act), 0) < 2:
+                    break
+            actions.append(chosen_act)
         else:
             if idx % 5 == 4:
                 # Redémarrage diversifié pour éviter de s'enfermer dans un optimum local.
@@ -435,9 +475,22 @@ def search_best_transition(
                 base = center_vec
                 scale = noise_scales * explore_mult
             sample = base + rng.normal(0.0, scale)
-        actions.append(StemAction.from_vector(sample))
+            actions.append(StemAction.from_vector(sample))
         idx += 1
     actions = actions[: max(1, n_candidates)]
+
+    def _novelty_delta(act: StemAction) -> float:
+        if not counts:
+            return 0.0
+        sig = action_signature(act)
+        c = counts.get(sig, 0)
+        if c >= 2:
+            return -1.0
+        if sig == last_sig:
+            return -0.08
+        if c == 0:
+            return 0.04
+        return 0.0
 
     evaluated = [
         evaluate_candidate(
@@ -451,7 +504,10 @@ def search_best_transition(
         )
         for act in actions
     ]
-    evaluated.sort(key=lambda item: item.total_score, reverse=True)
+    evaluated.sort(
+        key=lambda item: item.total_score + _novelty_delta(item.action),
+        reverse=True,
+    )
     return evaluated[0], evaluated
 
 

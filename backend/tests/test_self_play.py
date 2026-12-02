@@ -21,7 +21,7 @@ from app.self_play import (
     record_experience,
     search_best_transition,
 )
-from app.stem_mix import StemAction
+from app.stem_mix import StemAction, action_signature
 from app.stems import STEM_NAMES
 from app.transition_lab import PairWindows
 
@@ -140,6 +140,26 @@ class SelfPlayTests(unittest.TestCase):
         self.assertGreater(pred.filter_sweep, 0.6)
         self.assertGreater(pred.vocal_echo, 0.5)
         self.assertGreater(pred.loop_out_beats, 3.0)
+
+    def test_search_never_repeats_signature_a_third_time(self) -> None:
+        pair = _pair()
+        stems_a, stems_b = _stems(pair)
+        critic = TransitionCritic()
+        first_best, _ = search_best_transition(
+            pair, stems_a, stems_b, critic, n_candidates=10, seed=7, originality=0.8
+        )
+        banned_sig = action_signature(first_best.action)
+        innovative_best, _ = search_best_transition(
+            pair,
+            stems_a,
+            stems_b,
+            critic,
+            n_candidates=10,
+            seed=7,
+            originality=0.8,
+            recent_signatures=[banned_sig, banned_sig],
+        )
+        self.assertNotEqual(action_signature(innovative_best.action), banned_sig)
 
     def test_duel_api_status_generate_and_vote(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -21,6 +21,7 @@ from app.config import settings
 from app.critic import CriticProfile, TransitionCritic
 from app.self_play import (
     EXPERIENCES_PATH,
+    RECENT_HISTORY_WINDOW,
     BradleyTerryTasteModel,
     StemPolicyModel,
     evaluate_candidate,
@@ -29,7 +30,7 @@ from app.self_play import (
     record_experience,
     search_best_transition,
 )
-from app.stem_mix import StemAction
+from app.stem_mix import StemAction, action_signature
 from app.stems import STEM_NAMES, StemUnavailable, separate_window
 from app.transition_lab import LabError, prepare_pair
 
@@ -125,6 +126,11 @@ def main() -> int:
 
     processed = 0
     rejected = 0
+    recent_sigs: list[str] = [
+        action_signature(StemAction.from_vector(row["action"]))
+        for row in load_jsonl(EXPERIENCES_PATH)[-RECENT_HISTORY_WINDOW:]
+        if isinstance(row.get("action"), list)
+    ]
     for path_a, path_b in all_pairs:
         if deadline is not None:
             if time.monotonic() >= deadline:
@@ -173,6 +179,7 @@ def main() -> int:
             n_candidates=args.candidates,
             seed=seed + processed + rejected,
             originality=args.originality,
+            recent_signatures=recent_sigs,
         )
         dt = time.perf_counter() - t0
         pol_txt = f" | pol={policy_eval.total_score:.3f}" if policy_eval is not None else ""
@@ -187,6 +194,7 @@ def main() -> int:
             continue
 
         policy = record_experience(label, pair_features, best)
+        recent_sigs = [*recent_sigs, action_signature(best.action)][-RECENT_HISTORY_WINDOW:]
         known_labels.add(label)
         processed += 1
         target_txt = (
