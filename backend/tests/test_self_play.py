@@ -191,7 +191,7 @@ class SelfPlayTests(unittest.TestCase):
                 self.assertEqual(gen.status_code, 200, gen.text)
                 payload = gen.json()
                 self.assertEqual(payload["mode"], "stereo")
-                self.assertEqual(len(payload["features_a"]), 14)
+                self.assertEqual(len(payload["features_a"]), 17)
 
                 vote = client.post(
                     "/v1/duels/vote",

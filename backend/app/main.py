@@ -26,6 +26,7 @@ from .self_play import (
     search_best_transition,
 )
 from .stem_mix import StemAction
+from .stem_mix import describe_stem_action
 from .stems import STEM_NAMES, StemUnavailable, separate_window, stems_available
 from .transition_lab import LAB_SR, LabError, mix_baseline, prepare_pair
 from .transition_learning import TransitionPreferenceModel
@@ -441,7 +442,7 @@ def _try_render_stem_preview(
         "vocal_collision_probability": round(float(max(0.0, min(1.0, best.plan.vocal_overlap))), 3),
         "reason": (
             f"IA unifiée (stems + Policy {policy.experience_count} exp. "
-            f"+ Goût {taste.duel_count} duels)"
+            f"+ Goût {taste.duel_count} duels) · {describe_stem_action(best.action)}"
         ),
         "actions": [],
     }

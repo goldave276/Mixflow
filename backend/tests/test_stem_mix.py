@@ -4,7 +4,14 @@ import unittest
 
 import numpy as np
 
-from app.stem_mix import baseline_vocal_overlap, mix_stems, plan_stem_transition
+from app.stem_mix import (
+    StemAction,
+    baseline_vocal_overlap,
+    build_stem_plan,
+    describe_stem_action,
+    mix_stems,
+    plan_stem_transition,
+)
 from app.stems import STEM_NAMES
 from app.transition_lab import PairWindows
 
@@ -72,6 +79,18 @@ class StemMixTests(unittest.TestCase):
         self.assertEqual(mix.shape, (2, self.pair.total_n))
         self.assertTrue(np.all(np.isfinite(mix)))
         self.assertLessEqual(float(np.max(np.abs(mix))), 0.98 + 1e-6)
+
+    def test_filter_echo_and_loop_effects_render_cleanly(self) -> None:
+        dry = mix_stems(self.stems_a, self.stems_b, self.plan)
+        fx_action = StemAction(filter_sweep=0.8, vocal_echo=0.7, loop_out_beats=4.0)
+        fx_plan = build_stem_plan(self.pair, self.stems_a, self.stems_b, fx_action)
+        fx_mix = mix_stems(self.stems_a, self.stems_b, fx_plan)
+        self.assertEqual(fx_mix.shape, (2, self.pair.total_n))
+        self.assertTrue(np.all(np.isfinite(fx_mix)))
+        self.assertLessEqual(float(np.max(np.abs(fx_mix))), 0.98 + 1e-6)
+        self.assertGreater(float(np.mean(np.abs(fx_mix - dry))), 1e-4)
+        self.assertIn("Filtre HPF A", describe_stem_action(fx_action))
+        self.assertIn("Boucle 4t", describe_stem_action(fx_action))
 
 
 if __name__ == "__main__":

@@ -77,12 +77,19 @@ def extract_pair_features(
     ]
 
 
+def _pad_vector(values: list[float], target_len: int) -> np.ndarray:
+    arr = np.asarray(values, dtype=np.float64).reshape(-1)
+    if arr.size >= target_len:
+        return arr[:target_len]
+    return np.concatenate([arr, np.zeros(target_len - arr.size, dtype=np.float64)])
+
+
 def extract_outcome_features(
     plan: StemPlan,
     report: CriticReport,
     action: StemAction,
 ) -> list[float]:
-    """14 descripteurs scalaires d'une transition rendue (pour le modèle de goût)."""
+    """17 descripteurs scalaires d'une transition rendue (pour le modèle de goût)."""
     return [
         round(float(plan.vocal_overlap), 5),
         round(float(report.scores["rhythm"]), 5),
@@ -161,11 +168,15 @@ class BradleyTerryTasteModel:
             self.coef = None
             return False
 
+        target_dim = max(
+            max((len(d["features_a"]) for d in usable), default=17),
+            max((len(d["features_b"]) for d in usable), default=17),
+        )
         x_rows: list[np.ndarray] = []
         y_rows: list[int] = []
         for duel in usable:
-            fa = np.asarray(duel["features_a"], dtype=np.float64)
-            fb = np.asarray(duel["features_b"], dtype=np.float64)
+            fa = _pad_vector(duel["features_a"], target_dim)
+            fb = _pad_vector(duel["features_b"], target_dim)
             diff = (fa - fb) if duel["winner"] == "a" else (fb - fa)
             x_rows.append(diff)
             y_rows.append(1)
@@ -186,7 +197,8 @@ class BradleyTerryTasteModel:
     def score(self, outcome_features: list[float]) -> float:
         if not self.ready or self.coef is None or self.mean is None or self.scale is None:
             return 0.5
-        x = (np.asarray(outcome_features, dtype=np.float64) - self.mean) / self.scale
+        vec = _pad_vector(outcome_features, self.coef.size)
+        x = (vec - self.mean) / self.scale
         logit = float(np.clip(np.dot(self.coef, x), -12.0, 12.0))
         return float(1.0 / (1.0 + np.exp(-logit)))
 
@@ -236,7 +248,7 @@ class StemPolicyModel:
             self.coef = None
             return False
         x = np.asarray([e["pair_features"] for e in experiences], dtype=np.float64)
-        y = np.asarray([e["action"] for e in experiences], dtype=np.float64)
+        y = np.vstack([_pad_vector(e["action"], 11) for e in experiences])
         weights = np.asarray([max(0.1, float(e.get("score", 0.5))) for e in experiences], dtype=np.float64)
 
         scaler = StandardScaler()
@@ -300,10 +312,13 @@ def search_best_transition(
     pair_features = extract_pair_features(pair, stems_a, stems_b)
     center = policy.predict(pair_features) if policy is not None else StemAction()
     center_vec = center.to_vector()
-    noise_scales = np.asarray([0.15, 1.5, 0.15, 1.2, 0.25, 0.25, 0.25, 1.2], dtype=np.float64)
+    noise_scales = np.asarray(
+        [0.15, 1.5, 0.15, 1.2, 0.25, 0.25, 0.25, 1.2, 0.45, 0.35, 1.5],
+        dtype=np.float64,
+    )
     explore_mult = 1.0 + max(0.0, float(originality)) * 0.6
-    low_bounds = np.asarray([0.25, 4.0, 0.25, 2.0, 0.25, 0.125, 0.0, 2.0], dtype=np.float64)
-    high_bounds = np.asarray([0.75, 8.0, 0.75, 6.0, 1.0, 1.0, 0.875, 6.0], dtype=np.float64)
+    low_bounds = np.asarray([0.25, 4.0, 0.25, 2.0, 0.25, 0.125, 0.0, 2.0, -1.0, 0.0, 0.0], dtype=np.float64)
+    high_bounds = np.asarray([0.75, 8.0, 0.75, 6.0, 1.0, 1.0, 0.875, 6.0, 1.0, 1.0, 4.0], dtype=np.float64)
 
     rng = np.random.default_rng(seed)
     actions: list[StemAction] = [center]
