@@ -162,12 +162,6 @@ export function App() {
   const [stemsPrepState, setStemsPrepState] = useState<'idle' | 'preparing' | 'ready' | 'fallback'>('idle');
   const [stemsPrepReason, setStemsPrepReason] = useState<string | null>(null);
   const [activeDuel, setActiveDuel] = useState<DuelPair | null>(null);
-  const [lastDuelReveal, setLastDuelReveal] = useState<{
-    readonly pair: string;
-    readonly winner: 'a' | 'b' | 'tie';
-    readonly descriptionA: string | null;
-    readonly descriptionB: string | null;
-  } | null>(null);
   const [duelStatus, setDuelStatus] = useState<DuelStatus | null>(null);
   const [isGeneratingDuel, setIsGeneratingDuel] = useState(false);
   const [isVotingDuel, setIsVotingDuel] = useState(false);
@@ -341,6 +335,16 @@ export function App() {
     const nextEntry =
       engineState.nextIndex >= 0 ? queueEntries[engineState.nextIndex] : undefined;
 
+    // Lorsque les stems du moteur Python (duels) gèrent la transition, l'ancien garde-fou
+    // TypeScript `/v1/feedback/predict` ne doit jamais forcer un repli JS.
+    if (
+      duelStatus?.stemsAvailable ||
+      stemsPrepState === 'preparing' ||
+      stemsPrepState === 'ready'
+    ) {
+      return;
+    }
+
     // Le score distant est un garde-fou, jamais une dépendance au démarrage :
     // le plan TypeScript existe déjà et l'audio peut continuer hors-ligne.
     if (
@@ -399,6 +403,7 @@ export function App() {
   }, [
     audioIntelligenceClient,
     backendModelReady,
+    duelStatus?.stemsAvailable,
     engine,
     engineState.currentIndex,
     engineState.nextIndex,
@@ -406,6 +411,7 @@ export function App() {
     engineState.nextLockedStrategy,
     engineState.transition,
     queueEntries,
+    stemsPrepState,
   ]);
 
   useEffect(() => {
@@ -460,7 +466,7 @@ export function App() {
         return audioIntelligenceClient.renderPreview(blobA, blobB, {
           fileNameA: currentEntry.asset.fileName,
           fileNameB: nextEntry.asset.fileName,
-          bars: 8,
+          bars: 12,
           maxStretch: 0.08,
           useStems: true,
           signal: controller.signal,
@@ -476,25 +482,27 @@ export function App() {
         if (liveCurrent?.itemId !== currentEntry.itemId || liveNext?.itemId !== nextEntry.itemId) {
           return;
         }
-        if (preview.transitionPlan) {
+        const hasStemsBridge =
+          preview.bridgeStartASec !== null &&
+          preview.bridgeResumeBSec !== null &&
+          preview.bridgeDurationSec !== null;
+        if (hasStemsBridge && preview.transitionPlan) {
           engine.setAuthoritativeAiPlan(
             preview.transitionPlan,
             currentEntry.itemId,
             nextEntry.itemId
           );
+        } else {
+          engine.clearAuthoritativeAiPlan();
         }
-        if (
-          preview.bridgeStartASec !== null &&
-          preview.bridgeResumeBSec !== null &&
-          preview.bridgeDurationSec !== null
-        ) {
+        if (hasStemsBridge) {
           const bridgePayload: StemsBridgePayload = {
             fromItemId: currentEntry.itemId,
             toItemId: nextEntry.itemId,
             wavUrl: preview.previewUrl,
-            startASec: preview.bridgeStartASec,
-            resumeBSec: preview.bridgeResumeBSec,
-            durationSec: preview.bridgeDurationSec,
+            startASec: preview.bridgeStartASec!,
+            resumeBSec: preview.bridgeResumeBSec!,
+            durationSec: preview.bridgeDurationSec!,
           };
           prewarmedBridgesRef.current.set(pairKey, bridgePayload);
           const loaded = await engine.setStemsBridge(bridgePayload);
@@ -522,7 +530,7 @@ export function App() {
                       ? audioIntelligenceClient.renderPreview(b1, b2, {
                           fileNameA: nextEntry.asset.fileName,
                           fileNameB: afterEntry.asset.fileName,
-                          bars: 8,
+                          bars: 12,
                           maxStretch: 0.08,
                           useStems: true,
                         })
@@ -608,7 +616,6 @@ export function App() {
 
     setIsGeneratingDuel(true);
     setActiveDuel(null);
-    setLastDuelReveal(null);
     setGlobalError(null);
     try {
       const [blobA, blobB] = await Promise.all([
@@ -643,12 +650,6 @@ export function App() {
       try {
         const status = await audioIntelligenceClient.voteDuel(activeDuel, winner);
         setDuelStatus(status);
-        setLastDuelReveal({
-          pair: activeDuel.pair,
-          winner,
-          descriptionA: activeDuel.descriptionA,
-          descriptionB: activeDuel.descriptionB,
-        });
         setActiveDuel(null);
       } catch (error) {
         setGlobalError(
@@ -1191,8 +1192,6 @@ export function App() {
           onGenerateDuel={() => void handleGenerateDuel()}
           onVoteDuel={(winner) => void handleVoteDuel(winner)}
           activeDuel={activeDuel}
-          lastDuelReveal={lastDuelReveal}
-          onDismissDuelReveal={() => setLastDuelReveal(null)}
           duelStatus={duelStatus}
           isGeneratingDuel={isGeneratingDuel}
           isVotingDuel={isVotingDuel}

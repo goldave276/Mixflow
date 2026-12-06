@@ -11,12 +11,13 @@ Ce fichier est le contrat de travail du projet. Toute nouvelle modification doit
 - Après chaque changement : `npm run typecheck`, `npm test`, puis mise à jour de `progression.md`.
 - Ne pas ajouter une nouvelle pile sans besoin mesuré ; la réorientation explicite vers Python/FastAPI/audio IA constitue désormais ce besoin et doit rester séparée du lecteur offline.
 
-## État de référence audité le 28/11/2026
+## État de référence audité le 06/12/2026
 
 - TypeScript : OK (`npm run typecheck`).
-- Tests : OK, 20 fichiers / 119 tests (`npm test`).
-- Architecture actuelle : React + TypeScript + Vite, Web Audio API, Workers, OPFS avec fallback IndexedDB.
-- Le moteur AutoMix a été corrigé : provenance des analyses, fallback neutre, exécution des chorégraphies et anti-répétition.
+- Tests frontend : OK, 24 fichiers / 136 tests (`npm test`).
+- Tests backend Python : OK, 28 tests (`python -m unittest discover -s tests -v`).
+- Architecture actuelle : React + TypeScript + Vite (Web Audio + OPFS/IndexedDB) connecté au moteur stems Python (`Demucs htdemucs` + `librubberband` + `StemPolicyModel` 456 exp. / `BradleyTerryTasteModel` 32 duels).
+- Feuille de route suivante : Phase 11 (transitions longues ≥ 20 mesures inspirées de `duel_2` / `duel_33`, auto-ordre BPM+Camelot+énergie, puis frontend léger 100 % stems backend).
 
 ## Priorité immédiate — fermer les fondations produit
 
@@ -89,6 +90,17 @@ Ce fichier est le contrat de travail du projet. Toute nouvelle modification doit
 - [x] Raccourcis clavier, préférences, statistiques et historique. *(raccourcis clavier `Espace`, `S`, `←/→`, `Shift+←/→`, `↑/↓`, `M` + timeline clavier + préférences persistées implémentés et testés ; stats/historique non retenus pour la v1.0 minimaliste)*
 - [x] Export/import de playlists. *(export JSON `mixflow-playlist` v1 + import JSON/M3U avec résolution en cascade `assetId` → `fileName` → `titre+artiste`, module pur `playlistPortability.ts` testé)*
 - [x] QA navigateur, PWA/offline, accessibilité et packaging. *(`sw.js` v2 Network-First HTML / Cache-First assets + `event.waitUntil`, `manifest.webmanifest` complété, `id`/`name` sur tous les formulaires, build `vite preview` vérifié dans Chrome : 0 erreur, 0 warning, 0 issue DevTools)*
+
+### Phase 11 — Moteur Stems Long Format (≥ 20 mesures) & Frontend Léger
+
+- [x] **Moteur stems & calage rythmique** : time-stretch stéréo haute fidélité (`ffmpeg librubberband`), verrouillage de phase multi-bandes avec micro-calage post-stretch, compatibilité harmonique Camelot (`harmony.py`), `StemPolicyModel` (456 exp.) + `BradleyTerryTasteModel` (32 duels) avec contrainte de bon sens et pénalités `rhythm` / `bass` / `loudness`.
+- [x] **Parité MixFlow Live ↔ Duels** : compensation d'offset d'entrée et pré-démarrage muet du deck B avec glissement doux `playbackRate` dans `dualDeckEngine.ts`, pré-rendu 12 mesures dans `App.tsx`, isolation de l'ancien garde-fou `/v1/feedback/predict`, badge explicite `Mix · Stems (Duels)` / `Mix · Secours`, et alignement de `_try_render_stem_preview` sur `_generate_duel_sync` dans `backend/app/main.py`.
+- [ ] **11A — Références `duel_2` & `duel_33`** : disséquer techniquement *Asake - Gratitude → Bella Shmurda - Cash App* (`duel_2`) et *Davido - Be There Still → Toofan, Patoranking - Ma Girl* (`duel_33`) pour en extraire le cahier des charges chiffré (propreté voix/basses/drums, énergie et groove continus).
+- [ ] **11A — Transitions longues adaptatives (≥ 20 mesures)** : passer à un plancher de **20 mesures** (~40–45 s) et jusqu'à 24–36+ mesures (~50 s à 1 min 30) sur les titres longs, avec plafond proportionnel sûr sur les titres courts.
+- [ ] **11A — Verrouillage long & phrases musicales** : contrôler la stabilité de tempo sur toute la fenêtre longue (début / milieu / fin) et caler les échanges par blocs de 4/8 mesures avec dialogue vocal propre sans collision.
+- [ ] **11A — Scoring Auto-ordre intelligent** : scorer et trier les paires par compatibilité `(BPM + roue de Camelot + énergie)` pour alimenter le réordonnancement automatique activable.
+- [ ] **11B — Frontend léger 100 % Backend Stems** : supprimer l'ancien bot TypeScript (`src/audio/engine/`, `autoMixBot.ts`, analyse MIR JS à l'import) au profit d'un lecteur léger (`A → Pont WAV Python → B`) tout en conservant OPFS/IndexedDB et les playlists utilisateur.
+- [ ] **11B — Contrôle Auto-ordre & pré-calcul anticipé** : exposer le toggle **Auto-ordre intelligent** (tout en gardant l'ordre manuel possible) et pré-calculer les ponts stems longs dès le début de lecture.
 
 ## Definition of Done globale
 

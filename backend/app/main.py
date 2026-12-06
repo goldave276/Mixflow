@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import random
 import tempfile
 from uuid import uuid4
 from pathlib import Path
@@ -23,12 +22,10 @@ from .self_play import (
     BradleyTerryTasteModel,
     StemPolicyModel,
     evaluate_candidate,
-    load_recent_signatures,
     record_duel,
-    record_recent_signature,
     search_best_transition,
 )
-from .stem_mix import StemAction, action_signature, describe_stem_action
+from .stem_mix import StemAction
 from .stems import STEM_NAMES, StemUnavailable, separate_window, stems_available
 from .transition_lab import LAB_SR, LabError, mix_baseline, prepare_pair
 from .transition_learning import TransitionPreferenceModel
@@ -188,6 +185,7 @@ async def render_preview_endpoint(
                     temp_b,
                     output_path,
                     bars,
+                    max_stretch,
                 )
             else:
                 stem_fallback_reason = "Environnement stems indisponible"
@@ -397,7 +395,9 @@ def _try_render_stem_preview(
     path_b: Path,
     output_path: Path,
     bars: int,
+    max_stretch: float = 0.08,
 ) -> tuple[PreviewReport | None, str | None]:
+    del max_stretch
     try:
         pair = prepare_pair(
             path_a,
@@ -415,20 +415,26 @@ def _try_render_stem_preview(
         stems_a[name], stems_b[name] = pair.place(raw_a[name], pair.stretch_b(raw_b[name]))
     policy = StemPolicyModel.load()
     taste = BradleyTerryTasteModel.load()
-    recent = load_recent_signatures()
+    critic = _load_critic()
     best, ranked = search_best_transition(
         pair,
         stems_a,
         stems_b,
-        _load_critic(),
+        critic,
         policy=policy,
         taste_model=taste,
-        n_candidates=10,
-        seed=random.randint(1, 2**31 - 1),
-        originality=0.55,
-        recent_signatures=recent,
+        n_candidates=12,
+        originality=0.0,
     )
-    record_recent_signature(action_signature(best.action))
+    clean = [
+        cand for cand in ranked
+        if cand.report.scores["rhythm"] >= 0.65
+        and cand.report.scores["bass"] >= 0.65
+        and cand.report.scores["loudness"] >= 0.65
+        and cand.plan.vocal_overlap <= 0.02
+    ]
+    if clean:
+        best = clean[0]
     output_path.parent.mkdir(parents=True, exist_ok=True)
     sf.write(output_path, best.mix.T, LAB_SR, subtype="PCM_16")
     _prune_old_previews(output_path.parent)
@@ -449,7 +455,7 @@ def _try_render_stem_preview(
         "vocal_collision_probability": round(float(max(0.0, min(1.0, best.plan.vocal_overlap))), 3),
         "reason": (
             f"IA unifiée (stems + Policy {policy.experience_count} exp. "
-            f"+ Goût {taste.duel_count} duels) · {describe_stem_action(best.action)}"
+            f"+ Goût {taste.duel_count} duels)"
         ),
         "actions": [],
     }
@@ -503,65 +509,13 @@ def _generate_duel_sync(
             stems_b = {}
             for name in STEM_NAMES:
                 stems_a[name], stems_b[name] = pair.place(raw_a[name], pair.stretch_b(raw_b[name]))
-            recent = load_recent_signatures()
             best, ranked = search_best_transition(
-                pair,
-                stems_a,
-                stems_b,
-                critic,
-                policy=policy,
-                taste_model=taste,
-                n_candidates=14,
-                seed=random.randint(1, 2**31 - 1),
-                originality=1.0,
-                recent_signatures=recent,
+                pair, stems_a, stems_b, critic, policy=policy, taste_model=taste, n_candidates=6
             )
-
-            def _style_bucket(cand: object) -> str:
-                act = cand.action  # type: ignore[attr-defined]
-                if act.quantized_loop_beats > 0:
-                    return "loop"
-                if act.filter_sweep > 0.45:
-                    return "hpf_drop"
-                if act.filter_sweep < -0.45:
-                    return "lpf_open"
-                if act.vocal_echo > 0.45:
-                    return "echo_wash"
-                if act.bass_swap_width <= 0.75:
-                    return "bass_cut"
-                return "smooth"
-
-            sig_counts: dict[str, int] = {}
-            for s in recent:
-                sig_counts[s] = sig_counts.get(s, 0) + 1
-            fresh_pool = [
-                cand for cand in ranked if sig_counts.get(action_signature(cand.action), 0) < 2
-            ]
-            candidate_pool = fresh_pool if len(fresh_pool) >= 2 else ranked
-
-            by_bucket: dict[str, object] = {}
-            for cand in candidate_pool:
-                bucket = _style_bucket(cand)
-                if bucket not in by_bucket:
-                    by_bucket[bucket] = cand
-
-            if len(by_bucket) >= 2:
-                bucket_list = list(by_bucket.values())
-                first = random.choice(bucket_list[:2])
-                remaining = [c for c in bucket_list[:4] if c is not first] or [
-                    c for c in bucket_list if c is not first
-                ]
-                second = random.choice(remaining)
-            else:
-                first = candidate_pool[0]
-                second = candidate_pool[min(len(candidate_pool) - 1, max(1, len(candidate_pool) // 2))]
-
-            opt_a, opt_b = (second, first) if random.random() < 0.5 else (first, second)
-            record_recent_signature(action_signature(opt_a.action))  # type: ignore[attr-defined]
-            record_recent_signature(action_signature(opt_b.action))  # type: ignore[attr-defined]
+            challenger = ranked[min(len(ranked) - 1, max(1, len(ranked) // 2))]
             out_a.parent.mkdir(parents=True, exist_ok=True)
-            sf.write(out_a, opt_a.mix.T, LAB_SR, subtype="PCM_16")  # type: ignore[attr-defined]
-            sf.write(out_b, opt_b.mix.T, LAB_SR, subtype="PCM_16")  # type: ignore[attr-defined]
+            sf.write(out_a, best.mix.T, LAB_SR, subtype="PCM_16")
+            sf.write(out_b, challenger.mix.T, LAB_SR, subtype="PCM_16")
             mode = "stems"
             return DuelGenerateResponse(
                 duel_id=duel_id,
@@ -569,14 +523,12 @@ def _generate_duel_sync(
                 mode="stems",
                 preview_a_url=f"/v1/previews/{id_a}",
                 preview_b_url=f"/v1/previews/{id_b}",
-                score_a=round(opt_a.total_score, 4),  # type: ignore[attr-defined]
-                score_b=round(opt_b.total_score, 4),  # type: ignore[attr-defined]
-                vocal_overlap_a=round(opt_a.plan.vocal_overlap, 4),  # type: ignore[attr-defined]
-                vocal_overlap_b=round(opt_b.plan.vocal_overlap, 4),  # type: ignore[attr-defined]
-                features_a=opt_a.outcome_features,  # type: ignore[attr-defined]
-                features_b=opt_b.outcome_features,  # type: ignore[attr-defined]
-                description_a=describe_stem_action(opt_a.action),  # type: ignore[attr-defined]
-                description_b=describe_stem_action(opt_b.action),  # type: ignore[attr-defined]
+                score_a=round(best.total_score, 4),
+                score_b=round(challenger.total_score, 4),
+                vocal_overlap_a=round(best.plan.vocal_overlap, 4),
+                vocal_overlap_b=round(challenger.plan.vocal_overlap, 4),
+                features_a=best.outcome_features,
+                features_b=challenger.outcome_features,
             )
         except StemUnavailable:
             pass
@@ -604,8 +556,6 @@ def _generate_duel_sync(
         vocal_overlap_b=0.0,
         features_a=feat_a,
         features_b=feat_b,
-        description_a="Mix stéréo (bass swap)",
-        description_b="Mix stéréo (fondu)",
     )
 
 
