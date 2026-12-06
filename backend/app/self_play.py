@@ -19,46 +19,23 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import librosa
 import numpy as np
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.preprocessing import StandardScaler
 
 from .config import settings
 from .critic import CriticReport, TransitionCritic
-from .stem_mix import StemAction, StemPlan, action_signature, build_stem_plan, mix_stems
+from .harmony import harmonic_compatibility
+from .stem_mix import StemAction, StemPlan, build_stem_plan, mix_stems, plan_stem_transition
 from .transition_lab import LAB_SR, PairWindows
 
 MIN_DUELS_FOR_TASTE = 3
 MIN_EXPERIENCES_FOR_POLICY = 4
-RECENT_HISTORY_WINDOW = 24
 
 DUELS_PATH = settings.transition_model_path.with_name("transition_duels.jsonl")
 TASTE_MODEL_PATH = settings.transition_model_path.with_name("taste_model.json")
 EXPERIENCES_PATH = settings.transition_model_path.with_name("self_play_experiences.jsonl")
 POLICY_MODEL_PATH = settings.transition_model_path.with_name("stem_policy.json")
-RECENT_SIGNATURES_PATH = settings.transition_model_path.with_name("recent_transition_signatures.json")
-
-
-def load_recent_signatures(path: Path = RECENT_SIGNATURES_PATH) -> list[str]:
-    """Charge l'historique glissant des dernières signatures de transitions."""
-    if not path.is_file():
-        return []
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    if not isinstance(data, list):
-        return []
-    return [str(item) for item in data if isinstance(item, str)][-RECENT_HISTORY_WINDOW:]
-
-
-def record_recent_signature(signature: str, path: Path = RECENT_SIGNATURES_PATH) -> list[str]:
-    """Ajoute une signature à l'historique glissant (max `RECENT_HISTORY_WINDOW`)."""
-    history = [*load_recent_signatures(path), signature][-RECENT_HISTORY_WINDOW:]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8")
-    return history
 
 
 def _stem_rms(stem: np.ndarray, start: int, end: int) -> float:
@@ -78,37 +55,12 @@ def _active_ratio(stem: np.ndarray, start: int, end: int, threshold: float = 0.0
     return float(np.mean(rms > threshold))
 
 
-def _harmonic_compatibility(
-    pair: PairWindows,
-    stems_a: dict[str, np.ndarray],
-    stems_b: dict[str, np.ndarray],
-) -> float:
-    """Similarité cosinus (0..1) des profils harmoniques (chroma) de `other` sur la transition."""
-    start = max(0, pair.lead_n)
-    end = min(stems_a["other"].shape[1], stems_b["other"].shape[1], pair.lead_n + pair.trans_n)
-    if end - start < 2048:
-        return 0.5
-    seg_a = np.mean(stems_a["other"][:, start:end], axis=0).astype(np.float32)
-    seg_b = np.mean(stems_b["other"][:, start:end], axis=0).astype(np.float32)
-    rms_a = float(np.sqrt(np.mean(seg_a.astype(np.float64) ** 2)))
-    rms_b = float(np.sqrt(np.mean(seg_b.astype(np.float64) ** 2)))
-    if rms_a < 1e-4 or rms_b < 1e-4:
-        return 0.5
-    chroma_a = np.mean(librosa.feature.chroma_stft(y=seg_a, sr=pair.sr), axis=1)
-    chroma_b = np.mean(librosa.feature.chroma_stft(y=seg_b, sr=pair.sr), axis=1)
-    norm_a = float(np.linalg.norm(chroma_a))
-    norm_b = float(np.linalg.norm(chroma_b))
-    if norm_a < 1e-8 or norm_b < 1e-8:
-        return 0.5
-    return float(np.clip(np.dot(chroma_a, chroma_b) / (norm_a * norm_b), 0.0, 1.0))
-
-
 def extract_pair_features(
     pair: PairWindows,
     stems_a: dict[str, np.ndarray],
     stems_b: dict[str, np.ndarray],
 ) -> list[float]:
-    """11 descripteurs scalaires de la paire (A, B) sur la fenêtre de transition."""
+    """10 descripteurs scalaires de la paire (A, B) sur la fenêtre de transition."""
     start = pair.lead_n
     end = pair.lead_n + pair.trans_n
     bpm_a = 60.0 / max(pair.period_a, 1e-3)
@@ -123,15 +75,7 @@ def extract_pair_features(
         round(_stem_rms(stems_b["drums"], start, end), 5),
         round(_stem_rms(stems_a["other"], start, end), 5),
         round(_stem_rms(stems_b["other"], start, end), 5),
-        round(_harmonic_compatibility(pair, stems_a, stems_b), 5),
     ]
-
-
-def _pad_vector(values: list[float], target_len: int, fill: float = 0.0) -> np.ndarray:
-    arr = np.asarray(values, dtype=np.float64).reshape(-1)
-    if arr.size >= target_len:
-        return arr[:target_len]
-    return np.concatenate([arr, np.full(target_len - arr.size, fill, dtype=np.float64)])
 
 
 def extract_outcome_features(
@@ -139,7 +83,7 @@ def extract_outcome_features(
     report: CriticReport,
     action: StemAction,
 ) -> list[float]:
-    """17 descripteurs scalaires d'une transition rendue (pour le modèle de goût)."""
+    """14 descripteurs scalaires d'une transition rendue (pour le modèle de goût)."""
     return [
         round(float(plan.vocal_overlap), 5),
         round(float(report.scores["rhythm"]), 5),
@@ -169,35 +113,35 @@ def evaluate_candidate(
     action: StemAction,
     critic: TransitionCritic,
     taste_model: "BradleyTerryTasteModel | None" = None,
-    *,
-    harmonic_compat: float | None = None,
+    harmony_score: float | None = None,
 ) -> CandidateResult:
     """Rend une action sur les stems et la note via l'Oreille interne + modèle de goût."""
     clamped = action.clamped()
-    plan = build_stem_plan(pair, stems_a, stems_b, clamped)
+    plan = build_stem_plan(pair, stems_a, stems_b, clamped, harmony_score=harmony_score)
     mix = mix_stems(stems_a, stems_b, plan)
     report = critic.score(mix, pair.sr)
     outcome = extract_outcome_features(plan, report, clamped)
     taste = taste_model.score(outcome) if taste_model is not None else 0.5
-    harm = _harmonic_compatibility(pair, stems_a, stems_b) if harmonic_compat is None else float(harmonic_compat)
 
     vocal_score = float(np.clip(1.0 - plan.vocal_overlap * 5.0, 0.0, 1.0))
-    # Pénalité dure en cas de clipping ou de trou de volume manifeste.
+    # Pénalité dure en cas de clipping, dérive rythmique, collision de basses ou trou de volume.
     safety_penalty = 0.0
     if report.scores["headroom"] < 0.7:
         safety_penalty += 0.35
-    if report.scores["loudness"] < 0.3:
+    if report.scores["rhythm"] < 0.55:
+        safety_penalty += 0.35
+    if report.scores["loudness"] < 0.5:
+        safety_penalty += 0.20
+    if report.scores["bass"] < 0.35:
         safety_penalty += 0.25
 
-    clash_penalty = 0.0
-    if harm < 0.65 and clamped.other_overlap > 0.35:
-        filter_relief = 0.5 if abs(clamped.filter_sweep) >= 0.45 else 1.0
-        clash_penalty = (0.65 - harm) * (clamped.other_overlap - 0.35) * 0.25 * filter_relief
-
-    if taste_model is not None and taste_model.ready:
-        total = 0.40 * report.overall + 0.30 * vocal_score + 0.30 * taste - safety_penalty - clash_penalty
-    else:
-        total = 0.45 * report.overall + 0.35 * vocal_score + 0.20 * taste - safety_penalty - clash_penalty
+    total = (
+        0.45 * report.overall
+        + 0.35 * vocal_score
+        + 0.20 * taste
+        - safety_penalty
+        - 0.22 * plan.vocal_boundary_cost
+    )
     return CandidateResult(
         action=clamped,
         plan=plan,
@@ -229,12 +173,8 @@ class BradleyTerryTasteModel:
             self.coef = None
             return False
 
-        target_dim = max(
-            max((len(d["features_a"]) for d in usable), default=17),
-            max((len(d["features_b"]) for d in usable), default=17),
-        )
-        all_fa = [_pad_vector(d["features_a"], target_dim) for d in usable]
-        all_fb = [_pad_vector(d["features_b"], target_dim) for d in usable]
+        all_fa = [np.asarray(d["features_a"], dtype=np.float64) for d in usable]
+        all_fb = [np.asarray(d["features_b"], dtype=np.float64) for d in usable]
         scaler = StandardScaler(with_mean=True, with_std=True)
         scaler.fit(np.vstack(all_fa + all_fb))
         scale = np.maximum(scaler.scale_, 0.05)
@@ -262,9 +202,13 @@ class BradleyTerryTasteModel:
     def score(self, outcome_features: list[float]) -> float:
         if not self.ready or self.coef is None or self.mean is None or self.scale is None:
             return 0.5
-        vec = _pad_vector(outcome_features, self.coef.size)
-        x = (vec - self.mean) / self.scale
-        logit = float(np.clip(np.dot(self.coef, x), -12.0, 12.0))
+        coef = self.coef.copy()
+        # Contrainte de bon sens physique : le modèle de goût ne doit jamais récompenser
+        # une collision vocale (indice 0) ni pénaliser la stabilité rythmique/technique (1..5).
+        coef[0] = min(0.0, coef[0])
+        coef[1:6] = np.maximum(0.0, coef[1:6])
+        x = (np.asarray(outcome_features, dtype=np.float64) - self.mean) / self.scale
+        logit = float(np.clip(np.dot(coef, x), -12.0, 12.0))
         return float(1.0 / (1.0 + np.exp(-logit)))
 
     def save(self, path: Path = TASTE_MODEL_PATH) -> None:
@@ -312,38 +256,24 @@ class StemPolicyModel:
         if len(experiences) < MIN_EXPERIENCES_FOR_POLICY:
             self.coef = None
             return False
-        x = np.vstack([_pad_vector(e["pair_features"], 11, fill=0.5) for e in experiences])
-        y = np.vstack([_pad_vector(e["action"], 11) for e in experiences])
+        x = np.asarray([e["pair_features"] for e in experiences], dtype=np.float64)
+        y = np.asarray([e["action"] for e in experiences], dtype=np.float64)
         weights = np.asarray([max(0.1, float(e.get("score", 0.5))) for e in experiences], dtype=np.float64)
 
         scaler = StandardScaler()
         x_scaled = scaler.fit_transform(x)
-        reg_core = Ridge(alpha=2.0)
-        reg_core.fit(x_scaled, y[:, :8], sample_weight=weights)
-
-        # Entraîne les 3 têtes FX (filtre, écho, boucle) uniquement sur les expériences 11D
-        # afin d'éviter la dilution vers 0 par les anciennes expériences 8D.
-        mask_11d = np.asarray([len(e.get("action", [])) >= 11 for e in experiences], dtype=bool)
-        if int(np.sum(mask_11d)) >= MIN_EXPERIENCES_FOR_POLICY:
-            reg_fx = Ridge(alpha=2.0)
-            reg_fx.fit(x_scaled[mask_11d], y[mask_11d, 8:11], sample_weight=weights[mask_11d])
-            fx_coef = reg_fx.coef_
-            fx_intercept = reg_fx.intercept_
-        else:
-            fx_coef = np.zeros((3, x_scaled.shape[1]), dtype=np.float64)
-            fx_intercept = np.zeros(3, dtype=np.float64)
-
+        reg = Ridge(alpha=2.0)
+        reg.fit(x_scaled, y, sample_weight=weights)
         self.mean = scaler.mean_
         self.scale = np.where(scaler.scale_ > 1e-8, scaler.scale_, 1.0)
-        self.coef = np.vstack([reg_core.coef_, fx_coef])
-        self.intercept = np.concatenate([reg_core.intercept_, fx_intercept])
+        self.coef = reg.coef_
+        self.intercept = reg.intercept_
         return True
 
     def predict(self, pair_features: list[float]) -> StemAction:
         if not self.ready or self.coef is None or self.intercept is None or self.mean is None or self.scale is None:
             return StemAction()
-        vec = _pad_vector(pair_features, self.mean.size, fill=0.5)
-        x = (vec - self.mean) / self.scale
+        x = (np.asarray(pair_features, dtype=np.float64) - self.mean) / self.scale
         raw = self.coef @ x + self.intercept
         return StemAction.from_vector(raw)
 
@@ -386,132 +316,62 @@ def search_best_transition(
     n_candidates: int = 16,
     seed: int = 42,
     originality: float = 0.0,
-    recent_signatures: list[str] | None = None,
 ) -> tuple[CandidateResult, list[CandidateResult]]:
-    """Explore des variations autour de la Policy, bannit toute recette déjà vue 2 fois et garde le meilleur résultat."""
+    """Explore des variations autour de la Policy et garde le meilleur résultat."""
     pair_features = extract_pair_features(pair, stems_a, stems_b)
     center = policy.predict(pair_features) if policy is not None else StemAction()
+    vocal_plan = plan_stem_transition(pair, stems_a, stems_b)
+    anchor_a_out = float(np.clip(vocal_plan.a_vocal_out_beat / float(max(1, pair.trans_beats)), 0.125, 1.0))
+    anchor_b_in = float(np.clip(vocal_plan.b_vocal_in_beat / float(max(1, pair.trans_beats)), 0.0, 0.875))
     center_vec = center.to_vector()
-    noise_scales = np.asarray(
-        [0.15, 1.5, 0.15, 1.2, 0.25, 0.25, 0.25, 1.2, 0.45, 0.35, 1.5],
-        dtype=np.float64,
-    )
-    explore_mult = 1.0 + max(0.0, float(originality)) * 0.6
-    low_bounds = np.asarray([0.25, 1.0, 0.25, 0.25, 0.25, 0.125, 0.0, 1.0, -1.0, 0.0, 0.0], dtype=np.float64)
-    high_bounds = np.asarray([0.75, 8.0, 0.75, 6.0, 1.0, 1.0, 0.875, 6.0, 1.0, 1.0, 8.0], dtype=np.float64)
+    anchor_vec = center_vec.copy()
+    anchor_vec[5] = anchor_a_out
+    anchor_vec[6] = anchor_b_in
+    if pair.trans_beats >= 40:
+        anchor_vec[7] = max(anchor_vec[7], 6.5)
 
-    counts: dict[str, int] = {}
-    if recent_signatures:
-        for sig in recent_signatures:
-            counts[sig] = counts.get(sig, 0) + 1
-    last_sig = recent_signatures[-1] if recent_signatures else None
+    noise_scales = np.asarray([0.15, 1.5, 0.15, 1.2, 0.25, 0.25, 0.25, 1.6], dtype=np.float64)
+    explore_mult = 1.0 + max(0.0, float(originality)) * 0.6
+    low_bounds = np.asarray([0.25, 4.0, 0.25, 2.0, 0.25, 0.125, 0.0, 2.0], dtype=np.float64)
+    high_bounds = np.asarray([0.75, 8.0, 0.75, 6.0, 1.0, 1.0, 0.875, 10.0], dtype=np.float64)
 
     rng = np.random.default_rng(seed)
-    actions: list[StemAction] = [center]
-    if originality >= 0.25 and n_candidates >= 4:
-        loop_choice = float(rng.choice([2.0, 4.0, 8.0]))
-        actions.extend(
-            [
-                # Club HPF Drop + Echo Wash (varié à chaque tirage)
-                StemAction(
-                    drums_swap_pos=0.5 + float(rng.uniform(-0.08, 0.08)),
-                    drums_swap_width=1.0,
-                    bass_swap_pos=0.5 + float(rng.uniform(-0.08, 0.08)),
-                    bass_swap_width=0.25,
-                    other_overlap=0.45,
-                    a_vocal_out_pos=0.5,
-                    b_vocal_in_pos=0.5,
-                    vocal_ramp_beats=1.5,
-                    filter_sweep=0.85 + float(rng.uniform(-0.12, 0.12)),
-                    vocal_echo=0.70 + float(rng.uniform(-0.12, 0.12)),
-                    loop_out_beats=0.0,
-                ).clamped(),
-                # LPF Opening + Crisp Bass Swap (varié à chaque tirage)
-                StemAction(
-                    drums_swap_pos=0.5 + float(rng.uniform(-0.08, 0.08)),
-                    drums_swap_width=2.0,
-                    bass_swap_pos=0.5 + float(rng.uniform(-0.08, 0.08)),
-                    bass_swap_width=0.5,
-                    other_overlap=0.75,
-                    a_vocal_out_pos=0.5,
-                    b_vocal_in_pos=0.375,
-                    vocal_ramp_beats=2.0,
-                    filter_sweep=-0.80 + float(rng.uniform(-0.12, 0.12)),
-                    vocal_echo=0.35 + float(rng.uniform(-0.12, 0.12)),
-                    loop_out_beats=0.0,
-                ).clamped(),
-                # Tension Loop + HPF Cut (boucle 2/4/8t variée à chaque tirage)
-                StemAction(
-                    drums_swap_pos=0.625 + float(rng.uniform(-0.08, 0.08)),
-                    drums_swap_width=1.0,
-                    bass_swap_pos=0.625 + float(rng.uniform(-0.08, 0.08)),
-                    bass_swap_width=0.25,
-                    other_overlap=0.40,
-                    a_vocal_out_pos=0.5,
-                    b_vocal_in_pos=0.625,
-                    vocal_ramp_beats=1.5,
-                    filter_sweep=0.88 + float(rng.uniform(-0.12, 0.12)),
-                    vocal_echo=0.60 + float(rng.uniform(-0.12, 0.12)),
-                    loop_out_beats=loop_choice,
-                ).clamped(),
-            ]
-        )
-    idx = 0
-    while len(actions) < max(1, n_candidates):
-        force_novel_uniform = (recent_signatures is not None and idx % 2 == 0) or (
-            originality > 0.0 and idx % 3 == 2
-        )
-        if force_novel_uniform:
-            # Exploration créative sur tout l'espace valide en évitant les signatures déjà vues >= 2 fois.
-            chosen_act = StemAction.from_vector(rng.uniform(low_bounds, high_bounds))
-            for _ in range(12):
-                cand_act = StemAction.from_vector(rng.uniform(low_bounds, high_bounds))
-                chosen_act = cand_act
-                if counts.get(action_signature(cand_act), 0) < 2:
-                    break
-            actions.append(chosen_act)
+    harmony_score = None
+    other_a = stems_a["other"][:, pair.lead_n : pair.lead_n + pair.trans_n]
+    other_b = stems_b["other"][:, pair.lead_n : pair.lead_n + pair.trans_n]
+    if other_a.shape[1] >= 2048 and other_b.shape[1] >= 2048 and float(np.max(np.abs(other_a))) > 1e-4 and float(np.max(np.abs(other_b))) > 1e-4:
+        harmony_score = harmonic_compatibility(other_a, other_b, pair.sr)[0]
+    actions: list[StemAction] = [StemAction.from_vector(anchor_vec), center]
+    for idx in range(max(0, n_candidates - 2)):
+        if originality > 0.0 and idx % 3 == 2:
+            # Exploration créative en gardant les échanges drums/basse groupés (sans trou rythmique).
+            sample = rng.uniform(low_bounds, high_bounds)
+            sample[0] = float(np.clip(sample[0], 0.35, 0.68))
+            sample[2] = float(np.clip(sample[0] + rng.uniform(-0.14, 0.14), 0.32, 0.70))
+            sample[3] = float(np.clip(sample[3], 2.0, 4.0))
+            if idx % 2 == 0:
+                sample[5] = float(np.clip(anchor_a_out + rng.normal(0.0, 0.06), 0.125, 1.0))
+                sample[6] = float(np.clip(anchor_b_in + rng.normal(0.0, 0.06), 0.0, 0.875))
         else:
             if idx % 5 == 4:
                 # Redémarrage diversifié pour éviter de s'enfermer dans un optimum local.
                 base = StemAction().to_vector()
                 scale = noise_scales * 1.4 * explore_mult
+            elif idx % 2 == 0:
+                base = anchor_vec
+                scale = noise_scales * np.asarray([1.0, 1.0, 1.0, 1.0, 1.0, 0.3, 0.3, 0.8]) * explore_mult
             else:
                 base = center_vec
                 scale = noise_scales * explore_mult
             sample = base + rng.normal(0.0, scale)
-            actions.append(StemAction.from_vector(sample))
-        idx += 1
+        actions.append(StemAction.from_vector(sample))
     actions = actions[: max(1, n_candidates)]
 
-    def _novelty_delta(act: StemAction) -> float:
-        if not counts:
-            return 0.0
-        sig = action_signature(act)
-        c = counts.get(sig, 0)
-        if c >= 2:
-            return -1.0
-        if sig == last_sig:
-            return -0.08
-        if c == 0:
-            return 0.04
-        return 0.0
-
     evaluated = [
-        evaluate_candidate(
-            pair,
-            stems_a,
-            stems_b,
-            act,
-            critic,
-            taste_model,
-            harmonic_compat=pair_features[-1],
-        )
+        evaluate_candidate(pair, stems_a, stems_b, act, critic, taste_model, harmony_score=harmony_score)
         for act in actions
     ]
-    evaluated.sort(
-        key=lambda item: item.total_score + _novelty_delta(item.action),
-        reverse=True,
-    )
+    evaluated.sort(key=lambda item: item.total_score, reverse=True)
     return evaluated[0], evaluated
 
 

@@ -238,6 +238,15 @@ export class DualDeckEngine {
   private stemsBridgeGain: GainNode | null = null;
   private stemsBridgeActive = false;
   private stemsBridgeHandedOffB = false;
+  private stemsBridgePreStartedB = false;
+  private stemsBridgeHandoffCtxTime = 0;
+  private stemsBridgeRate = 1;
+  private postBridgeRateGlide: {
+    readonly deckId: DeckId;
+    readonly fromRate: number;
+    readonly startCtxTime: number;
+    readonly durationSec: number;
+  } | null = null;
 
   private rafId: number | null = null;
   private lastEmitMs = 0;
@@ -706,14 +715,17 @@ export class DualDeckEngine {
       return;
     }
 
+    const matchingBridge = this.hasMatchingStemsBridge(activeDeck.entry.itemId, nextEntry.itemId);
     if (
-      !this.nextForceSafe &&
-      !this.nextLockedStrategy &&
       this.authoritativePlan &&
       this.authoritativePlan.fromItemId === activeDeck.entry.itemId &&
-      this.authoritativePlan.toItemId === nextEntry.itemId
+      this.authoritativePlan.toItemId === nextEntry.itemId &&
+      (matchingBridge || (!this.nextForceSafe && !this.nextLockedStrategy))
     ) {
-      this.plannedTransition = this.authoritativePlan.plan;
+      this.plannedTransition =
+        this.stemsBridge && matchingBridge
+          ? { ...this.authoritativePlan.plan, triggerAtSec: this.stemsBridge.startASec }
+          : this.authoritativePlan.plan;
       return;
     }
 
@@ -738,6 +750,15 @@ export class DualDeckEngine {
       lockedStrategy: this.nextLockedStrategy,
       seed: (this.sessionSeed + this.transitionSeq + this.shuffleSeed) >>> 0,
     });
+    if (
+      this.stemsBridge &&
+      this.hasMatchingStemsBridge(activeDeck.entry.itemId, nextEntry.itemId)
+    ) {
+      this.plannedTransition = {
+        ...this.plannedTransition,
+        triggerAtSec: this.stemsBridge.startASec,
+      };
+    }
   }
 
   /**
@@ -851,6 +872,20 @@ export class DualDeckEngine {
           ...this.plannedTransition,
           triggerAtSec: payload.startASec,
         };
+        const toDeck = this.getDeck(this.plannedTransition.toDeck);
+        if (toDeck.entry?.itemId === payload.toItemId && toDeck.state === 'ready') {
+          const toDur =
+            Number.isFinite(toDeck.audio.duration) && toDeck.audio.duration > 0
+              ? toDeck.audio.duration
+              : toDeck.entry.asset.durationSec;
+          const bridgeRate = Math.max(0.85, Math.min(1.15, this.plannedTransition.targetPlaybackRate || 1));
+          const preRollSec = Math.min(0.55, Math.max(0.25, this.stemsBridge.durationSec * 0.04));
+          const resumeTarget = Math.max(0, Math.min(Math.max(0, toDur - 2), payload.resumeBSec));
+          const preSeekTarget = Math.max(0, resumeTarget - preRollSec * bridgeRate);
+          if (Math.abs(toDeck.audio.currentTime - preSeekTarget) > 0.04) {
+            toDeck.audio.currentTime = preSeekTarget;
+          }
+        }
       }
       this.emitState(true);
       return true;
@@ -871,6 +906,9 @@ export class DualDeckEngine {
     this.stemsBridgeGain = null;
     this.stemsBridgeActive = false;
     this.stemsBridgeHandedOffB = false;
+    this.stemsBridgePreStartedB = false;
+    this.stemsBridgeHandoffCtxTime = 0;
+    this.stemsBridgeRate = 1;
   }
 
   private hasMatchingStemsBridge(fromItemId?: string, toItemId?: string): boolean {
@@ -1126,8 +1164,7 @@ export class DualDeckEngine {
     this.stopRiserAndFx();
     this.stopStemsBridge();
     this.stemsBridge = null;
-    this.stopStemsBridge();
-    this.stemsBridge = null;
+    this.postBridgeRateGlide = null;
     this.transitionActive = false;
     this.transitionIncomingStarted = false;
     this.transitionIncomingStarting = false;
@@ -1169,6 +1206,7 @@ export class DualDeckEngine {
     this.stopRiserAndFx();
     this.stopStemsBridge();
     this.stemsBridge = null;
+    this.postBridgeRateGlide = null;
     this.transitionActive = false;
     this.transitionIncomingStarted = false;
     this.transitionIncomingStarting = false;
@@ -1527,12 +1565,15 @@ export class DualDeckEngine {
         this.masterCompressor
       ) {
         const bridge = this.stemsBridge;
+        const bridgeRate = Math.max(0.85, Math.min(1.15, plan.targetPlaybackRate || 1));
+        const preRollSec = Math.min(0.55, Math.max(0.25, bridge.durationSec * 0.04));
         const toDur =
           Number.isFinite(toDeck.audio.duration) && toDeck.audio.duration > 0
             ? toDeck.audio.duration
             : nextEntry.asset.durationSec;
         const resumeTarget = Math.max(0, Math.min(Math.max(0, toDur - 2), bridge.resumeBSec));
-        if (Math.abs(toDeck.audio.currentTime - resumeTarget) > 0.08) {
+        const preSeekTarget = Math.max(0, resumeTarget - preRollSec * bridgeRate);
+        if (Math.abs(toDeck.audio.currentTime - preSeekTarget) > 0.04) {
           await new Promise<void>((resolve) => {
             let settled = false;
             const done = () => {
@@ -1544,32 +1585,42 @@ export class DualDeckEngine {
             };
             const timerId = window.setTimeout(done, 220);
             toDeck.audio.addEventListener('seeked', done, { once: true });
-            toDeck.audio.currentTime = resumeTarget;
+            toDeck.audio.currentTime = preSeekTarget;
           });
         }
         if (epoch !== this.playbackEpoch) return;
 
         this.stopStemsBridge();
+        const startOffset = Math.max(
+          0,
+          Math.min(
+            Math.max(0, bridge.durationSec - 0.5),
+            (fromDeck.audio.currentTime || bridge.startASec) - bridge.startASec
+          )
+        );
         const source = this.ctx.createBufferSource();
         source.buffer = bridge.buffer;
         const bridgeGain = this.ctx.createGain();
         const now = this.ctx.currentTime;
         bridgeGain.gain.setValueAtTime(0, now);
-        bridgeGain.gain.linearRampToValueAtTime(1, now + 0.02);
+        bridgeGain.gain.linearRampToValueAtTime(1, now + 0.025);
         source.connect(bridgeGain);
         bridgeGain.connect(this.masterCompressor);
         if (fromDeck.gainNode) {
           fromDeck.gainNode.gain.setValueAtTime(fromDeck.gainNode.gain.value, now);
-          fromDeck.gainNode.gain.linearRampToValueAtTime(0, now + 0.02);
+          fromDeck.gainNode.gain.linearRampToValueAtTime(0, now + 0.025);
         }
-        source.start(now);
+        source.start(now, startOffset);
 
         this.stemsBridgeSource = source;
         this.stemsBridgeGain = bridgeGain;
         this.stemsBridgeActive = true;
         this.stemsBridgeHandedOffB = false;
+        this.stemsBridgePreStartedB = false;
+        this.stemsBridgeHandoffCtxTime = 0;
+        this.stemsBridgeRate = bridgeRate;
         this.transitionToIndex = nextIndex;
-        this.transitionStartCtxTime = now;
+        this.transitionStartCtxTime = now - startOffset;
         this.transitionPausedAtCtxTime = null;
         this.transitionActive = true;
         this.transitionIncomingStarted = false;
@@ -1791,8 +1842,20 @@ export class DualDeckEngine {
     // Basculer activeDeckId avant resetDeckProcessing pour réappliquer userFx sur le nouveau deck actif.
     // Toute correction de tempo est locale à la fenêtre : la sortie doit rendre
     // les deux platines à l'unité avant le prochain morceau.
+    const wasStemsBridge = this.stemsBridgeActive;
+    const handoffRate = this.stemsBridgeRate;
     outgoingDeck.audio.playbackRate = 1;
-    incomingDeck.audio.playbackRate = 1;
+    incomingDeck.audio.playbackRate =
+      wasStemsBridge && Math.abs(handoffRate - 1) > 0.002 ? handoffRate : 1;
+    this.postBridgeRateGlide =
+      wasStemsBridge && Math.abs(handoffRate - 1) > 0.002 && this.ctx
+        ? {
+            deckId: incomingDeck.deckId,
+            fromRate: handoffRate,
+            startCtxTime: this.ctx.currentTime,
+            durationSec: 3.5,
+          }
+        : null;
     this.stopRiserAndFx();
     this.stopStemsBridge();
     this.stemsBridge = null;
@@ -1923,25 +1986,41 @@ export class DualDeckEngine {
       }
     }
 
+    if (this.postBridgeRateGlide && this.ctx) {
+      const glideDeck = this.getDeck(this.postBridgeRateGlide.deckId);
+      const t = Math.min(
+        1,
+        Math.max(0, (this.ctx.currentTime - this.postBridgeRateGlide.startCtxTime) / this.postBridgeRateGlide.durationSec)
+      );
+      const nextRate = this.postBridgeRateGlide.fromRate + (1 - this.postBridgeRateGlide.fromRate) * t;
+      if (Math.abs((glideDeck.audio.playbackRate || 1) - nextRate) > 0.001) {
+        glideDeck.audio.playbackRate = Number(nextRate.toFixed(4));
+      }
+      if (t >= 1) {
+        glideDeck.audio.playbackRate = 1;
+        this.postBridgeRateGlide = null;
+      }
+    }
+
     if (this.transitionActive && this.plannedTransition && this.ctx) {
       const elapsed = this.ctx.currentTime - this.transitionStartCtxTime;
 
       if (this.stemsBridgeActive && this.stemsBridge) {
         const bridgeDur = this.stemsBridge.durationSec;
-        if (!this.stemsBridgeHandedOffB && elapsed >= Math.max(0.1, bridgeDur - 0.04)) {
-          this.stemsBridgeHandedOffB = true;
-          const fromDeck = this.getDeck(this.plannedTransition.fromDeck);
-          const toDeck = this.getDeck(this.plannedTransition.toDeck);
-          fromDeck.audio.pause();
-          toDeck.audio.playbackRate = 1;
-          const now = this.ctx.currentTime;
-          if (this.stemsBridgeGain) {
-            this.stemsBridgeGain.gain.setValueAtTime(1, now);
-            this.stemsBridgeGain.gain.linearRampToValueAtTime(0, now + 0.03);
-          }
+        const bridgeRate = this.stemsBridgeRate;
+        const preRollSec = Math.min(0.55, Math.max(0.25, bridgeDur * 0.04));
+        const toDeck = this.getDeck(this.plannedTransition.toDeck);
+        const toDur =
+          Number.isFinite(toDeck.audio.duration) && toDeck.audio.duration > 0
+            ? toDeck.audio.duration
+            : (toDeck.entry?.asset.durationSec ?? 180);
+        const resumeTarget = Math.max(0, Math.min(Math.max(0, toDur - 2), this.stemsBridge.resumeBSec));
+
+        if (!this.stemsBridgePreStartedB && elapsed >= Math.max(0.1, bridgeDur - preRollSec)) {
+          this.stemsBridgePreStartedB = true;
+          toDeck.audio.playbackRate = bridgeRate;
           if (toDeck.gainNode) {
-            toDeck.gainNode.gain.setValueAtTime(0, now);
-            toDeck.gainNode.gain.linearRampToValueAtTime(1, now + 0.03);
+            toDeck.gainNode.gain.setValueAtTime(0, this.ctx.currentTime);
           }
           const epoch = this.playbackEpoch;
           void toDeck.audio
@@ -1952,7 +2031,31 @@ export class DualDeckEngine {
               }
             })
             .catch(() => undefined);
-        } else if (elapsed >= bridgeDur + 0.02) {
+        }
+
+        if (
+          !this.stemsBridgeHandedOffB &&
+          this.stemsBridgePreStartedB &&
+          (toDeck.audio.currentTime >= resumeTarget - 0.06 * bridgeRate ||
+            elapsed >= bridgeDur - 0.075)
+        ) {
+          this.stemsBridgeHandedOffB = true;
+          const fromDeck = this.getDeck(this.plannedTransition.fromDeck);
+          fromDeck.audio.pause();
+          const now = this.ctx.currentTime;
+          this.stemsBridgeHandoffCtxTime = now;
+          if (this.stemsBridgeGain) {
+            this.stemsBridgeGain.gain.setValueAtTime(this.stemsBridgeGain.gain.value, now);
+            this.stemsBridgeGain.gain.linearRampToValueAtTime(0, now + 0.06);
+          }
+          if (toDeck.gainNode) {
+            toDeck.gainNode.gain.setValueAtTime(0, now);
+            toDeck.gainNode.gain.linearRampToValueAtTime(1, now + 0.06);
+          }
+        } else if (
+          this.stemsBridgeHandedOffB &&
+          this.ctx.currentTime - this.stemsBridgeHandoffCtxTime >= 0.068
+        ) {
           this.completeTransition();
           return;
         }
@@ -2240,11 +2343,19 @@ export class DualDeckEngine {
     if (!this.config.enabled && !this.transitionActive) {
       return 'AutoMix désactivé';
     }
+    if (this.transitionActive && this.stemsBridgeActive) {
+      return 'Mix · Stems (Duels)';
+    }
     if (this.transitionActive && this.plannedTransition) {
-      if (this.plannedTransition.recipe?.signatureLabel) {
-        return `Mix · ${this.plannedTransition.recipe.signatureLabel}`;
-      }
-      return `Mix · ${this.plannedTransition.strategy}`;
+      const fallbackLabel =
+        this.plannedTransition.recipe?.signatureLabel ?? this.plannedTransition.strategy;
+      return `Mix · Secours (${fallbackLabel})`;
+    }
+    const activeEntry = this.getDeck(this.activeDeckId).entry;
+    const nextIndex = this.getNextIndex(false);
+    const nextEntry = nextIndex >= 0 ? this.queue[nextIndex] : undefined;
+    if (this.hasMatchingStemsBridge(activeEntry?.itemId, nextEntry?.itemId)) {
+      return 'Prochain mix · Stems prêt';
     }
     if (this.isPreloadingNext || this.plannedTransition) {
       return 'Prochain titre prêt';

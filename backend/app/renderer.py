@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -163,9 +164,57 @@ def _slice_or_pad(audio: np.ndarray, start_sec: float, duration_sec: float, samp
     return result
 
 
-def _stretch_stereo(audio: np.ndarray, rate: float) -> np.ndarray:
+_FFMPEG_HAS_RUBBERBAND: bool | None = None
+
+
+def _has_ffmpeg_rubberband() -> bool:
+    global _FFMPEG_HAS_RUBBERBAND
+    if _FFMPEG_HAS_RUBBERBAND is None:
+        if shutil.which("ffmpeg") is None:
+            _FFMPEG_HAS_RUBBERBAND = False
+        else:
+            res = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True, check=False)
+            _FFMPEG_HAS_RUBBERBAND = "rubberband" in (res.stdout + res.stderr)
+    return _FFMPEG_HAS_RUBBERBAND
+
+
+def _stretch_stereo(audio: np.ndarray, rate: float, sample_rate: int = 44100) -> np.ndarray:
     if abs(rate - 1.0) < 1e-4:
         return audio.copy()
+    if (
+        _has_ffmpeg_rubberband()
+        and 0.5 <= rate <= 2.0
+        and audio.ndim == 2
+        and audio.shape[1] >= max(2048, sample_rate // 2)
+        and float(np.max(np.abs(audio))) > 1e-6
+    ):
+        try:
+            with tempfile.TemporaryDirectory(prefix="mixflow_rb_") as tmp:
+                tmp_dir = Path(tmp)
+                in_wav = tmp_dir / "in.wav"
+                out_wav = tmp_dir / "out.wav"
+                sf.write(in_wav, audio.T, sample_rate, subtype="FLOAT")
+                res = subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-y",
+                        "-v",
+                        "error",
+                        "-i",
+                        str(in_wav),
+                        "-filter:a",
+                        f"rubberband=tempo={rate:.6f}:transients=crisp:phase=laminar",
+                        str(out_wav),
+                    ],
+                    capture_output=True,
+                    check=False,
+                )
+                if res.returncode == 0 and out_wav.is_file():
+                    stretched, _ = sf.read(out_wav, dtype="float32", always_2d=True)
+                    if stretched.shape[0] > 0:
+                        return stretched.T.astype(np.float32)
+        except OSError:
+            pass
     channels = [librosa.effects.time_stretch(channel, rate=rate) for channel in audio]
     return np.asarray(channels, dtype=np.float32)
 
@@ -1023,7 +1072,7 @@ def render_preview(
         source_b_sec,
         sample_rate,
     )
-    window_b = _stretch_stereo(source_b, stretch_rate)
+    window_b = _stretch_stereo(source_b, stretch_rate, sample_rate=sample_rate)
     window_b = _slice_or_pad(window_b, 0, transition_sec, sample_rate)
 
     plan_profile: str | None = None

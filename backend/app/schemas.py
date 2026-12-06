@@ -202,14 +202,12 @@ class DuelGenerateResponse(BaseModel):
     vocal_overlap_b: float
     features_a: list[float]
     features_b: list[float]
-    description_a: str | None = None
-    description_b: str | None = None
 
 
 class DuelVoteRequest(BaseModel):
     pair: str = Field(min_length=1)
-    features_a: list[float] = Field(min_length=14, max_length=17)
-    features_b: list[float] = Field(min_length=14, max_length=17)
+    features_a: list[float] = Field(min_length=14, max_length=14)
+    features_b: list[float] = Field(min_length=14, max_length=14)
     winner: Literal["a", "b", "tie"]
 
 

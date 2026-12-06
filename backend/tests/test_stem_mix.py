@@ -4,16 +4,17 @@ import unittest
 
 import numpy as np
 
+from app.harmony import harmonic_compatibility
 from app.stem_mix import (
     StemAction,
     baseline_vocal_overlap,
     build_stem_plan,
-    describe_stem_action,
     mix_stems,
     plan_stem_transition,
+    vocal_boundary_cost,
 )
 from app.stems import STEM_NAMES
-from app.transition_lab import PairWindows
+from app.transition_lab import BEAT_TRACK_SR, PairWindows, _find_groove_bar_entry
 
 SR = 8000
 
@@ -80,34 +81,67 @@ class StemMixTests(unittest.TestCase):
         self.assertTrue(np.all(np.isfinite(mix)))
         self.assertLessEqual(float(np.max(np.abs(mix))), 0.98 + 1e-6)
 
-    def test_filter_echo_and_loop_effects_render_cleanly(self) -> None:
-        dry = mix_stems(self.stems_a, self.stems_b, self.plan)
-        fx_action = StemAction(
-            drums_swap_width=1.0,
-            bass_swap_width=0.25,
-            filter_sweep=0.85,
-            vocal_echo=0.7,
-            loop_out_beats=4.0,
-        )
-        fx_plan = build_stem_plan(self.pair, self.stems_a, self.stems_b, fx_action)
-        fx_mix = mix_stems(self.stems_a, self.stems_b, fx_plan)
-        self.assertEqual(fx_mix.shape, (2, self.pair.total_n))
-        self.assertTrue(np.all(np.isfinite(fx_mix)))
-        self.assertLessEqual(float(np.max(np.abs(fx_mix))), 0.98 + 1e-6)
-        self.assertGreater(float(np.mean(np.abs(fx_mix - dry))), 1e-3)
-        desc_hpf = describe_stem_action(fx_action)
-        self.assertIn("Bass cut", desc_hpf)
-        self.assertIn("Filtre HPF A", desc_hpf)
-        self.assertIn("Boucle 4t", desc_hpf)
+    def test_groove_entry_waits_for_first_energetic_bar(self) -> None:
+        period = 0.5
+        bar_sec = 4.0 * period  # 2.0s par mesure
+        n = int(32.0 * BEAT_TRACK_SR)
+        mono = np.zeros(n, dtype=np.float32)
+        # Mesures 0..4 (0..10s) faibles, drop fort à partir de la mesure 5 (10s).
+        rng = np.random.default_rng(42)
+        drop_idx = int(10.0 * BEAT_TRACK_SR)
+        mono[:drop_idx] = rng.standard_normal(drop_idx).astype(np.float32) * 0.05
+        mono[drop_idx:] = rng.standard_normal(n - drop_idx).astype(np.float32) * 0.40
+        entry = _find_groove_bar_entry(mono, 0.0, period)
+        self.assertGreaterEqual(entry, 5.0 * bar_sec - 1e-3)
 
-        lpf_action = StemAction(bass_swap_width=0.5, filter_sweep=-0.8, vocal_echo=0.5)
-        lpf_plan = build_stem_plan(self.pair, self.stems_a, self.stems_b, lpf_action)
-        lpf_mix = mix_stems(self.stems_a, self.stems_b, lpf_plan)
-        self.assertEqual(lpf_mix.shape, (2, self.pair.total_n))
-        self.assertTrue(np.all(np.isfinite(lpf_mix)))
-        self.assertLessEqual(float(np.max(np.abs(lpf_mix))), 0.98 + 1e-6)
-        self.assertGreater(float(np.mean(np.abs(lpf_mix - dry))), 1e-3)
-        self.assertIn("Filtre LPF B", describe_stem_action(lpf_action))
+    def test_vocal_boundary_cost_prefers_natural_vocal_pause(self) -> None:
+        total = self.pair.total_n
+        voc_a = np.zeros((2, total), dtype=np.float32)
+        voc_b = np.zeros((2, total), dtype=np.float32)
+        # A chante sur les 16 premiers temps puis se tait ; B commence à chanter à partir du temps 16.
+        rng = np.random.default_rng(7)
+        s_mid = self.pair.lead_n + self.pair.beat(16)
+        s_end = self.pair.lead_n + self.pair.trans_n
+        voc_a[:, self.pair.lead_n : s_mid] = rng.standard_normal((2, s_mid - self.pair.lead_n)).astype(np.float32) * 0.2
+        voc_b[:, s_mid:s_end] = rng.standard_normal((2, s_end - s_mid)).astype(np.float32) * 0.2
+
+        clean_cost = vocal_boundary_cost(self.pair, voc_a, voc_b, 16.0, 16.0, 4.0)
+        chopped_cost = vocal_boundary_cost(self.pair, voc_a, voc_b, 10.0, 24.0, 4.0)
+        self.assertLess(clean_cost, chopped_cost - 0.2)
+
+    def test_tension_cut_clears_a_rhythm_before_drop_beat(self) -> None:
+        action = StemAction(drums_swap_pos=0.50, bass_swap_pos=0.50, other_overlap=0.80)
+        plan = build_stem_plan(
+            self.pair,
+            self.stems_a,
+            self.stems_b,
+            action,
+            tension_cut_beats=1.5,
+            harmony_score=0.35,
+        )
+        # Juste avant le temps 16 (drop_beat = 16.0), A coupe sa batterie/basse et B reste à 0.
+        cut_mid = self.pair.lead_n + self.pair.beat(15.2)
+        after_drop = self.pair.lead_n + self.pair.beat(16.5)
+        self.assertLess(float(plan.gains_a["drums"][cut_mid]), 0.05)
+        self.assertLess(float(plan.gains_b["drums"][cut_mid]), 0.05)
+        self.assertGreater(float(plan.gains_b["drums"][after_drop]), 0.95)
+        # Conflit harmonique -> superposition simultanée des mélodies (`other_a * other_b`) fortement réduite.
+        plain = build_stem_plan(self.pair, self.stems_a, self.stems_b, action)
+        sl = slice(self.pair.lead_n, self.pair.lead_n + self.pair.trans_n)
+        clash_prod = float(np.mean(plan.gains_a["other"][sl] * plan.gains_b["other"][sl]))
+        plain_prod = float(np.mean(plain.gains_a["other"][sl] * plain.gains_b["other"][sl]))
+        self.assertLess(clash_prod, plain_prod * 0.5)
+
+    def test_harmonic_compatibility_distinguishes_match_and_clash(self) -> None:
+        sr = 22050
+        t = np.arange(sr * 3, dtype=np.float32) / sr
+        chord_am = (np.sin(2 * np.pi * 220.0 * t) + np.sin(2 * np.pi * 261.63 * t) + np.sin(2 * np.pi * 329.63 * t)).astype(np.float32)
+        chord_bbm = (np.sin(2 * np.pi * 233.08 * t) + np.sin(2 * np.pi * 277.18 * t) + np.sin(2 * np.pi * 349.23 * t)).astype(np.float32)
+        score_same, code_a, code_b = harmonic_compatibility(chord_am, chord_am, sr)
+        score_clash, _, _ = harmonic_compatibility(chord_am, chord_bbm, sr)
+        self.assertEqual(code_a, code_b)
+        self.assertGreater(score_same, 0.95)
+        self.assertGreater(score_same, score_clash + 0.25)
 
 
 if __name__ == "__main__":

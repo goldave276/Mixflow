@@ -1,6 +1,6 @@
 # MixFlow — progression
 
-Dernier audit : **29/11/2026**
+Dernier audit : **06/12/2026**
 
 ## Résumé
 
@@ -13,7 +13,8 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 | Vérification | Résultat |
 | --- | --- |
 | `npm run typecheck` | OK |
-| `npm test` | OK — 24 fichiers, 132 tests (29/11) |
+| `npm test` | OK — 24 fichiers, 136 tests (06/12) |
+| Backend Python (`unittest`) | OK — 28 tests (06/12) |
 | `vite build` | OK |
 | Git au début de l’audit | modifications locales existantes, conservées et auditées |
 | `npm run build` | OK — bundle production généré |
@@ -516,3 +517,10 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 - **Préparation automatique** : lorsque AutoMix est actif et que le navigateur est en ligne, le preview est désormais demandé en arrière-plan pour chaque paire A→B ; le plan reçu est installé avant le déclenchement si le backend répond à temps.
 - **Limite volontaire** : le WAV du preview reste une référence d'écoute ; le runtime live applique encore ses courbes Web Audio à partir du plan Python. Une future tranche pourra lire directement le rendu pré-calculé, mais elle ne doit être activée qu'après une QA de synchronisation et de latence.
 - **Vérification** : frontend **24 fichiers / 134 tests**, typecheck/build OK ; backend **10 tests** OK.
+
+### 06/12/2026 (Suite 30) — Parité Stems ↔ Duels, verrouillage rythmique et feuille de route Phase 11
+
+- **Moteur Stems & DSP (`backend/app/`)** : time-stretch stéréo haute fidélité (`ffmpeg librubberband` dans `renderer.py`), verrouillage de phase multi-bandes + micro-calage post-stretch (`transition_lab.py`), compatibilité harmonique Camelot (`harmony.py`), `StemPolicyModel` (456 exp.) et `BradleyTerryTasteModel` (32 duels) avec contrainte de bon sens et pénalités `rhythm` / `bass` / `loudness` (`self_play.py`).
+- **Exécution Live (`src/` + `backend/app/main.py`)** : pont stems temps réel dans `dualDeckEngine.ts` (compensation d'offset d'entrée, pré-démarrage muet du deck B, glissement doux `playbackRate`, badge `Mix · Stems (Duels)` / `Mix · Secours`), pré-rendu 12 mesures dans `App.tsx`, isolation de l'ancien garde-fou TypeScript `/v1/feedback/predict`, et alignement de `_try_render_stem_preview` sur `_generate_duel_sync` (`allow_tempo_mismatch=True`, `originality=0.0`).
+- **Prochaine étape (Phase 11)** : dissection des références `duel_2` et `duel_33`, transitions longues adaptatives (minimum 20 mesures jusqu'à ~1 min 30), verrouillage tempo/phrases sur fenêtre longue, Auto-ordre intelligent (BPM + Camelot + énergie), puis refonte d'un frontend léger 100 % stems backend conservant OPFS/IndexedDB.
+- **Vérification** : frontend **24 fichiers / 136 tests** + `tsc --noEmit` OK ; backend **28 tests** OK.

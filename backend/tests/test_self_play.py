@@ -21,7 +21,7 @@ from app.self_play import (
     record_experience,
     search_best_transition,
 )
-from app.stem_mix import StemAction, action_signature
+from app.stem_mix import StemAction
 from app.stems import STEM_NAMES
 from app.transition_lab import PairWindows
 
@@ -92,25 +92,6 @@ class SelfPlayTests(unittest.TestCase):
             self.assertTrue(reloaded.ready)
             self.assertAlmostEqual(reloaded.score(good_feat), m3.score(good_feat), places=5)
 
-    def test_bradley_terry_score_stays_calibrated_on_constant_features(self) -> None:
-        duels = [
-            {
-                "features_a": [0.02, 0.99, 1.0, 0.9, 1.0, 0.95, 0.5, 1.0, 0.5, 0.25, 0.5, 0.5, 0.5, 1.5, 0.85, 0.7, 0.0],
-                "features_b": [0.02, 0.988, 1.0, 0.8, 1.0, 0.94, 0.5, 4.0, 0.5, 2.0, 0.6, 0.6, 0.4, 4.0, 0.0, 0.0, 0.0],
-                "winner": "a",
-            }
-            for _ in range(4)
-        ]
-        model = BradleyTerryTasteModel()
-        self.assertTrue(model.fit(duels))
-        assert model.scale is not None
-        self.assertGreaterEqual(float(model.scale.min()), 0.05)
-        score_win = model.score(duels[0]["features_a"])
-        score_lose = model.score(duels[0]["features_b"])
-        self.assertGreater(score_win, score_lose)
-        self.assertGreater(score_win, 0.55)
-        self.assertLess(score_win, 0.99)
-
     def test_policy_learns_bounded_actions_and_persists(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             exp_path = Path(tmp) / "exp.jsonl"
@@ -133,52 +114,6 @@ class SelfPlayTests(unittest.TestCase):
             reloaded = StemPolicyModel.load(pol_path)
             self.assertTrue(reloaded.ready)
             self.assertEqual(reloaded.predict(pf), predicted)
-
-    def test_policy_fx_head_is_not_diluted_by_legacy_8d_experiences(self) -> None:
-        base_features = [1.0, 0.0, 0.2, 0.2, 0.1, 0.1, 0.2, 0.2, 0.2, 0.2]
-        legacy_action = [0.5, 4.0, 0.5, 2.0, 0.625, 0.625, 0.375, 4.0]
-        fx_action = [*legacy_action, 0.8, 0.7, 4.0]
-        experiences = [
-            {
-                "pair_features": [v + i * 0.002 for v in base_features],
-                "action": legacy_action,
-                "score": 0.9,
-            }
-            for i in range(40)
-        ] + [
-            {
-                "pair_features": [v + i * 0.01 for v in base_features],
-                "action": fx_action,
-                "score": 0.9,
-            }
-            for i in range(6)
-        ]
-        pol = StemPolicyModel()
-        self.assertTrue(pol.fit(experiences))
-        pred = pol.predict(base_features)
-        self.assertGreater(pred.filter_sweep, 0.6)
-        self.assertGreater(pred.vocal_echo, 0.5)
-        self.assertGreater(pred.loop_out_beats, 3.0)
-
-    def test_search_never_repeats_signature_a_third_time(self) -> None:
-        pair = _pair()
-        stems_a, stems_b = _stems(pair)
-        critic = TransitionCritic()
-        first_best, _ = search_best_transition(
-            pair, stems_a, stems_b, critic, n_candidates=10, seed=7, originality=0.8
-        )
-        banned_sig = action_signature(first_best.action)
-        innovative_best, _ = search_best_transition(
-            pair,
-            stems_a,
-            stems_b,
-            critic,
-            n_candidates=10,
-            seed=7,
-            originality=0.8,
-            recent_signatures=[banned_sig, banned_sig],
-        )
-        self.assertNotEqual(action_signature(innovative_best.action), banned_sig)
 
     def test_duel_api_status_generate_and_vote(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -256,7 +191,7 @@ class SelfPlayTests(unittest.TestCase):
                 self.assertEqual(gen.status_code, 200, gen.text)
                 payload = gen.json()
                 self.assertEqual(payload["mode"], "stereo")
-                self.assertEqual(len(payload["features_a"]), 17)
+                self.assertEqual(len(payload["features_a"]), 14)
 
                 vote = client.post(
                     "/v1/duels/vote",
