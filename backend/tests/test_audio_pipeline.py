@@ -376,6 +376,29 @@ class AudioPipelineTests(unittest.TestCase):
         self.assertIn("plan=v1", payload["selected_profile"])
         Path(payload["output_path"]).unlink(missing_ok=True)
 
+    def test_prune_old_previews_caps_wav_count_and_train_local_accepts_v2_ratings(self) -> None:
+        from scripts.train_local_dataset import load_unique_records
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for idx in range(5):
+                wav = root / f"preview_{idx}.wav"
+                wav.write_bytes(b"RIFF")
+            main_app._prune_old_previews(root, max_files=2)
+            self.assertEqual(len(list(root.glob("*.wav"))), 2)
+
+            jsonl = root / "mixflow-ai-dataset-test.jsonl"
+            jsonl.write_text(
+                "\n".join([
+                    json.dumps({"id": "r1", "rating": "signature", "features": {"fromBpm": 120}, "decision": {"strategy": "eq_transition"}}),
+                    json.dumps({"id": "r2", "rating": "avoid", "features": {"fromBpm": 122}, "decision": {"strategy": "backspin_cut"}}),
+                ]),
+                encoding="utf-8",
+            )
+            records = load_unique_records([jsonl])
+        self.assertEqual(len(records), 2)
+        self.assertEqual({r["rating"] for r in records}, {"signature", "avoid"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 /**
@@ -52,7 +53,7 @@ function loadUniqueRecords(args) {
   const inputs =
     args.length > 0
       ? args
-      : ['C:/Users/MSI/Downloads/mixflow-ai-dataset-*.jsonl'];
+      : [path.join(os.homedir(), 'Downloads', 'mixflow-ai-dataset-*.jsonl')];
   const fileSet = new Set();
   for (const arg of inputs) {
     for (const resolved of expandInputArg(arg)) {

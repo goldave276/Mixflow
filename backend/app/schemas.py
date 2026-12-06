@@ -211,3 +211,24 @@ class DuelVoteRequest(BaseModel):
     features_a: list[float] = Field(min_length=14, max_length=17)
     features_b: list[float] = Field(min_length=14, max_length=17)
     winner: Literal["a", "b", "tie"]
+
+
+class OnlineTrackPayload(BaseModel):
+    provider: Literal["audius", "jamendo", "freesound"]
+    track_id: str
+    title: str
+    artist: str
+    duration_sec: float
+    genre: str | None = None
+    bpm: float | None = None
+    license: str
+    stream_url: str
+    artwork_url: str | None = None
+    source_url: str | None = None
+    mime_type: str = "audio/mpeg"
+
+
+class OnlineLibrarySearchResponse(BaseModel):
+    query: str
+    providers_enabled: list[Literal["audius", "jamendo", "freesound"]]
+    items: list[OnlineTrackPayload]

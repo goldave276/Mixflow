@@ -1,5 +1,10 @@
 import { useMemo, useRef, useState } from 'react';
 import type {
+  OnlineLibrarySearchResult,
+  OnlineProviderFilter,
+  OnlineTrackResult,
+} from '../audio/ai/onlineLibraryClient';
+import type {
   AsyncState,
   LocalAudioAsset,
   MixPlaylist,
@@ -25,10 +30,29 @@ interface PlaylistViewProps {
   readonly onFilesSelected: (files: FileList) => void;
   readonly onLoadDemoPack: () => void;
   readonly onSortHarmonic: (playlistId: string) => void;
+  readonly riotOnline: boolean;
+  readonly riotLiveConnected: boolean;
+  readonly riotBridgeEnabled: boolean;
+  readonly riotCurating: boolean;
+  readonly riotRationale: string | null;
+  readonly riotDirectiveCount: number;
+  readonly onToggleRiotBridge: () => void;
+  readonly onCurateWithRiot: (playlistId: string, prompt: string) => void;
   readonly onPlayItem: (item: PlaylistTrackItem) => void;
   readonly onMoveTrack: (playlistId: string, itemId: string, offset: -1 | 1) => void;
   readonly onExportPlaylist: (playlistId: string) => void;
   readonly onImportPlaylistFile: (file: File) => void;
+  readonly isOnline: boolean;
+  readonly importingOnlineKey: string | null;
+  readonly onSearchOnline: (
+    query: string,
+    provider: OnlineProviderFilter
+  ) => Promise<OnlineLibrarySearchResult>;
+  readonly onImportOnlineTrack: (
+    track: OnlineTrackResult,
+    via: 'backend' | 'audius-direct',
+    playNow: boolean
+  ) => void;
 }
 
 function formatTrackDuration(totalSec: number | undefined): string {
@@ -55,10 +79,22 @@ export function PlaylistView({
   onFilesSelected,
   onLoadDemoPack,
   onSortHarmonic,
+  riotOnline,
+  riotLiveConnected,
+  riotBridgeEnabled,
+  riotCurating,
+  riotRationale,
+  riotDirectiveCount,
+  onToggleRiotBridge,
+  onCurateWithRiot,
   onPlayItem,
   onMoveTrack,
   onExportPlaylist,
   onImportPlaylistFile,
+  isOnline,
+  importingOnlineKey,
+  onSearchOnline,
+  onImportOnlineTrack,
 }: PlaylistViewProps) {
   const filesInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -66,6 +102,14 @@ export function PlaylistView({
   const [searchQuery, setSearchQuery] = useState('');
   const [showNewPlaylist, setShowNewPlaylist] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [showRiotCopilot, setShowRiotCopilot] = useState(false);
+  const [riotPrompt, setRiotPrompt] = useState('');
+  const [showOnlineCatalog, setShowOnlineCatalog] = useState(false);
+  const [onlineQuery, setOnlineQuery] = useState('');
+  const [onlineProvider, setOnlineProvider] = useState<OnlineProviderFilter>('all');
+  const [isSearchingOnline, setIsSearchingOnline] = useState(false);
+  const [onlineSearchError, setOnlineSearchError] = useState<string | null>(null);
+  const [onlineResults, setOnlineResults] = useState<OnlineLibrarySearchResult | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedItemIds, setSelectedItemIds] = useState<ReadonlySet<string>>(
@@ -138,6 +182,23 @@ export function PlaylistView({
     onCreatePlaylist(trimmed);
     setNewPlaylistName('');
     setShowNewPlaylist(false);
+  };
+
+  const handleOnlineSearchSubmit = async () => {
+    const trimmed = onlineQuery.trim();
+    if (!trimmed || isSearchingOnline) return;
+    setIsSearchingOnline(true);
+    setOnlineSearchError(null);
+    try {
+      const res = await onSearchOnline(trimmed, onlineProvider);
+      setOnlineResults(res);
+    } catch (err) {
+      setOnlineSearchError(
+        err instanceof Error ? err.message : 'Erreur lors de la recherche en ligne.'
+      );
+    } finally {
+      setIsSearchingOnline(false);
+    }
   };
 
   return (
@@ -249,7 +310,119 @@ export function PlaylistView({
         >
           ↑ Importer
         </button>
+        <button
+          type="button"
+          className={`btn btn-secondary btn-sm mode-toggle ${showOnlineCatalog ? 'active' : ''}`}
+          aria-pressed={showOnlineCatalog}
+          onClick={() => setShowOnlineCatalog((v) => !v)}
+        >
+          🌐 Sons en ligne
+        </button>
       </div>
+
+      {showOnlineCatalog && (
+        <div className="online-library-panel" role="region" aria-label="Recherche de sons en ligne">
+          <div className="quick-feedback-row">
+            <span className="quick-feedback-label">
+              Catalogue en ligne {isOnline ? '(Audius · Jamendo · Freesound)' : '(Hors-ligne)'}
+            </span>
+            {onlineResults && (
+              <span className="quick-feedback-meta">
+                Source : {onlineResults.via === 'backend' ? 'MixFlow Engine' : 'Audius Direct'}
+              </span>
+            )}
+          </div>
+          <div className="upload-bar">
+            <input
+              id="mixflow-online-search"
+              name="onlineSearch"
+              type="search"
+              className="text-input"
+              style={{ flex: 1 }}
+              placeholder="Rechercher un titre, artiste ou genre (ex. Burna Boy, Amapiano, House)…"
+              aria-label="Rechercher un titre ou son en ligne"
+              value={onlineQuery}
+              onChange={(e) => setOnlineQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleOnlineSearchSubmit();
+              }}
+            />
+            <select
+              id="mixflow-online-provider"
+              name="onlineProvider"
+              aria-label="Source du catalogue en ligne"
+              className="btn btn-secondary btn-sm"
+              value={onlineProvider}
+              onChange={(e) => setOnlineProvider(e.target.value as OnlineProviderFilter)}
+            >
+              <option value="all">Toutes sources</option>
+              <option value="audius">Audius</option>
+              <option value="jamendo">Jamendo (CC)</option>
+              <option value="freesound">Freesound</option>
+            </select>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={!isOnline || !onlineQuery.trim() || isSearchingOnline}
+              onClick={() => void handleOnlineSearchSubmit()}
+            >
+              {isSearchingOnline ? 'Recherche…' : 'Chercher'}
+            </button>
+          </div>
+
+          {onlineSearchError && (
+            <div className="error-banner">{onlineSearchError}</div>
+          )}
+
+          {onlineResults && onlineResults.items.length === 0 && !onlineSearchError && (
+            <div className="quick-feedback-meta">Aucun morceau trouvé pour « {onlineResults.query} ».</div>
+          )}
+
+          {onlineResults && onlineResults.items.length > 0 && (
+            <ul className="online-results-list">
+              {onlineResults.items.map((track) => {
+                const key = `online:${track.provider}:${track.trackId}`;
+                const isBusy = importingOnlineKey === key;
+                const alreadyCached = assets.some((a) => a.sourceKey === key);
+                return (
+                  <li key={key} className="online-result-row">
+                    <div className="track-main">
+                      <div className="track-title">
+                        {track.title}
+                        <span className="badge badge-exact" style={{ marginLeft: 6 }}>
+                          {track.provider}
+                        </span>
+                      </div>
+                      <div className="track-sub">
+                        {track.artist} · {formatTrackDuration(track.durationSec)}
+                        {track.genre ? ` · ${track.genre}` : ''}
+                      </div>
+                    </div>
+                    <div className="track-actions">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={Boolean(importingOnlineKey)}
+                        onClick={() => onImportOnlineTrack(track, onlineResults.via, false)}
+                      >
+                        {isBusy ? 'Import…' : alreadyCached ? '✓ En cache' : '+ File'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={Boolean(importingOnlineKey)}
+                        onClick={() => onImportOnlineTrack(track, onlineResults.via, true)}
+                      >
+                        {isBusy ? '…' : '▶ Mixer'}
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
 
       {showNewPlaylist && (
         <div className="upload-bar">
@@ -358,6 +531,16 @@ export function PlaylistView({
                   ✨ Ordre intelligent
                 </button>
               )}
+              {activePlaylist.tracks.length >= 2 && (
+                <button
+                  type="button"
+                  className={`btn btn-secondary btn-sm mode-toggle ${showRiotCopilot ? 'active' : ''}`}
+                  aria-pressed={showRiotCopilot}
+                  onClick={() => setShowRiotCopilot((v) => !v)}
+                >
+                  ⚡ RIOT DJ {riotLiveConnected ? '●' : ''}
+                </button>
+              )}
               {activePlaylist.tracks.length > 0 && (
                 <button
                   type="button"
@@ -394,6 +577,60 @@ export function PlaylistView({
               )}
             </div>
           </div>
+
+          {showRiotCopilot && (
+            <div className="riot-copilot-bar" role="region" aria-label="Copilote DJ RIOT">
+              <div className="quick-feedback-row">
+                <span className="quick-feedback-label">
+                  Copilote RIOT {riotOnline ? '· Connecté (:8790)' : '· Hors ligne'}
+                </span>
+                <button
+                  type="button"
+                  className={`btn btn-secondary btn-sm mode-toggle ${riotBridgeEnabled && riotLiveConnected ? 'active' : ''}`}
+                  aria-pressed={riotBridgeEnabled}
+                  onClick={onToggleRiotBridge}
+                >
+                  {riotBridgeEnabled
+                    ? riotLiveConnected
+                      ? '🎙️ Gestes & Voix ON'
+                      : '🎙️ En attente RIOT'
+                    : '🎙️ Gestes OFF'}
+                </button>
+              </div>
+              <div className="upload-bar">
+                <input
+                  id="mixflow-riot-prompt"
+                  name="riotPrompt"
+                  type="text"
+                  className="text-input"
+                  style={{ flex: 1 }}
+                  placeholder="Consigne DJ (ex. Montée Afro/Amapiano sans clash vocal)"
+                  aria-label="Consigne pour le copilote DJ RIOT"
+                  value={riotPrompt}
+                  onChange={(e) => setRiotPrompt(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && riotPrompt.trim() && !riotCurating) {
+                      onCurateWithRiot(activePlaylist.id, riotPrompt.trim());
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={!riotPrompt.trim() || riotCurating}
+                  onClick={() => onCurateWithRiot(activePlaylist.id, riotPrompt.trim())}
+                >
+                  {riotCurating ? 'Curation…' : 'Organiser'}
+                </button>
+              </div>
+              {riotRationale && (
+                <div className="quick-feedback-meta">
+                  {riotRationale}
+                  {riotDirectiveCount > 0 ? ` (${riotDirectiveCount} directives de transition)` : ''}
+                </div>
+              )}
+            </div>
+          )}
 
           {selectionMode && filteredTracks.length > 0 && (
             <div className="selection-bar" role="region" aria-label="Actions de sélection multiple">

@@ -78,6 +78,8 @@ export interface LocalAudioAsset {
   readonly opfsPath: string;
   readonly title: string;
   readonly artist: string;
+  readonly sourceKey?: string;
+  readonly sourceLicense?: string;
   readonly analysis?: TrackAnalysis;
 }
 

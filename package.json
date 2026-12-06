@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "engine:local": "powershell -ExecutionPolicy Bypass -File scripts/start-local-engine.ps1"
+    "engine:local": "node scripts/start-local-engine.mjs"
   },
   "dependencies": {
     "react": "^19.0.0",

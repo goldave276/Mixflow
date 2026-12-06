@@ -6,8 +6,10 @@ import tempfile
 from uuid import uuid4
 from pathlib import Path
 
+from typing import Literal
+
 import soundfile as sf
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
@@ -18,6 +20,13 @@ from .critic import CriticProfile, TransitionCritic
 from .dataset import ExampleStore, TransitionFeedbackStore
 from .embedding import AudioEmbeddingModel
 from .learning import PairPreferenceModel
+from .online_library import (
+    OnlineLibraryError,
+    OnlineProvider,
+    enabled_providers,
+    fetch_online_audio,
+    search_online_tracks,
+)
 from .renderer import PreviewReport, RenderError, render_preview
 from .self_play import (
     BradleyTerryTasteModel,
@@ -49,6 +58,8 @@ from .schemas import (
     FeedbackStatusResponse,
     FeedbackTrainRequest,
     FeedbackTrainResponse,
+    OnlineLibrarySearchResponse,
+    OnlineTrackPayload,
     TransitionPlanPayload,
 )
 
@@ -207,6 +218,7 @@ async def render_preview_endpoint(
                     else None
                 ),
             )
+            _prune_old_previews(output_path.parent)
     except (AudioDecodeError, OSError, RenderError, ValueError) as error:
         output_path.unlink(missing_ok=True)
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -562,6 +574,7 @@ def _generate_duel_sync(
             out_a.parent.mkdir(parents=True, exist_ok=True)
             sf.write(out_a, opt_a.mix.T, LAB_SR, subtype="PCM_16")  # type: ignore[attr-defined]
             sf.write(out_b, opt_b.mix.T, LAB_SR, subtype="PCM_16")  # type: ignore[attr-defined]
+            _prune_old_previews(out_a.parent)
             mode = "stems"
             return DuelGenerateResponse(
                 duel_id=duel_id,
@@ -592,6 +605,7 @@ def _generate_duel_sync(
     out_a.parent.mkdir(parents=True, exist_ok=True)
     sf.write(out_a, mix_a.T, LAB_SR, subtype="PCM_16")
     sf.write(out_b, mix_b.T, LAB_SR, subtype="PCM_16")
+    _prune_old_previews(out_a.parent)
     return DuelGenerateResponse(
         duel_id=duel_id,
         pair=f"{label_a} -> {label_b}",
@@ -670,3 +684,62 @@ async def generate_duel_endpoint(
 def vote_duel_endpoint(payload: DuelVoteRequest) -> DuelStatusResponse:
     record_duel(payload.pair, payload.features_a, payload.features_b, payload.winner)
     return _current_duel_status()
+
+
+@app.get("/v1/library/search", response_model=OnlineLibrarySearchResponse)
+async def search_online_library_endpoint(
+    q: str = Query(..., min_length=1, max_length=120),
+    provider: Literal["all", "audius", "jamendo", "freesound"] = Query("all"),
+    limit: int = Query(12, ge=1, le=30),
+) -> OnlineLibrarySearchResponse:
+    try:
+        tracks = await run_in_threadpool(search_online_tracks, q, provider, limit)
+    except OnlineLibraryError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    return OnlineLibrarySearchResponse(
+        query=q.strip(),
+        providers_enabled=enabled_providers(),
+        items=[
+            OnlineTrackPayload(
+                provider=item.provider,
+                track_id=item.track_id,
+                title=item.title,
+                artist=item.artist,
+                duration_sec=item.duration_sec,
+                genre=item.genre,
+                bpm=item.bpm,
+                license=item.license,
+                stream_url=item.stream_url,
+                artwork_url=item.artwork_url,
+                source_url=item.source_url,
+                mime_type=item.mime_type,
+            )
+            for item in tracks
+        ],
+    )
+
+
+@app.get("/v1/library/stream/{provider}/{track_id}")
+async def stream_online_library_endpoint(
+    provider: OnlineProvider,
+    track_id: str,
+) -> Response:
+    provenance_log = settings.examples_dir / "online_sources.jsonl"
+    try:
+        audio_bytes, mime_type, license_label = await run_in_threadpool(
+            fetch_online_audio,
+            provider,
+            track_id,
+            settings.max_upload_bytes,
+            provenance_log,
+        )
+    except OnlineLibraryError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    return Response(
+        content=audio_bytes,
+        media_type=mime_type,
+        headers={
+            "X-MixFlow-License": license_label,
+            "X-MixFlow-Source": f"{provider}:{track_id}",
+        },
+    )

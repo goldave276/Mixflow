@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import Any
 
 from app.config import settings
-from app.transition_learning import TransitionPreferenceModel
+from app.dataset import TransitionFeedbackStore
+from app.transition_learning import RATING_TO_BINARY, TransitionPreferenceModel
 
 
 def resolve_inputs(values: list[str]) -> list[Path]:
@@ -39,14 +40,13 @@ def load_unique_records(paths: list[Path]) -> list[dict[str, Any]]:
                     continue
                 if not isinstance(record, dict):
                     continue
-                if record.get("rating") not in {"good", "bad"}:
-                    continue
-                if not isinstance(record.get("features"), dict):
-                    continue
-                if not isinstance(record.get("decision"), dict):
+                try:
+                    normalized = TransitionFeedbackStore._normalize(record)
+                except ValueError:
                     continue
                 record_id = str(record.get("id") or f"{path.name}:{len(by_id)}")
-                by_id[record_id] = record
+                normalized["id"] = record_id
+                by_id[record_id] = normalized
     return list(by_id.values())
 
 
@@ -73,8 +73,8 @@ def main() -> int:
         parser.error("Aucun export JSONL MixFlow trouvé.")
 
     records = load_unique_records(paths)
-    good = sum(record["rating"] == "good" for record in records)
-    bad = sum(record["rating"] == "bad" for record in records)
+    good = sum(RATING_TO_BINARY[record["rating"]] == "good" for record in records)
+    bad = sum(RATING_TO_BINARY[record["rating"]] == "bad" for record in records)
     strategies = sorted(
         {
             str(record["decision"].get("strategy", ""))

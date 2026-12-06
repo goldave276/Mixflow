@@ -5,6 +5,18 @@ import {
   type DuelPair,
   type DuelStatus,
 } from './audio/ai/audioIntelligenceClient';
+import {
+  OnlineLibraryClient,
+  type OnlineLibrarySearchResult,
+  type OnlineProviderFilter,
+  type OnlineTrackResult,
+} from './audio/ai/onlineLibraryClient';
+import {
+  RiotCopilotClient,
+  parseDjBridgeEvent,
+  type RiotDjStatus,
+  type RiotPairDirective,
+} from './audio/ai/riotClient';
 import { shouldApplyBackendSafetyGuard } from './audio/ai/backendTransitionGuard';
 import { sortTracksHarmonically } from './audio/autoMixBot';
 import { generateDemoPack } from './audio/demoSynth';
@@ -19,6 +31,7 @@ import {
 } from './audio/engine/ai/feedbackDataset';
 import { DeckPlayer } from './components/DeckPlayer';
 import { PlaylistView } from './components/PlaylistView';
+import { TutorialModal } from './components/TutorialModal';
 import {
   DEFAULT_AUTOMIX_CONFIG,
   deleteAsset,
@@ -144,6 +157,8 @@ export function App() {
   }
   const engine = engineRef.current;
   const audioIntelligenceClient = useMemo(() => new AudioIntelligenceClient(), []);
+  const onlineLibraryClient = useMemo(() => new OnlineLibraryClient(), []);
+  const riotClient = useMemo(() => new RiotCopilotClient(), []);
 
   const [engineState, setEngineState] = useState<EngineState>(() => engine.getState());
   const [config, setConfig] = useState<AutoMixConfig>(DEFAULT_AUTOMIX_CONFIG);
@@ -172,7 +187,17 @@ export function App() {
   const [isGeneratingDuel, setIsGeneratingDuel] = useState(false);
   const [isVotingDuel, setIsVotingDuel] = useState(false);
   const [backendModelReady, setBackendModelReady] = useState(false);
+  const [riotStatus, setRiotStatus] = useState<RiotDjStatus | null>(null);
+  const [riotBridgeEnabled, setRiotBridgeEnabled] = useState<boolean>(true);
+  const [riotLiveConnected, setRiotLiveConnected] = useState<boolean>(false);
+  const [riotCurating, setRiotCurating] = useState<boolean>(false);
+  const [riotRationale, setRiotRationale] = useState<string | null>(null);
+  const [riotDirectives, setRiotDirectives] = useState<readonly RiotPairDirective[]>([]);
+  const [importingOnlineKey, setImportingOnlineKey] = useState<string | null>(null);
+  const [showTutorial, setShowTutorial] = useState<boolean>(false);
   const backendGuardedPairsRef = useRef<Set<string>>(new Set());
+  const riotDirectedPairsRef = useRef<Set<string>>(new Set());
+  const pendingAutoPlayItemIdRef = useRef<string | null>(null);
   const autoPreviewPairsRef = useRef<Set<string>>(new Set());
   const prewarmedBridgesRef = useRef<Map<string, StemsBridgePayload>>(new Map());
 
@@ -223,10 +248,23 @@ export function App() {
       .catch(() => {
         if (!cancelled) setDuelStatus(null);
       });
+    const riotAbort = new AbortController();
+    const riotTimeout = globalThis.setTimeout(() => riotAbort.abort(), 1200);
+    void riotClient
+      .getStatus(riotAbort.signal)
+      .then((status) => {
+        if (!cancelled) setRiotStatus(status);
+      })
+      .catch(() => {
+        if (!cancelled) setRiotStatus(null);
+      })
+      .finally(() => globalThis.clearTimeout(riotTimeout));
     return () => {
       cancelled = true;
+      riotAbort.abort();
+      globalThis.clearTimeout(riotTimeout);
     };
-  }, [audioIntelligenceClient]);
+  }, [audioIntelligenceClient, riotClient]);
 
   useEffect(() => {
     let cancelled = false;
@@ -332,6 +370,14 @@ export function App() {
 
   useEffect(() => {
     engine.loadQueue(queueEntries);
+    const pendingItemId = pendingAutoPlayItemIdRef.current;
+    if (pendingItemId) {
+      const idx = queueEntries.findIndex((q) => q.itemId === pendingItemId);
+      if (idx !== -1) {
+        pendingAutoPlayItemIdRef.current = null;
+        void engine.playTrackAt(idx, true);
+      }
+    }
   }, [engine, queueEntries]);
 
   useEffect(() => {
@@ -1041,6 +1087,113 @@ export function App() {
     };
   }, [engine, handleVolumeChange]);
 
+  useEffect(() => {
+    if (!riotBridgeEnabled || !riotStatus?.ok || typeof WebSocket === 'undefined') {
+      setRiotLiveConnected(false);
+      return;
+    }
+
+    let closed = false;
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(riotClient.buildWebSocketUrl());
+    } catch {
+      setRiotLiveConnected(false);
+      return;
+    }
+
+    ws.onopen = () => {
+      if (!closed) setRiotLiveConnected(true);
+    };
+    ws.onclose = () => {
+      if (!closed) setRiotLiveConnected(false);
+    };
+    ws.onerror = () => {
+      if (!closed) setRiotLiveConnected(false);
+    };
+    ws.onmessage = (event: MessageEvent<unknown>) => {
+      if (typeof event.data !== 'string') return;
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      const bridgeEvent = parseDjBridgeEvent(parsedJson);
+      if (!bridgeEvent) return;
+
+      if (bridgeEvent.type === 'tts_duck') {
+        const baseVolume = playbackPrefsRef.current?.volume ?? 0.85;
+        engine.setMasterVolume(
+          bridgeEvent.active ? clampVolume(baseVolume * 0.4) : baseVolume
+        );
+        return;
+      }
+
+      if (bridgeEvent.type === 'gesture') {
+        const currentVolume = engine.getState().masterVolume;
+        switch (bridgeEvent.gesture) {
+          case 'main_ouverte':
+            void engine.togglePlayPause();
+            break;
+          case 'swipe_droite': {
+            const st = engine.getState();
+            if (st.transition && !st.transition.isActive) {
+              void engine.jumpToPlannedTransition(5);
+            } else {
+              void engine.skipNext();
+            }
+            break;
+          }
+          case 'swipe_gauche':
+            void engine.skipPrevious();
+            break;
+          case 'pincement_haut':
+            handleVolumeChange(currentVolume + 0.1);
+            break;
+          case 'pincement_bas':
+            handleVolumeChange(currentVolume - 0.1);
+            break;
+          case 'poing':
+            engine.stop();
+            break;
+        }
+      }
+    };
+
+    return () => {
+      closed = true;
+      setRiotLiveConnected(false);
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        ws.close();
+      }
+    };
+  }, [engine, handleVolumeChange, riotBridgeEnabled, riotClient, riotStatus]);
+
+  useEffect(() => {
+    if (riotDirectives.length === 0) return;
+    const currentEntry =
+      engineState.currentIndex >= 0 ? queueEntries[engineState.currentIndex] : undefined;
+    const nextEntry =
+      engineState.nextIndex >= 0 ? queueEntries[engineState.nextIndex] : undefined;
+    if (!currentEntry || !nextEntry) return;
+
+    const pairKey = `${currentEntry.itemId}->${nextEntry.itemId}`;
+    if (riotDirectedPairsRef.current.has(pairKey)) return;
+
+    const directive = riotDirectives.find(
+      (d) => d.fromItemId === currentEntry.itemId && d.toItemId === nextEntry.itemId
+    );
+    if (!directive) return;
+    riotDirectedPairsRef.current.add(pairKey);
+
+    if (directive.forceSafe) {
+      engine.setNextForceSafe(true);
+    } else if (directive.lockedStrategy) {
+      engine.setNextLockedStrategy(directive.lockedStrategy);
+    }
+  }, [engine, engineState.currentIndex, engineState.nextIndex, queueEntries, riotDirectives]);
+
   const handleToggleShuffle = () => {
     const enabling = !engineState.shuffle;
     const next = updatePlaybackPrefs({
@@ -1075,6 +1228,59 @@ export function App() {
     await savePlaylist({ ...target, tracks: sortedTracks });
     const all = await getAllPlaylists();
     setPlaylistsState({ status: 'success', data: all });
+  };
+
+  const handleCurateWithRiot = async (playlistId: string, prompt: string) => {
+    if (playlistsState.status !== 'success') return;
+    const target = playlistsState.data.find((p) => p.id === playlistId);
+    if (!target || target.tracks.length < 2) return;
+
+    setGlobalError(null);
+    setRiotCurating(true);
+    const byId = new Map(assets.map((a) => [a.assetId, a]));
+    const controller = new AbortController();
+    const timeoutId = globalThis.setTimeout(() => controller.abort(), 15000);
+    try {
+      const result = await riotClient.curateSetlist(
+        prompt,
+        target.tracks.map((track) => {
+          const asset = byId.get(track.assetId);
+          return {
+            itemId: track.itemId,
+            title: track.meta.title,
+            artist: track.meta.artists.join(', '),
+            bpm: asset?.analysis?.bpm,
+            camelotKey: asset?.analysis?.camelotKey,
+            energy: asset?.analysis?.mir?.emotionalEnergy,
+            vocalRatio: asset?.analysis?.mir?.vocals.overallVocalRatio,
+            durationSec: asset?.durationSec,
+          };
+        }),
+        controller.signal
+      );
+
+      const trackById = new Map(target.tracks.map((t) => [t.itemId, t]));
+      const reordered = result.orderedItemIds
+        .map((id) => trackById.get(id))
+        .filter((t): t is PlaylistTrackItem => Boolean(t));
+
+      riotDirectedPairsRef.current.clear();
+      setRiotDirectives(result.pairDirectives);
+      setRiotRationale(result.rationale);
+
+      await savePlaylist({ ...target, tracks: reordered });
+      const all = await getAllPlaylists();
+      setPlaylistsState({ status: 'success', data: all });
+    } catch (err) {
+      setGlobalError(
+        err instanceof Error
+          ? `Copilote RIOT indisponible (${err.message}) — tu peux utiliser « ✨ Ordre intelligent » hors-ligne.`
+          : 'Copilote RIOT indisponible.'
+      );
+    } finally {
+      globalThis.clearTimeout(timeoutId);
+      setRiotCurating(false);
+    }
   };
 
   const handleExportPlaylist = (playlistId: string) => {
@@ -1142,10 +1348,152 @@ export function App() {
     }
   };
 
+  const handleSearchOnline = useCallback(
+    (query: string, provider: OnlineProviderFilter): Promise<OnlineLibrarySearchResult> =>
+      onlineLibraryClient.search(query, provider, 12),
+    [onlineLibraryClient]
+  );
+
+  const handleImportOnlineTrack = useCallback(
+    async (
+      track: OnlineTrackResult,
+      via: 'backend' | 'audius-direct',
+      playNow: boolean
+    ) => {
+      const sourceKey = `online:${track.provider}:${track.trackId}`;
+      setGlobalError(null);
+      setImportingOnlineKey(sourceKey);
+
+      let createdAsset: { readonly assetId: string; readonly opfsPath: string } | null = null;
+      try {
+        let targetAsset = assets.find((a) => a.sourceKey === sourceKey);
+
+        if (!targetAsset) {
+          setIngestionProgress(`Téléchargement depuis ${track.provider} : ${track.title}…`);
+          const { blob, mimeType, fileName } = await onlineLibraryClient.downloadTrackBlob(
+            track,
+            via
+          );
+
+          setIngestionProgress(`Analyse Beatgrid & MIR : ${track.title}`);
+          const assetId = createUniqueId('asset');
+          const opfsPath = await saveAudioBlob(assetId, blob);
+          createdAsset = { assetId, opfsPath };
+
+          const baseAsset: LocalAudioAsset = {
+            assetId,
+            fileName,
+            mimeType,
+            sizeBytes: blob.size,
+            durationSec: track.durationSec,
+            opfsPath,
+            title: track.title,
+            artist: track.artist,
+            sourceKey,
+            sourceLicense: track.license,
+          };
+          await saveAsset(baseAsset);
+
+          const { durationSec, analysis } = await analyzeAudioBlob(blob);
+          targetAsset =
+            (await updateAssetAnalysis(assetId, analysis, durationSec)) ?? {
+              ...baseAsset,
+              durationSec,
+              analysis,
+            };
+
+          const nextAssets = [...assets, targetAsset];
+          setAssets(nextAssets);
+          await savePlaylist(
+            buildLocalLibraryPlaylist(nextAssets, findLocalLibrary(await getAllPlaylists()))
+          );
+          await refreshQuota();
+        }
+
+        const currentPlaylists = await getAllPlaylists();
+        const targetPlaylist =
+          currentPlaylists.find((p) => p.id === activePlaylistId) ??
+          findLocalLibrary(currentPlaylists) ??
+          currentPlaylists[0];
+
+        let playItemId = `local_${targetAsset.assetId}`;
+        if (targetPlaylist && targetPlaylist.source === 'custom') {
+          const existingCustom = targetPlaylist.tracks.find(
+            (t) => t.assetId === targetAsset.assetId
+          );
+          if (existingCustom) {
+            playItemId = existingCustom.itemId;
+          } else {
+            const newItem = assetToTrackItem(targetAsset, createUniqueId('item'));
+            playItemId = newItem.itemId;
+            await savePlaylist({
+              ...targetPlaylist,
+              tracks: [...targetPlaylist.tracks, newItem],
+            });
+          }
+        } else {
+          const localLib = findLocalLibrary(currentPlaylists);
+          const localItem = localLib?.tracks.find((t) => t.assetId === targetAsset.assetId);
+          if (localItem) playItemId = localItem.itemId;
+        }
+
+        const refreshed = await getAllPlaylists();
+        setPlaylistsState({ status: 'success', data: refreshed });
+        if (!activePlaylistId && refreshed[0]) {
+          setActivePlaylistId(refreshed[0].id);
+        }
+
+        if (playNow) {
+          const alreadyInQueue = queueEntries.findIndex((q) => q.itemId === playItemId);
+          if (alreadyInQueue !== -1) {
+            void engine.playTrackAt(alreadyInQueue, true);
+          } else {
+            pendingAutoPlayItemIdRef.current = playItemId;
+          }
+        }
+      } catch (err) {
+        if (createdAsset) {
+          await Promise.allSettled([
+            deleteAudioBlob(createdAsset.opfsPath),
+            deleteAsset(createdAsset.assetId),
+          ]);
+        }
+        setGlobalError(
+          err instanceof Error
+            ? `Import en ligne impossible : ${err.message}`
+            : 'Import en ligne impossible.'
+        );
+      } finally {
+        setIngestionProgress(null);
+        setImportingOnlineKey(null);
+      }
+    },
+    [
+      activePlaylistId,
+      assets,
+      engine,
+      onlineLibraryClient,
+      queueEntries,
+      refreshQuota,
+    ]
+  );
+
   const currentPlayingItemId =
     engineState.currentIndex >= 0
       ? (queueEntries[engineState.currentIndex]?.itemId ?? null)
       : null;
+
+  const checkBackendHealth = useCallback(
+    async (signal: AbortSignal): Promise<boolean> => {
+      try {
+        const res = await audioIntelligenceClient.health(signal);
+        return res.service === 'ok';
+      } catch {
+        return false;
+      }
+    },
+    [audioIntelligenceClient]
+  );
 
   const getFrequencyData = useCallback(
     (target: Uint8Array<ArrayBuffer>) => engine.getFrequencyData(target),
@@ -1166,6 +1514,14 @@ export function App() {
         </div>
 
         <div className="topbar-actions">
+          <button
+            type="button"
+            className="btn-ghost btn-compact"
+            onClick={() => setShowTutorial(true)}
+            title="Ouvrir le guide et vérifier les clés / services"
+          >
+            📖 Guide
+          </button>
           <span className={`status-pill ${isOnline ? 'online' : 'offline'}`}>
             {isOnline ? 'En ligne' : 'Hors-ligne prêt'}
           </span>
@@ -1225,14 +1581,38 @@ export function App() {
           }
           onLoadDemoPack={() => void handleLoadDemoPack()}
           onSortHarmonic={(plId) => void handleSortHarmonic(plId)}
+          riotOnline={Boolean(riotStatus?.ok)}
+          riotLiveConnected={riotLiveConnected}
+          riotBridgeEnabled={riotBridgeEnabled}
+          riotCurating={riotCurating}
+          riotRationale={riotRationale}
+          riotDirectiveCount={riotDirectives.length}
+          onToggleRiotBridge={() => setRiotBridgeEnabled((v) => !v)}
+          onCurateWithRiot={(plId, prompt) => void handleCurateWithRiot(plId, prompt)}
           onPlayItem={handlePlayItem}
           onMoveTrack={(plId, itemId, offset) =>
             void handleMoveTrack(plId, itemId, offset)
           }
           onExportPlaylist={handleExportPlaylist}
           onImportPlaylistFile={(file) => void handleImportPlaylistFile(file)}
+          isOnline={isOnline}
+          importingOnlineKey={importingOnlineKey}
+          onSearchOnline={handleSearchOnline}
+          onImportOnlineTrack={(track, via, playNow) =>
+            void handleImportOnlineTrack(track, via, playNow)
+          }
         />
       </main>
+
+      <TutorialModal
+        open={showTutorial}
+        onClose={() => setShowTutorial(false)}
+        isOnline={isOnline}
+        riotOnline={Boolean(riotStatus?.ok)}
+        riotLiveConnected={riotLiveConnected}
+        storageUsedLabel={formatBytes(storageUsedBytes)}
+        onCheckBackendHealth={checkBackendHealth}
+      />
     </div>
   );
 }

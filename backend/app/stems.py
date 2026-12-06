@@ -11,6 +11,7 @@ from __future__ import annotations
 import atexit
 import hashlib
 import json
+import os
 import subprocess
 import tempfile
 import threading
@@ -21,8 +22,20 @@ import soundfile as sf
 
 from .config import BACKEND_ROOT
 
+def _resolve_stems_python() -> Path:
+    """Résout l'exécutable Python de `.venv-stems` sous Windows, macOS et Linux."""
+    venv_dir = BACKEND_ROOT / ".venv-stems"
+    win_py = venv_dir / "Scripts" / "python.exe"
+    posix_py = venv_dir / "bin" / "python"
+    if win_py.is_file():
+        return win_py
+    if posix_py.is_file():
+        return posix_py
+    return win_py if os.name == "nt" else posix_py
+
+
 STEM_NAMES = ("drums", "bass", "other", "vocals")
-STEMS_PYTHON = BACKEND_ROOT / ".venv-stems" / "Scripts" / "python.exe"
+STEMS_PYTHON = _resolve_stems_python()
 WORKER_SCRIPT = BACKEND_ROOT / "scripts" / "demucs_worker.py"
 STEMS_CACHE = BACKEND_ROOT / ".cache" / "stems"
 DEMUCS_SAMPLE_RATE = 44100
