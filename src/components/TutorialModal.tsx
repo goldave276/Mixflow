@@ -254,17 +254,22 @@ riot --app`}
 
           {activeTab === 'riot' && (
             <div className="tutorial-section">
-              <h3>Copilote DJ LLM (⚡ RIOT DJ)</h3>
+              <h3>Mode Autonome Non-DJ (🤖 Auto-DJ + transitions auto)</h3>
               <p>
-                Quand RIOT Studio tourne sur <code>:8790</code> et que ta playlist contient au
-                moins 2 pistes, clique sur <strong>⚡ RIOT DJ</strong> et donne une consigne en
-                français (ex. <em>« Montée progressive Afro/House sans clash vocal »</em>). RIOT
-                ordonne la setlist et verrouille les stratégies sûres tout en laissant à MixFlow
-                100 % du DSP et du beatmatch PLL.
+                Pas besoin d’être DJ ni de taper un prompt : clique simplement sur{' '}
+                <strong>🤖 Auto-DJ</strong> pour que RIOT (ou le tri harmonique local hors ligne)
+                organise automatiquement toute la playlist. Pendant la lecture avec AutoMix ON,
+                RIOT choisit aussi tout seul chaque transition selon de vraies règles DJ (roue de
+                Camelot ±1, beatmatch <code>±6 %</code> / demi-temps, rupture Open Format si
+                écart &gt; <code>14 %</code>, protection anti-clash vocal).
               </p>
-              <p className="tutorial-note">
-                Hors-ligne sans RIOT, utilise <strong>✨ Ordre intelligent</strong> pour le tri
-                harmonique local instantané.
+
+              <h3>Copilote DJ avancé (⚡ RIOT DJ)</h3>
+              <p>
+                Tu peux aussi cliquer sur <strong>⚡ RIOT DJ</strong> et choisir en 1 clic une
+                ambiance (<strong>🔥 Soirée</strong>, <strong>🌊 Détente</strong>,{' '}
+                <strong>🎯 Fluide</strong>) ou écrire ta propre consigne. MixFlow conserve 100 % du
+                DSP et du beatmatch PLL.
               </p>
 
               <h3>Gestes caméra & Auto-Ducking Voix (WS /ws/dj)</h3>

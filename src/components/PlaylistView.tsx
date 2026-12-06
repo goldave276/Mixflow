@@ -38,6 +38,7 @@ interface PlaylistViewProps {
   readonly riotDirectiveCount: number;
   readonly onToggleRiotBridge: () => void;
   readonly onCurateWithRiot: (playlistId: string, prompt: string) => void;
+  readonly onAutoDjMix: (playlistId: string) => void;
   readonly onPlayItem: (item: PlaylistTrackItem) => void;
   readonly onMoveTrack: (playlistId: string, itemId: string, offset: -1 | 1) => void;
   readonly onExportPlaylist: (playlistId: string) => void;
@@ -87,6 +88,7 @@ export function PlaylistView({
   riotDirectiveCount,
   onToggleRiotBridge,
   onCurateWithRiot,
+  onAutoDjMix,
   onPlayItem,
   onMoveTrack,
   onExportPlaylist,
@@ -525,6 +527,17 @@ export function PlaylistView({
               {activePlaylist.tracks.length >= 2 && (
                 <button
                   type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={riotCurating}
+                  onClick={() => onAutoDjMix(activePlaylist.id)}
+                  title="Organiser automatiquement la playlist pour des transitions fluides sans rien configurer"
+                >
+                  {riotCurating ? 'Auto-DJ…' : '🤖 Auto-DJ'}
+                </button>
+              )}
+              {activePlaylist.tracks.length >= 2 && (
+                <button
+                  type="button"
                   className="btn btn-secondary btn-sm"
                   onClick={() => onSortHarmonic(activePlaylist.id)}
                 >
@@ -595,6 +608,47 @@ export function PlaylistView({
                       ? '🎙️ Gestes & Voix ON'
                       : '🎙️ En attente RIOT'
                     : '🎙️ Gestes OFF'}
+                </button>
+              </div>
+              <div className="upload-bar">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={riotCurating}
+                  onClick={() =>
+                    onCurateWithRiot(
+                      activePlaylist.id,
+                      'Set soirée club progressif avec drops nets et énergie montante, sans clash vocal'
+                    )
+                  }
+                >
+                  🔥 Soirée
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={riotCurating}
+                  onClick={() =>
+                    onCurateWithRiot(
+                      activePlaylist.id,
+                      'Ambiance détente et transitions longues très douces sans rupture brutale'
+                    )
+                  }
+                >
+                  🌊 Détente
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={riotCurating}
+                  onClick={() =>
+                    onCurateWithRiot(
+                      activePlaylist.id,
+                      'Fluidité harmonique maximale et protection vocale stricte sur chaque transition'
+                    )
+                  }
+                >
+                  🎯 Fluide
                 </button>
               </div>
               <div className="upload-bar">

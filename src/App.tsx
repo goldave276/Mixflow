@@ -12,6 +12,7 @@ import {
   type OnlineTrackResult,
 } from './audio/ai/onlineLibraryClient';
 import {
+  AUTONOMOUS_DJ_PROMPT,
   RiotCopilotClient,
   parseDjBridgeEvent,
   type RiotDjStatus,
@@ -191,6 +192,7 @@ export function App() {
   const [showTutorial, setShowTutorial] = useState<boolean>(false);
   const backendGuardedPairsRef = useRef<Set<string>>(new Set());
   const riotDirectedPairsRef = useRef<Set<string>>(new Set());
+  const autoCuratedPairsRef = useRef<Set<string>>(new Set());
   const pendingAutoPlayItemIdRef = useRef<string | null>(null);
   const autoPreviewPairsRef = useRef<Set<string>>(new Set());
   const prewarmedBridgesRef = useRef<Map<string, StemsBridgePayload>>(new Map());
@@ -1195,6 +1197,94 @@ export function App() {
     }
   }, [engine, engineState.currentIndex, engineState.nextIndex, queueEntries, riotDirectives]);
 
+  // Pilotage autonome en lecture : dès qu'AutoMix et RIOT sont actifs, RIOT
+  // choisit silencieusement la stratégie DJ réelle de la prochaine transition
+  // sans que l'utilisateur non-DJ ait besoin de taper de consigne.
+  useEffect(() => {
+    if (!config.enabled || !riotBridgeEnabled || !riotStatus?.ok) return;
+    const currentEntry =
+      engineState.currentIndex >= 0 ? queueEntries[engineState.currentIndex] : undefined;
+    const nextEntry =
+      engineState.nextIndex >= 0 ? queueEntries[engineState.nextIndex] : undefined;
+    if (!currentEntry || !nextEntry || engineState.transition.isActive) return;
+
+    const pairKey = `${currentEntry.itemId}->${nextEntry.itemId}`;
+    const alreadyDirected = riotDirectives.some(
+      (d) => d.fromItemId === currentEntry.itemId && d.toItemId === nextEntry.itemId
+    );
+    if (alreadyDirected || autoCuratedPairsRef.current.has(pairKey)) return;
+
+    let cancelled = false;
+    const controller = new AbortController();
+    const debounceId = globalThis.setTimeout(() => {
+      autoCuratedPairsRef.current.add(pairKey);
+      const toTrackInput = (entry: QueueEntry) => ({
+        itemId: entry.itemId,
+        title: entry.track.title,
+        artist: entry.track.artists.join(', '),
+        bpm: entry.asset.analysis?.bpm,
+        camelotKey: entry.asset.analysis?.camelotKey,
+        energy: entry.asset.analysis?.mir?.emotionalEnergy,
+        vocalRatio: entry.asset.analysis?.mir?.vocals.overallVocalRatio,
+        durationSec: entry.asset.durationSec,
+      });
+
+      void riotClient
+        .curateSetlist(
+          'Choisis la meilleure transition DJ réelle pour cette paire.',
+          [toTrackInput(currentEntry), toTrackInput(nextEntry)],
+          controller.signal,
+          { keepOrder: true }
+        )
+        .then((res) => {
+          if (cancelled) return;
+          const liveState = engine.getState();
+          const liveCurrent =
+            liveState.currentIndex >= 0 ? queueEntries[liveState.currentIndex] : undefined;
+          const liveNext =
+            liveState.nextIndex >= 0 ? queueEntries[liveState.nextIndex] : undefined;
+          if (
+            liveCurrent?.itemId !== currentEntry.itemId ||
+            liveNext?.itemId !== nextEntry.itemId
+          ) {
+            return;
+          }
+          const directive = res.pairDirectives.find(
+            (d) => d.fromItemId === currentEntry.itemId && d.toItemId === nextEntry.itemId
+          );
+          if (!directive) return;
+          riotDirectedPairsRef.current.add(pairKey);
+          setRiotDirectives((prev) => [...prev, directive]);
+          setRiotRationale(directive.note || res.rationale);
+          if (directive.forceSafe) {
+            engine.setNextForceSafe(true);
+          } else if (directive.lockedStrategy) {
+            engine.setNextLockedStrategy(directive.lockedStrategy);
+          }
+        })
+        .catch(() => {
+          // Repli silencieux sur le moteur DJ local MixFlow si RIOT ne répond pas.
+        });
+    }, 600);
+
+    return () => {
+      cancelled = true;
+      globalThis.clearTimeout(debounceId);
+      controller.abort();
+    };
+  }, [
+    config.enabled,
+    engine,
+    engineState.currentIndex,
+    engineState.nextIndex,
+    engineState.transition.isActive,
+    queueEntries,
+    riotBridgeEnabled,
+    riotClient,
+    riotDirectives,
+    riotStatus?.ok,
+  ]);
+
   const handleToggleShuffle = () => {
     const enabling = !engineState.shuffle;
     const next = updatePlaybackPrefs({
@@ -1266,6 +1356,7 @@ export function App() {
         .filter((t): t is PlaylistTrackItem => Boolean(t));
 
       riotDirectedPairsRef.current.clear();
+      autoCuratedPairsRef.current.clear();
       setRiotDirectives(result.pairDirectives);
       setRiotRationale(result.rationale);
 
@@ -1278,6 +1369,64 @@ export function App() {
           ? `Copilote RIOT indisponible (${err.message}) — tu peux utiliser « ✨ Ordre intelligent » hors-ligne.`
           : 'Copilote RIOT indisponible.'
       );
+    } finally {
+      globalThis.clearTimeout(timeoutId);
+      setRiotCurating(false);
+    }
+  };
+
+  const handleAutoDjMix = async (playlistId: string) => {
+    if (playlistsState.status !== 'success') return;
+    const target = playlistsState.data.find((p) => p.id === playlistId);
+    if (!target || target.tracks.length < 2) return;
+
+    setGlobalError(null);
+    if (!riotStatus?.ok) {
+      await handleSortHarmonic(playlistId);
+      setRiotRationale('Ordre optimisé localement (BPM & roue de Camelot) sans RIOT.');
+      return;
+    }
+
+    setRiotCurating(true);
+    const byId = new Map(assets.map((a) => [a.assetId, a]));
+    const controller = new AbortController();
+    const timeoutId = globalThis.setTimeout(() => controller.abort(), 15000);
+    try {
+      const result = await riotClient.curateSetlist(
+        AUTONOMOUS_DJ_PROMPT,
+        target.tracks.map((track) => {
+          const asset = byId.get(track.assetId);
+          return {
+            itemId: track.itemId,
+            title: track.meta.title,
+            artist: track.meta.artists.join(', '),
+            bpm: asset?.analysis?.bpm,
+            camelotKey: asset?.analysis?.camelotKey,
+            energy: asset?.analysis?.mir?.emotionalEnergy,
+            vocalRatio: asset?.analysis?.mir?.vocals.overallVocalRatio,
+            durationSec: asset?.durationSec,
+          };
+        }),
+        controller.signal
+      );
+
+      const trackById = new Map(target.tracks.map((t) => [t.itemId, t]));
+      const reordered = result.orderedItemIds
+        .map((id) => trackById.get(id))
+        .filter((t): t is PlaylistTrackItem => Boolean(t));
+
+      riotDirectedPairsRef.current.clear();
+      autoCuratedPairsRef.current.clear();
+      setRiotDirectives(result.pairDirectives);
+      setRiotRationale(result.rationale);
+
+      await savePlaylist({ ...target, tracks: reordered });
+      const all = await getAllPlaylists();
+      setPlaylistsState({ status: 'success', data: all });
+    } catch {
+      // Pour un non-DJ, zéro erreur bloquante : repli automatique vers le tri harmonique local.
+      await handleSortHarmonic(playlistId);
+      setRiotRationale('Repli autonome local (BPM & roue de Camelot) appliqué.');
     } finally {
       globalThis.clearTimeout(timeoutId);
       setRiotCurating(false);
@@ -1588,6 +1737,7 @@ export function App() {
           riotDirectiveCount={riotDirectives.length}
           onToggleRiotBridge={() => setRiotBridgeEnabled((v) => !v)}
           onCurateWithRiot={(plId, prompt) => void handleCurateWithRiot(plId, prompt)}
+          onAutoDjMix={(plId) => void handleAutoDjMix(plId)}
           onPlayItem={handlePlayItem}
           onMoveTrack={(plId, itemId, offset) =>
             void handleMoveTrack(plId, itemId, offset)

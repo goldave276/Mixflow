@@ -106,15 +106,11 @@ Ouvrez jusqu’à 3 terminaux selon vos besoins :
 
 ---
 
-### Nouveauté 2 — Le Copilote DJ RIOT (`⚡ RIOT DJ`)
-Quand RIOT Studio tourne sur `:8790` et que votre playlist contient au moins 2 pistes :
-1. Cliquez sur **`⚡ RIOT DJ`** dans la barre d’actions de la playlist.
-2. Saisissez une consigne en langage naturel, par exemple :
-   > *« Organise un set de montée progressive Afro/House sans clash vocal »*
-3. Cliquez sur **`Organiser`** :
-   - RIOT analyse les métadonnées MIR (BPM, Camelot, énergie, ratio vocal) + vos préférences mémorisées dans `riot_memory.db`.
-   - Il réordonne la playlist et injecte des directives par paire (`forceSafe` ou `lockedStrategy`), tandis que MixFlow conserve 100 % du calcul DSP et du beatmatch PLL.
-   - Si RIOT est hors ligne, cliquez simplement sur **`✨ Ordre intelligent`** pour le tri harmonique local hors-ligne.
+### Nouveauté 2 — Auto-DJ autonome Non-DJ (`🤖 Auto-DJ`) & Copilote (`⚡ RIOT DJ`)
+- **Mode 1-clic zéro prompt (`🤖 Auto-DJ`)** : dès qu’une playlist contient au moins 2 pistes, cliquez sur **`🤖 Auto-DJ`**. RIOT organise automatiquement le set selon de vraies règles DJ (roue de Camelot, `±6 %` beatmatch, repli demi/double temps, rupture Open Format si écart `> 14 %`, anti-clash vocal) — avec repli harmonique local si RIOT est arrêté.
+- **Pilotage silencieux pendant la lecture** : lorsque AutoMix et RIOT (`:8790`) sont actifs, RIOT choisit automatiquement la stratégie de chaque prochaine transition sans réordonner le morceau en cours ni demander de prompt.
+- **Mode avancé (`⚡ RIOT DJ`)** : choisissez un préréglage rapide (**`🔥 Soirée`**, **`🌊 Détente`**, **`🎯 Fluide`**) ou tapez votre propre consigne avant de cliquer **`Organiser`**. MixFlow conserve 100 % du calcul DSP et du beatmatch PLL.
+- Si RIOT est hors ligne, cliquez sur **`✨ Ordre intelligent`** pour le tri harmonique local hors-ligne.
 
 ---
 

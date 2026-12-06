@@ -74,5 +74,17 @@ describe('riotClient', () => {
     ]);
     expect(res.orderedItemIds).toEqual(['t2', 't1']);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await client.curateSetlist(
+      'Transition paire',
+      [
+        { itemId: 't1', title: 'One', artist: 'A' },
+        { itemId: 't2', title: 'Two', artist: 'B' },
+      ],
+      undefined,
+      { keepOrder: true }
+    );
+    const secondCallInit = fetchMock.mock.calls[1]?.[1] as RequestInit | undefined;
+    expect(JSON.parse(String(secondCallInit?.body))).toMatchObject({ keepOrder: true });
   });
 });

@@ -165,6 +165,13 @@ export function parseRiotCurateResponse(
 
 type FetchFunction = typeof fetch;
 
+export const AUTONOMOUS_DJ_PROMPT =
+  'Organise ce set automatiquement comme un vrai DJ pro : continuité BPM, compatibilité harmonique Camelot, montée d’énergie naturelle et zéro clash vocal.';
+
+export interface RiotCurateOptions {
+  readonly keepOrder?: boolean;
+}
+
 export class RiotCopilotClient {
   readonly baseUrl: string;
   private readonly fetchImpl: FetchFunction;
@@ -208,12 +215,17 @@ export class RiotCopilotClient {
   async curateSetlist(
     prompt: string,
     tracks: readonly RiotCurateTrackInput[],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: RiotCurateOptions
   ): Promise<RiotCurateResult> {
     const response = await this.fetchImpl(`${this.baseUrl}/api/dj/curate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt, tracks }),
+      body: JSON.stringify({
+        prompt,
+        tracks,
+        ...(options?.keepOrder ? { keepOrder: true } : {}),
+      }),
       signal,
     });
     const payload = (await response.json().catch(() => null)) as unknown;
