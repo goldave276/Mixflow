@@ -3,7 +3,7 @@
  * Aucune dépendance DOM → testable en Node et réutilisable par le moteur audio.
  */
 
-import { computeCamelotCompatibility } from './engine/mir/harmony';
+import { computeCamelotCompatibility, foldedBpmDiffRatio } from './engine/mir/harmony';
 
 export type RepeatMode = 'off' | 'one' | 'all';
 
@@ -65,15 +65,6 @@ export interface ShuffleTrackHint {
   readonly durationSec?: number;
 }
 
-function foldedBpmRatio(bpmA?: number, bpmB?: number): number | null {
-  if (!bpmA || !bpmB || bpmA <= 0 || bpmB <= 0) return null;
-  return Math.min(
-    Math.abs(bpmB / bpmA - 1),
-    Math.abs((2 * bpmB) / bpmA - 1),
-    Math.abs((0.5 * bpmB) / bpmA - 1)
-  );
-}
-
 function candidateTier(
   current: ShuffleTrackHint | undefined,
   candidate: ShuffleTrackHint | undefined
@@ -83,7 +74,7 @@ function candidateTier(
   const durOk = candidate?.durationSec === undefined || candidate.durationSec >= 45;
   if (isFallback || !durOk) return 3;
 
-  const ratio = foldedBpmRatio(current?.bpm, candidate?.bpm);
+  const ratio = foldedBpmDiffRatio(current?.bpm, candidate?.bpm);
   if (conf >= 0.6 && ratio !== null && ratio <= 0.06) return 1;
   if (
     conf >= 0.45 &&
@@ -100,7 +91,7 @@ function compatibilityScore(
   candidate: ShuffleTrackHint | undefined
 ): number {
   let score = 0;
-  const ratio = foldedBpmRatio(current?.bpm, candidate?.bpm);
+  const ratio = foldedBpmDiffRatio(current?.bpm, candidate?.bpm);
   if (ratio !== null) {
     score += 60 - ratio * 600;
   }

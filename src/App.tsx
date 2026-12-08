@@ -19,7 +19,11 @@ import {
   type RiotPairDirective,
 } from './audio/ai/riotClient';
 import { shouldApplyBackendSafetyGuard } from './audio/ai/backendTransitionGuard';
-import { sortTracksHarmonically } from './audio/autoMixBot';
+import {
+  computeSmartOrderAverageScore,
+  sortTracksHarmonically,
+  type TrackOrderInfo,
+} from './audio/autoMixBot';
 import { generateDemoPack } from './audio/demoSynth';
 import {
   DualDeckEngine,
@@ -1308,17 +1312,36 @@ export function App() {
     if (!target || target.tracks.length < 2) return;
 
     const byId = new Map(assets.map((a) => [a.assetId, a]));
-    const sortedTracks = sortTracksHarmonically(target.tracks, (track) => {
+    const toOrderInfo = (track: PlaylistTrackItem): TrackOrderInfo => {
       const a = byId.get(track.assetId);
       return {
         bpm: a?.analysis?.bpm,
         camelotKey: a?.analysis?.camelotKey,
+        energy: a?.analysis?.mir?.emotionalEnergy,
+        confidence: a?.analysis?.confidence,
+        analysisKind: a?.analysis?.analysisKind,
       };
+    };
+    const activeItemId =
+      activePlaylistId === playlistId && engineState.currentIndex >= 0
+        ? queueEntries[engineState.currentIndex]?.itemId
+        : undefined;
+    const anchorIndex = activeItemId
+      ? target.tracks.findIndex((t) => t.itemId === activeItemId)
+      : -1;
+    const sortedTracks = sortTracksHarmonically(target.tracks, toOrderInfo, {
+      anchorIndex,
     });
+    const avgScorePct = Math.round(
+      computeSmartOrderAverageScore(sortedTracks, toOrderInfo) * 100
+    );
 
     await savePlaylist({ ...target, tracks: sortedTracks });
     const all = await getAllPlaylists();
     setPlaylistsState({ status: 'success', data: all });
+    setRiotRationale(
+      `Ordre intelligent (BPM + Camelot + énergie) — compatibilité moyenne ${avgScorePct} %.`
+    );
   };
 
   const handleCurateWithRiot = async (playlistId: string, prompt: string) => {

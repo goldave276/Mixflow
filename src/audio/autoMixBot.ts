@@ -15,8 +15,11 @@ import { evaluateChoreographyDsp } from './engine/ai/generativeComposer';
 import { computeOctaveFoldedMatch } from './engine/ai/transitionScorer';
 import {
   computeCamelotCompatibility,
+  computeSmartOrderAverageScore,
   parseCamelotKey,
+  scorePairCompatibility,
   sortTracksHarmonically,
+  type TrackOrderInfo,
 } from './engine/mir/harmony';
 import type {
   CreativeRecipe,
@@ -57,8 +60,11 @@ export interface BeatAlignedEntryParams {
 export {
   computeCamelotCompatibility,
   computeOctaveFoldedMatch,
+  computeSmartOrderAverageScore,
   parseCamelotKey,
+  scorePairCompatibility,
   sortTracksHarmonically,
+  type TrackOrderInfo,
 };
 
 export const computeHarmonicCompatibility = computeCamelotCompatibility;

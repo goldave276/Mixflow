@@ -183,16 +183,125 @@ export function computeRequiredSemitoneShift(
   return null;
 }
 
+export interface TrackOrderInfo {
+  readonly bpm?: number;
+  readonly camelotKey?: string;
+  readonly energy?: number;
+  readonly confidence?: number;
+  readonly analysisKind?: 'mir' | 'fallback';
+}
+
+export interface SmartOrderOptions {
+  readonly anchorIndex?: number;
+}
+
+/** Plus petit écart relatif BPM avec repliement d'octave (1x, 2x, 0.5x). */
+export function foldedBpmDiffRatio(bpmA?: number, bpmB?: number): number | null {
+  if (!bpmA || !bpmB || bpmA <= 0 || bpmB <= 0) return null;
+  return Math.min(
+    Math.abs(bpmB / bpmA - 1),
+    Math.abs((2 * bpmB) / bpmA - 1),
+    Math.abs((0.5 * bpmB) / bpmA - 1)
+  );
+}
+
+/**
+ * Score normalisé [0..1] de compatibilité DJ entre A (sortant) et B (entrant) :
+ * - BPM replié d'octave (45 %) avec palier fort au-delà de ±6 % / ±10 %
+ * - Roue de Camelot (35 %)
+ * - Continuité d'énergie (20 %, légère préférence pour une montée progressive douce)
+ */
+export function scorePairCompatibility(
+  from: TrackOrderInfo,
+  to: TrackOrderInfo
+): number {
+  const ratio = foldedBpmDiffRatio(from.bpm, to.bpm);
+  let bpmScore = 0.5;
+  if (ratio !== null) {
+    if (ratio <= 0.06) {
+      bpmScore = 1 - (ratio / 0.06) * 0.22;
+    } else if (ratio <= 0.1) {
+      bpmScore = 0.78 - ((ratio - 0.06) / 0.04) * 0.35;
+    } else {
+      bpmScore = Math.max(0, 0.43 - (ratio - 0.1) * 3.2);
+    }
+  }
+
+  const camelotScore =
+    from.camelotKey && to.camelotKey
+      ? computeCamelotCompatibility(from.camelotKey, to.camelotKey)
+      : 0.5;
+
+  let energyScore = 0.65;
+  if (
+    from.energy !== undefined &&
+    to.energy !== undefined &&
+    Number.isFinite(from.energy) &&
+    Number.isFinite(to.energy)
+  ) {
+    const delta = to.energy - from.energy;
+    const dist = Math.abs(delta);
+    energyScore = Math.max(0, 1 - dist * 1.45);
+    // Légère prime pour une montée d'énergie naturelle (0..+0.15) plutôt qu'une chute.
+    if (delta >= 0 && delta <= 0.15) {
+      energyScore = Math.min(1, energyScore + 0.06);
+    }
+  }
+
+  const qualityPenalty =
+    from.analysisKind === 'fallback' ||
+    to.analysisKind === 'fallback' ||
+    (from.confidence !== undefined && from.confidence < 0.5) ||
+    (to.confidence !== undefined && to.confidence < 0.5)
+      ? 0.06
+      : 0;
+
+  return Math.max(
+    0,
+    Math.min(1, 0.45 * bpmScore + 0.35 * camelotScore + 0.2 * energyScore - qualityPenalty)
+  );
+}
+
+/** Score moyen (0..1) d'une séquence ordonnée de pistes. */
+export function computeSmartOrderAverageScore<T>(
+  items: readonly T[],
+  getInfo: (item: T) => TrackOrderInfo
+): number {
+  if (items.length < 2) return 1;
+  let sum = 0;
+  for (let i = 0; i < items.length - 1; i++) {
+    const a = items[i];
+    const b = items[i + 1];
+    if (a === undefined || b === undefined) continue;
+    sum += scorePairCompatibility(getInfo(a), getInfo(b));
+  }
+  return sum / (items.length - 1);
+}
+
 export function sortTracksHarmonically<T>(
   items: readonly T[],
-  getInfo: (item: T) => { readonly bpm?: number; readonly camelotKey?: string }
+  getInfo: (item: T) => TrackOrderInfo,
+  options?: SmartOrderOptions
 ): T[] {
   if (items.length <= 2) return [...items];
 
-  const remaining = items.map((item) => ({ item, info: getInfo(item) }));
-  remaining.sort((a, b) => (a.info.bpm ?? 120) - (b.info.bpm ?? 120));
+  const remaining = items.map((item, idx) => ({ item, info: getInfo(item), idx }));
+  const anchorIdx = options?.anchorIndex ?? -1;
 
-  const first = remaining.shift();
+  let first: (typeof remaining)[number] | undefined;
+  if (anchorIdx >= 0 && anchorIdx < remaining.length) {
+    first = remaining.splice(anchorIdx, 1)[0];
+  } else {
+    remaining.sort((a, b) => {
+      const aFallback = a.info.analysisKind === 'fallback' ? 1 : 0;
+      const bFallback = b.info.analysisKind === 'fallback' ? 1 : 0;
+      if (aFallback !== bFallback) return aFallback - bFallback;
+      const bpmDiff = (a.info.bpm ?? 120) - (b.info.bpm ?? 120);
+      if (Math.abs(bpmDiff) > 2) return bpmDiff;
+      return (a.info.energy ?? 0.5) - (b.info.energy ?? 0.5);
+    });
+    first = remaining.shift();
+  }
   if (!first) return [];
 
   const ordered = [first];
@@ -201,21 +310,13 @@ export function sortTracksHarmonically<T>(
     if (!current) break;
 
     let bestIdx = 0;
-    let bestCost = Number.POSITIVE_INFINITY;
-    const curBpm = current.info.bpm ?? 120;
-
+    let bestScore = -1;
     for (let i = 0; i < remaining.length; i++) {
       const candidate = remaining[i];
       if (!candidate) continue;
-      const candBpm = candidate.info.bpm ?? 120;
-      const bpmDiffRatio = Math.abs(curBpm - candBpm) / Math.max(60, curBpm);
-      const harmonicCompat = computeCamelotCompatibility(
-        current.info.camelotKey,
-        candidate.info.camelotKey
-      );
-      const cost = bpmDiffRatio * 4 + (1 - harmonicCompat) * 1.6;
-      if (cost < bestCost) {
-        bestCost = cost;
+      const score = scorePairCompatibility(current.info, candidate.info);
+      if (score > bestScore) {
+        bestScore = score;
         bestIdx = i;
       }
     }

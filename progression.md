@@ -13,7 +13,7 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 | Vérification | Résultat |
 | --- | --- |
 | `npm run typecheck` | OK |
-| `npm test` | OK — 26 fichiers, 142 tests (08/12) |
+| `npm test` | OK — 26 fichiers, 143 tests (08/12) |
 | Backend Python (`unittest`) | OK — 34 tests (08/12) |
 | `vite build` | OK |
 | Git au début de l’audit | modifications locales existantes, conservées et auditées |
@@ -545,3 +545,9 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 - **Fenêtres adaptatives & loudness ([transition_lab.py](file:///c:/Users/MSI/Desktop/music/backend/app/transition_lab.py), [main.py](file:///c:/Users/MSI/Desktop/music/backend/app/main.py), [App.tsx](file:///c:/Users/MSI/Desktop/music/src/App.tsx), [audioIntelligenceClient.ts](file:///c:/Users/MSI/Desktop/music/src/audio/ai/audioIntelligenceClient.ts))** : suppression du plafond `16` mesures → budget adaptatif `4..36` mesures (défaut `20` mesures) selon la durée réelle de A et B, stabilisation bi-moitié dans `_relock_local_grid`, maintien du gain d'équilibrage B sur toute la transition + début de queue (`max_boost=1.62`).
 - **Phrases & respiration vocale ([stem_mix.py](file:///c:/Users/MSI/Desktop/music/backend/app/stem_mix.py), [self_play.py](file:///c:/Users/MSI/Desktop/music/backend/app/self_play.py))** : calage des relais sur frontières 4/8 temps pour `>= 16` mesures, tolérance et récompense de la zone de respiration instrumentale (`a_vocal_out <= 0.38`, `b_vocal_in >= 0.56`, écart `>= 0.22`) et du relais basse/drums échelonné.
 - **Vérification** : `npm run typecheck`, `npm test` (**26 fichiers / 142 tests**), `npm run build` et backend `unittest` (**34 tests**) OK.
+
+### 08/12/2026 (Suite 34) — Phase 11A : Scoring Auto-ordre intelligent (BPM + Camelot + énergie)
+
+- **Scoring unifié ([harmony.ts](file:///c:/Users/MSI/Desktop/music/src/audio/engine/mir/harmony.ts), [queueOrder.ts](file:///c:/Users/MSI/Desktop/music/src/audio/queueOrder.ts), [autoMixBot.ts](file:///c:/Users/MSI/Desktop/music/src/audio/autoMixBot.ts))** : ajout de `foldedBpmDiffRatio`, `scorePairCompatibility` (`BPM 45 %` avec repliement d’octave `1x/2x/0.5x` et palier `±6 % / ±10 %`, `Camelot 35 %`, `énergie 20 %` avec prime montée douce, malus `fallback`) et `computeSmartOrderAverageScore`. Déduplication de `foldedBpmRatio` dans `queueOrder.ts`.
+- **Intégration UI ([App.tsx](file:///c:/Users/MSI/Desktop/music/src/App.tsx))** : `handleSortHarmonic` transmet désormais énergie, confiance et provenance MIR, préserve la piste en cours (`anchorIndex`) et affiche la compatibilité moyenne calculée.
+- **Vérification** : `npm run typecheck`, `npm test` (**26 fichiers / 143 tests**), `npm run build` OK (`task.md` Phase 11A entièrement cochée).

@@ -6,10 +6,12 @@ import {
   computeEchoDelaySec,
   computeOctaveFoldedMatch,
   computePhaseLockRate,
+  computeSmartOrderAverageScore,
   computeTargetPlaybackRate,
   computeTempoBridgeRates,
   computeTransitionCurves,
   getDeferredIncomingStartProgress,
+  scorePairCompatibility,
   sortTracksHarmonically,
 } from '../autoMixBot';
 import type { AutoMixConfig, TrackAnalysis } from '../../types/music';
@@ -65,6 +67,28 @@ describe('autoMixBot Facade & ±6% Beatmatch Engine', () => {
     ];
     const sorted = sortTracksHarmonically(tracks, (t) => t);
     expect(sorted.map((t) => t.id)).toEqual(['t1', 't2', 't3', 'far']);
+  });
+
+  it('score les paires BPM (avec octave-folding) + Camelot + énergie et préserve la piste ancrée', () => {
+    const base = { bpm: 114, camelotKey: '8A', energy: 0.58, confidence: 0.9 };
+    const greatHalfTime = { bpm: 57, camelotKey: '8A', energy: 0.64, confidence: 0.9 };
+    const harshJump = { bpm: 132, camelotKey: '3B', energy: 0.15, confidence: 0.9 };
+
+    expect(scorePairCompatibility(base, greatHalfTime)).toBeGreaterThan(0.88);
+    expect(scorePairCompatibility(base, harshJump)).toBeLessThan(0.45);
+
+    const setlist = [
+      { id: 'clash', bpm: 132, camelotKey: '3B', energy: 0.2 },
+      { id: 'anchor', bpm: 114, camelotKey: '8A', energy: 0.58 },
+      { id: 'match', bpm: 57, camelotKey: '9A', energy: 0.64 },
+      { id: 'bridge', bpm: 120, camelotKey: '9A', energy: 0.68 },
+    ];
+    const anchored = sortTracksHarmonically(setlist, (t) => t, { anchorIndex: 1 });
+    expect(anchored[0]?.id).toBe('anchor');
+    expect(anchored[1]?.id).toBe('match');
+    expect(computeSmartOrderAverageScore(anchored, (t) => t)).toBeGreaterThan(
+      computeSmartOrderAverageScore(setlist, (t) => t)
+    );
   });
 
   it('applique octave-folding (half-time / double-time) sur les BPM', () => {
