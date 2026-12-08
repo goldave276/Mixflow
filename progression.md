@@ -13,7 +13,7 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 | Vérification | Résultat |
 | --- | --- |
 | `npm run typecheck` | OK |
-| `npm test` | OK — 26 fichiers, 143 tests (08/12) |
+| `npm test` | OK — 26 fichiers, 144 tests (08/12) |
 | Backend Python (`unittest`) | OK — 34 tests (08/12) |
 | `vite build` | OK |
 | Git au début de l’audit | modifications locales existantes, conservées et auditées |
@@ -551,3 +551,9 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 - **Scoring unifié ([harmony.ts](file:///c:/Users/MSI/Desktop/music/src/audio/engine/mir/harmony.ts), [queueOrder.ts](file:///c:/Users/MSI/Desktop/music/src/audio/queueOrder.ts), [autoMixBot.ts](file:///c:/Users/MSI/Desktop/music/src/audio/autoMixBot.ts))** : ajout de `foldedBpmDiffRatio`, `scorePairCompatibility` (`BPM 45 %` avec repliement d’octave `1x/2x/0.5x` et palier `±6 % / ±10 %`, `Camelot 35 %`, `énergie 20 %` avec prime montée douce, malus `fallback`) et `computeSmartOrderAverageScore`. Déduplication de `foldedBpmRatio` dans `queueOrder.ts`.
 - **Intégration UI ([App.tsx](file:///c:/Users/MSI/Desktop/music/src/App.tsx))** : `handleSortHarmonic` transmet désormais énergie, confiance et provenance MIR, préserve la piste en cours (`anchorIndex`) et affiche la compatibilité moyenne calculée.
 - **Vérification** : `npm run typecheck`, `npm test` (**26 fichiers / 143 tests**), `npm run build` OK (`task.md` Phase 11A entièrement cochée).
+
+### 08/12/2026 (Suite 35) — Phase 11B : toggle Auto-ordre & pré-calcul anticipé `B → C`
+
+- **Auto-ordre activable ([playbackPrefs.ts](file:///c:/Users/MSI/Desktop/music/src/storage/playbackPrefs.ts), [PlaylistView.tsx](file:///c:/Users/MSI/Desktop/music/src/components/PlaylistView.tsx), [App.tsx](file:///c:/Users/MSI/Desktop/music/src/App.tsx))** : persistance de `autoOrder` dans `localStorage`, bouton toggle `✨ Auto-ordre ON / OFF` (`aria-pressed`), tri automatique à l’activation et à l’ajout de pistes, et désactivation propre lors d’un déplacement manuel `↑/↓` pour laisser la priorité à l’utilisateur.
+- **Pré-calcul anticipé `A → B` et `B → C` ([dualDeckEngine.ts](file:///c:/Users/MSI/Desktop/music/src/audio/dualDeckEngine.ts), [App.tsx](file:///c:/Users/MSI/Desktop/music/src/App.tsx))** : exposition de `followingIndex` sur `EngineState` (respectant Shuffle/Repeat/Auto-ordre) et factorisation dans `requestStemsBridgeForPair` (`bars: 20, useStems: true`).
+- **Vérification** : `npm run typecheck`, `npm test` (**26 fichiers / 144 tests**), `npm run build` OK.

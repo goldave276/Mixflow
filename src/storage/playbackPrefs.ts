@@ -9,6 +9,7 @@ export interface PlaybackPrefs {
   readonly shuffle: boolean;
   readonly repeat: RepeatMode;
   readonly shuffleSeed: number;
+  readonly autoOrder: boolean;
 }
 
 const STORAGE_KEY = 'mixflow.playback.v1';
@@ -18,6 +19,7 @@ export const DEFAULT_PLAYBACK_PREFS: PlaybackPrefs = {
   shuffle: false,
   repeat: 'off',
   shuffleSeed: 1,
+  autoOrder: false,
 };
 
 export function clampVolume(value: number): number {
@@ -42,6 +44,7 @@ export function parsePlaybackPrefs(raw: string | null): PlaybackPrefs {
         typeof rec.shuffleSeed === 'number' && Number.isInteger(rec.shuffleSeed)
           ? rec.shuffleSeed >>> 0
           : DEFAULT_PLAYBACK_PREFS.shuffleSeed,
+      autoOrder: rec.autoOrder === true,
     };
   } catch {
     return DEFAULT_PLAYBACK_PREFS;

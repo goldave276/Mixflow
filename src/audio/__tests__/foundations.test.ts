@@ -92,7 +92,13 @@ describe('playbackPrefs — parsing robuste', () => {
     const parsed = parsePlaybackPrefs(
       JSON.stringify({ volume: 3, shuffle: true, repeat: 'bad', shuffleSeed: 12 })
     );
-    expect(parsed).toEqual({ volume: 1, shuffle: true, repeat: 'off', shuffleSeed: 12 });
+    expect(parsed).toEqual({
+      volume: 1,
+      shuffle: true,
+      repeat: 'off',
+      shuffleSeed: 12,
+      autoOrder: false,
+    });
     expect(clampVolume(-1)).toBe(0);
     expect(clampVolume(Number.NaN)).toBe(DEFAULT_PLAYBACK_PREFS.volume);
   });

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { analyzeAudioBlob } from './audio/audioAnalyzer';
 import {
   AudioIntelligenceClient,
+  type AudioIntelligencePreview,
   type DuelPair,
   type DuelStatus,
 } from './audio/ai/audioIntelligenceClient';
@@ -194,6 +195,9 @@ export function App() {
   const [riotDirectives, setRiotDirectives] = useState<readonly RiotPairDirective[]>([]);
   const [importingOnlineKey, setImportingOnlineKey] = useState<string | null>(null);
   const [showTutorial, setShowTutorial] = useState<boolean>(false);
+  const [autoOrderEnabled, setAutoOrderEnabled] = useState<boolean>(
+    () => playbackPrefsRef.current?.autoOrder ?? false
+  );
   const backendGuardedPairsRef = useRef<Set<string>>(new Set());
   const riotDirectedPairsRef = useRef<Set<string>>(new Set());
   const autoCuratedPairsRef = useRef<Set<string>>(new Set());
@@ -466,16 +470,92 @@ export function App() {
     stemsPrepState,
   ]);
 
+  const requestStemsBridgeForPair = useCallback(
+    async (
+      fromEntry: QueueEntry,
+      toEntry: QueueEntry,
+      signal?: AbortSignal
+    ): Promise<{
+      readonly preview: AudioIntelligencePreview;
+      readonly bridge: StemsBridgePayload | null;
+    }> => {
+      const [blobA, blobB] = await Promise.all([
+        readAudioBlob(fromEntry.asset.opfsPath),
+        readAudioBlob(toEntry.asset.opfsPath),
+      ]);
+      if (!blobA || !blobB) {
+        throw new Error('Audio local indisponible pour le plan IA.');
+      }
+      const preview = await audioIntelligenceClient.renderPreview(blobA, blobB, {
+        fileNameA: fromEntry.asset.fileName,
+        fileNameB: toEntry.asset.fileName,
+        bars: 20,
+        maxStretch: 0.08,
+        useStems: true,
+        signal,
+      });
+      const hasStemsBridge =
+        preview.bridgeStartASec !== null &&
+        preview.bridgeResumeBSec !== null &&
+        preview.bridgeDurationSec !== null;
+      return {
+        preview,
+        bridge: hasStemsBridge
+          ? {
+              fromItemId: fromEntry.itemId,
+              toItemId: toEntry.itemId,
+              wavUrl: preview.previewUrl,
+              startASec: preview.bridgeStartASec!,
+              resumeBSec: preview.bridgeResumeBSec!,
+              durationSec: preview.bridgeDurationSec!,
+            }
+          : null,
+      };
+    },
+    [audioIntelligenceClient]
+  );
+
   useEffect(() => {
     const currentEntry =
       engineState.currentIndex >= 0 ? queueEntries[engineState.currentIndex] : undefined;
     const nextEntry =
       engineState.nextIndex >= 0 ? queueEntries[engineState.nextIndex] : undefined;
+    const followingEntry =
+      engineState.followingIndex >= 0
+        ? queueEntries[engineState.followingIndex]
+        : undefined;
     if (!config.enabled || !isOnline || !currentEntry || !nextEntry) {
       setStemsPrepState('idle');
       setStemsPrepReason(null);
       return;
     }
+
+    let cancelled = false;
+    const controller = new AbortController();
+    const timeoutId = globalThis.setTimeout(() => controller.abort(), 180_000);
+
+    const scheduleLookahead = () => {
+      if (cancelled || !followingEntry || followingEntry.itemId === nextEntry.itemId) return;
+      const nextKey = [nextEntry.itemId, followingEntry.itemId].join(':');
+      if (
+        prewarmedBridgesRef.current.has(nextKey) ||
+        autoPreviewPairsRef.current.has(nextKey)
+      ) {
+        return;
+      }
+      autoPreviewPairsRef.current.add(nextKey);
+      void requestStemsBridgeForPair(nextEntry, followingEntry, controller.signal)
+        .then(({ bridge }) => {
+          if (bridge) {
+            prewarmedBridgesRef.current.set(nextKey, bridge);
+          } else {
+            autoPreviewPairsRef.current.delete(nextKey);
+          }
+        })
+        .catch(() => {
+          autoPreviewPairsRef.current.delete(nextKey);
+        });
+    };
 
     const pairKey = [currentEntry.itemId, nextEntry.itemId].join(':');
     const cachedBridge = prewarmedBridgesRef.current.get(pairKey);
@@ -484,47 +564,40 @@ export function App() {
         setStemsPrepState('preparing');
         setStemsPrepReason(null);
         void engine.setStemsBridge(cachedBridge).then((ok) => {
+          if (cancelled) return;
           setStemsPrepState(ok ? 'ready' : 'fallback');
           setStemsPrepReason(ok ? null : 'Décodage audio du pont Stems impossible');
+          if (ok) scheduleLookahead();
         });
       } else {
         setStemsPrepState('ready');
         setStemsPrepReason(null);
+        scheduleLookahead();
       }
-      return;
+      return () => {
+        cancelled = true;
+        controller.abort();
+        globalThis.clearTimeout(timeoutId);
+      };
     }
     if (autoPreviewPairsRef.current.has(pairKey)) {
       if (engineState.stemsBridgeReady) {
         setStemsPrepState('ready');
         setStemsPrepReason(null);
+        scheduleLookahead();
       }
-      return;
+      return () => {
+        cancelled = true;
+        controller.abort();
+        globalThis.clearTimeout(timeoutId);
+      };
     }
     autoPreviewPairsRef.current.add(pairKey);
 
-    let cancelled = false;
     setStemsPrepState('preparing');
     setStemsPrepReason(null);
-    const controller = new AbortController();
-    const timeoutId = globalThis.setTimeout(() => controller.abort(), 180_000);
-    void Promise.all([
-      readAudioBlob(currentEntry.asset.opfsPath),
-      readAudioBlob(nextEntry.asset.opfsPath),
-    ])
-      .then(([blobA, blobB]) => {
-        if (!blobA || !blobB) {
-          throw new Error('Audio local indisponible pour le plan IA.');
-        }
-        return audioIntelligenceClient.renderPreview(blobA, blobB, {
-          fileNameA: currentEntry.asset.fileName,
-          fileNameB: nextEntry.asset.fileName,
-          bars: 20,
-          maxStretch: 0.08,
-          useStems: true,
-          signal: controller.signal,
-        });
-      })
-      .then(async (preview) => {
+    void requestStemsBridgeForPair(currentEntry, nextEntry, controller.signal)
+      .then(async ({ preview, bridge }) => {
         if (cancelled) return;
         const liveState = engine.getState();
         const liveCurrent =
@@ -534,11 +607,7 @@ export function App() {
         if (liveCurrent?.itemId !== currentEntry.itemId || liveNext?.itemId !== nextEntry.itemId) {
           return;
         }
-        const hasStemsBridge =
-          preview.bridgeStartASec !== null &&
-          preview.bridgeResumeBSec !== null &&
-          preview.bridgeDurationSec !== null;
-        if (hasStemsBridge && preview.transitionPlan) {
+        if (bridge && preview.transitionPlan) {
           engine.setAuthoritativeAiPlan(
             preview.transitionPlan,
             currentEntry.itemId,
@@ -547,68 +616,13 @@ export function App() {
         } else {
           engine.clearAuthoritativeAiPlan();
         }
-        if (hasStemsBridge) {
-          const bridgePayload: StemsBridgePayload = {
-            fromItemId: currentEntry.itemId,
-            toItemId: nextEntry.itemId,
-            wavUrl: preview.previewUrl,
-            startASec: preview.bridgeStartASec!,
-            resumeBSec: preview.bridgeResumeBSec!,
-            durationSec: preview.bridgeDurationSec!,
-          };
-          prewarmedBridgesRef.current.set(pairKey, bridgePayload);
-          const loaded = await engine.setStemsBridge(bridgePayload);
+        if (bridge) {
+          prewarmedBridgesRef.current.set(pairKey, bridge);
+          const loaded = await engine.setStemsBridge(bridge);
           if (!cancelled) {
             setStemsPrepState(loaded ? 'ready' : 'fallback');
             setStemsPrepReason(loaded ? null : 'Décodage audio du pont Stems impossible');
-            // Lookahead : pré-préparer B -> C en arrière-plan pendant que A joue.
-            const lookaheadIndex =
-              engineState.nextIndex >= 0 && engineState.nextIndex + 1 < queueEntries.length
-                ? engineState.nextIndex + 1
-                : -1;
-            const afterEntry = lookaheadIndex >= 0 ? queueEntries[lookaheadIndex] : undefined;
-            if (afterEntry && afterEntry.itemId !== nextEntry.itemId) {
-              const nextKey = [nextEntry.itemId, afterEntry.itemId].join(':');
-              if (
-                !prewarmedBridgesRef.current.has(nextKey) &&
-                !autoPreviewPairsRef.current.has(nextKey)
-              ) {
-                void Promise.all([
-                  readAudioBlob(nextEntry.asset.opfsPath),
-                  readAudioBlob(afterEntry.asset.opfsPath),
-                ])
-                  .then(([b1, b2]) =>
-                    b1 && b2
-                      ? audioIntelligenceClient.renderPreview(b1, b2, {
-                          fileNameA: nextEntry.asset.fileName,
-                          fileNameB: afterEntry.asset.fileName,
-                          bars: 20,
-                          maxStretch: 0.08,
-                          useStems: true,
-                        })
-                      : null
-                  )
-                  .then((nextPreview) => {
-                    if (
-                      nextPreview &&
-                      nextPreview.bridgeStartASec !== null &&
-                      nextPreview.bridgeResumeBSec !== null &&
-                      nextPreview.bridgeDurationSec !== null
-                    ) {
-                      autoPreviewPairsRef.current.add(nextKey);
-                      prewarmedBridgesRef.current.set(nextKey, {
-                        fromItemId: nextEntry.itemId,
-                        toItemId: afterEntry.itemId,
-                        wavUrl: nextPreview.previewUrl,
-                        startASec: nextPreview.bridgeStartASec,
-                        resumeBSec: nextPreview.bridgeResumeBSec,
-                        durationSec: nextPreview.bridgeDurationSec,
-                      });
-                    }
-                  })
-                  .catch(() => undefined);
-              }
-            }
+            if (loaded) scheduleLookahead();
           }
           return;
         }
@@ -640,14 +654,15 @@ export function App() {
       globalThis.clearTimeout(timeoutId);
     };
   }, [
-    audioIntelligenceClient,
     config.enabled,
     engine,
     engineState.currentIndex,
+    engineState.followingIndex,
     engineState.nextIndex,
     engineState.stemsBridgeReady,
     isOnline,
     queueEntries,
+    requestStemsBridgeForPair,
   ]);
 
   const handleConfigChange = (next: AutoMixConfig) => {
@@ -712,6 +727,44 @@ export function App() {
       }
     },
     [activeDuel, audioIntelligenceClient]
+  );
+
+  const applySmartOrder = useCallback(
+    (playlist: MixPlaylist, assetList: readonly LocalAudioAsset[]) => {
+      if (playlist.tracks.length < 2) {
+        return { playlist, avgScorePct: 100 };
+      }
+      const byId = new Map(assetList.map((a) => [a.assetId, a]));
+      const toOrderInfo = (track: PlaylistTrackItem): TrackOrderInfo => {
+        const a = byId.get(track.assetId);
+        return {
+          bpm: a?.analysis?.bpm,
+          camelotKey: a?.analysis?.camelotKey,
+          energy: a?.analysis?.mir?.emotionalEnergy,
+          confidence: a?.analysis?.confidence,
+          analysisKind: a?.analysis?.analysisKind,
+        };
+      };
+      const liveState = engine.getState();
+      const activeItemId =
+        playlist.id === activePlaylistId && liveState.currentIndex >= 0
+          ? liveState.queue[liveState.currentIndex]?.itemId
+          : undefined;
+      const anchorIndex = activeItemId
+        ? playlist.tracks.findIndex((t) => t.itemId === activeItemId)
+        : -1;
+      const sortedTracks = sortTracksHarmonically(playlist.tracks, toOrderInfo, {
+        anchorIndex,
+      });
+      const avgScorePct = Math.round(
+        computeSmartOrderAverageScore(sortedTracks, toOrderInfo) * 100
+      );
+      return {
+        playlist: { ...playlist, tracks: sortedTracks },
+        avgScorePct,
+      };
+    },
+    [activePlaylistId, engine]
   );
 
   const ingestLocalFiles = useCallback(
@@ -783,8 +836,12 @@ export function App() {
         }
 
         setAssets(nextAssets);
+        const rawLocalLib = buildLocalLibraryPlaylist(
+          nextAssets,
+          findLocalLibrary(await getAllPlaylists())
+        );
         await savePlaylist(
-          buildLocalLibraryPlaylist(nextAssets, findLocalLibrary(await getAllPlaylists()))
+          autoOrderEnabled ? applySmartOrder(rawLocalLib, nextAssets).playlist : rawLocalLib
         );
         const all = await getAllPlaylists();
         setPlaylistsState({ status: 'success', data: all });
@@ -807,7 +864,7 @@ export function App() {
         setIngestionProgress(null);
       }
     },
-    [assets, refreshQuota]
+    [applySmartOrder, assets, autoOrderEnabled, refreshQuota]
   );
 
   const handleLoadDemoPack = async () => {
@@ -915,7 +972,9 @@ export function App() {
         assetToTrackItem(asset, createUniqueId('item')),
       ],
     };
-    await savePlaylist(updated);
+    await savePlaylist(
+      autoOrderEnabled ? applySmartOrder(updated, assets).playlist : updated
+    );
     const all = await getAllPlaylists();
     setPlaylistsState({ status: 'success', data: all });
   };
@@ -1004,6 +1063,10 @@ export function App() {
     const from = target.tracks.findIndex((t) => t.itemId === itemId);
     if (from === -1) return;
     const tracks = moveItem(target.tracks, from, from + offset);
+    if (autoOrderEnabled) {
+      updatePlaybackPrefs({ autoOrder: false });
+      setAutoOrderEnabled(false);
+    }
     // Mise à jour optimiste : l'UI répond immédiatement, IndexedDB suit.
     setPlaylistsState({
       status: 'success',
@@ -1311,37 +1374,24 @@ export function App() {
     const target = playlistsState.data.find((p) => p.id === playlistId);
     if (!target || target.tracks.length < 2) return;
 
-    const byId = new Map(assets.map((a) => [a.assetId, a]));
-    const toOrderInfo = (track: PlaylistTrackItem): TrackOrderInfo => {
-      const a = byId.get(track.assetId);
-      return {
-        bpm: a?.analysis?.bpm,
-        camelotKey: a?.analysis?.camelotKey,
-        energy: a?.analysis?.mir?.emotionalEnergy,
-        confidence: a?.analysis?.confidence,
-        analysisKind: a?.analysis?.analysisKind,
-      };
-    };
-    const activeItemId =
-      activePlaylistId === playlistId && engineState.currentIndex >= 0
-        ? queueEntries[engineState.currentIndex]?.itemId
-        : undefined;
-    const anchorIndex = activeItemId
-      ? target.tracks.findIndex((t) => t.itemId === activeItemId)
-      : -1;
-    const sortedTracks = sortTracksHarmonically(target.tracks, toOrderInfo, {
-      anchorIndex,
-    });
-    const avgScorePct = Math.round(
-      computeSmartOrderAverageScore(sortedTracks, toOrderInfo) * 100
-    );
-
-    await savePlaylist({ ...target, tracks: sortedTracks });
+    const { playlist: orderedPlaylist, avgScorePct } = applySmartOrder(target, assets);
+    await savePlaylist(orderedPlaylist);
     const all = await getAllPlaylists();
     setPlaylistsState({ status: 'success', data: all });
     setRiotRationale(
-      `Ordre intelligent (BPM + Camelot + énergie) — compatibilité moyenne ${avgScorePct} %.`
+      `Auto-ordre intelligent (BPM + Camelot + énergie) — compatibilité moyenne ${avgScorePct} %.`
     );
+  };
+
+  const handleToggleAutoOrder = async (playlistId: string) => {
+    const next = !autoOrderEnabled;
+    updatePlaybackPrefs({ autoOrder: next });
+    setAutoOrderEnabled(next);
+    if (next) {
+      await handleSortHarmonic(playlistId);
+    } else {
+      setRiotRationale('Auto-ordre désactivé : réorganisation manuelle ↑/↓ active.');
+    }
   };
 
   const handleCurateWithRiot = async (playlistId: string, prompt: string) => {
@@ -1577,8 +1627,12 @@ export function App() {
 
           const nextAssets = [...assets, targetAsset];
           setAssets(nextAssets);
+          const rawLib = buildLocalLibraryPlaylist(
+            nextAssets,
+            findLocalLibrary(await getAllPlaylists())
+          );
           await savePlaylist(
-            buildLocalLibraryPlaylist(nextAssets, findLocalLibrary(await getAllPlaylists()))
+            autoOrderEnabled ? applySmartOrder(rawLib, nextAssets).playlist : rawLib
           );
           await refreshQuota();
         }
@@ -1599,10 +1653,13 @@ export function App() {
           } else {
             const newItem = assetToTrackItem(targetAsset, createUniqueId('item'));
             playItemId = newItem.itemId;
-            await savePlaylist({
+            const updatedCustom: MixPlaylist = {
               ...targetPlaylist,
               tracks: [...targetPlaylist.tracks, newItem],
-            });
+            };
+            await savePlaylist(
+              autoOrderEnabled ? applySmartOrder(updatedCustom, assets).playlist : updatedCustom
+            );
           }
         } else {
           const localLib = findLocalLibrary(currentPlaylists);
@@ -1751,7 +1808,8 @@ export function App() {
             void ingestLocalFiles(Array.from(fileList))
           }
           onLoadDemoPack={() => void handleLoadDemoPack()}
-          onSortHarmonic={(plId) => void handleSortHarmonic(plId)}
+          autoOrderEnabled={autoOrderEnabled}
+          onToggleAutoOrder={(plId) => void handleToggleAutoOrder(plId)}
           riotOnline={Boolean(riotStatus?.ok)}
           riotLiveConnected={riotLiveConnected}
           riotBridgeEnabled={riotBridgeEnabled}

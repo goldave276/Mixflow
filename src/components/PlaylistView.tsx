@@ -29,7 +29,8 @@ interface PlaylistViewProps {
   readonly onDeleteAssets: (assetIds: readonly string[]) => void;
   readonly onFilesSelected: (files: FileList) => void;
   readonly onLoadDemoPack: () => void;
-  readonly onSortHarmonic: (playlistId: string) => void;
+  readonly autoOrderEnabled: boolean;
+  readonly onToggleAutoOrder: (playlistId: string) => void;
   readonly riotOnline: boolean;
   readonly riotLiveConnected: boolean;
   readonly riotBridgeEnabled: boolean;
@@ -79,7 +80,8 @@ export function PlaylistView({
   onDeleteAssets,
   onFilesSelected,
   onLoadDemoPack,
-  onSortHarmonic,
+  autoOrderEnabled,
+  onToggleAutoOrder,
   riotOnline,
   riotLiveConnected,
   riotBridgeEnabled,
@@ -538,10 +540,12 @@ export function PlaylistView({
               {activePlaylist.tracks.length >= 2 && (
                 <button
                   type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => onSortHarmonic(activePlaylist.id)}
+                  className={`btn btn-secondary btn-sm mode-toggle ${autoOrderEnabled ? 'active' : ''}`}
+                  aria-pressed={autoOrderEnabled}
+                  onClick={() => onToggleAutoOrder(activePlaylist.id)}
+                  title="Trier automatiquement par compatibilité BPM, Camelot et énergie tout en gardant ↑/↓ manuels possibles"
                 >
-                  ✨ Ordre intelligent
+                  {autoOrderEnabled ? '✨ Auto-ordre ON' : '✨ Auto-ordre OFF'}
                 </button>
               )}
               {activePlaylist.tracks.length >= 2 && (

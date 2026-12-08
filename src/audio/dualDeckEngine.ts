@@ -67,6 +67,8 @@ export interface EngineState {
   readonly currentIndex: number;
   /** Index de queue du vrai morceau suivant (tient compte de Shuffle et Repeat). */
   readonly nextIndex: number;
+  /** Index de queue du morceau après `nextIndex` (pour pré-calcul anticipé B -> C). */
+  readonly followingIndex: number;
   readonly decks: {
     readonly A: DeckSnapshot;
     readonly B: DeckSnapshot;
@@ -2364,11 +2366,23 @@ export class DualDeckEngine {
   }
 
   public getState(): EngineState {
+    const nextIdx = this.currentIndex >= 0 ? this.getNextIndex(false) : -1;
+    const followingIdx =
+      nextIdx >= 0 && nextIdx !== this.currentIndex
+        ? resolveNextIndex({
+            currentIndex: nextIdx,
+            order: this.playbackOrder,
+            repeat: this.repeat,
+            manual: false,
+          })
+        : -1;
     return {
       activeDeck: this.activeDeckId,
       queue: this.queue,
       currentIndex: this.currentIndex,
-      nextIndex: this.currentIndex >= 0 ? this.getNextIndex(false) : -1,
+      nextIndex: nextIdx,
+      followingIndex:
+        followingIdx >= 0 && followingIdx !== nextIdx ? followingIdx : -1,
       decks: {
         A: this.toSnapshot(this.deckA),
         B: this.toSnapshot(this.deckB),
@@ -2386,7 +2400,7 @@ export class DualDeckEngine {
       nextLockedStrategy: this.nextLockedStrategy,
       stemsBridgeReady: this.hasMatchingStemsBridge(
         this.getDeck(this.activeDeckId).entry?.itemId,
-        this.currentIndex >= 0 ? this.queue[this.getNextIndex(false)]?.itemId : undefined
+        nextIdx >= 0 ? this.queue[nextIdx]?.itemId : undefined
       ),
     };
   }

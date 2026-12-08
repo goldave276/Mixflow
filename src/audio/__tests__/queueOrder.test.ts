@@ -9,6 +9,7 @@ import {
   resolveNextIndex,
   resolvePreviousIndex,
 } from '../queueOrder';
+import { DEFAULT_PLAYBACK_PREFS, parsePlaybackPrefs } from '../../storage/playbackPrefs';
 
 const identity = (n: number) => Array.from({ length: n }, (_, i) => i);
 
@@ -177,5 +178,23 @@ describe('queueOrder — réordonnancement', () => {
     const o1 = buildPlaybackOrder(12, true, s1, 0);
     const o2 = buildPlaybackOrder(12, true, s2, 0);
     expect(o1).not.toEqual(o2);
+  });
+
+  it('playbackPrefs persiste autoOrder (défaut false) et resolveNextIndex enchaîne B -> C pour le lookahead', () => {
+    expect(DEFAULT_PLAYBACK_PREFS.autoOrder).toBe(false);
+    expect(parsePlaybackPrefs(JSON.stringify({ volume: 0.7 })).autoOrder).toBe(false);
+    expect(parsePlaybackPrefs(JSON.stringify({ autoOrder: true })).autoOrder).toBe(true);
+
+    const order = buildPlaybackOrder(4, true, 123, 0);
+    const nextIdx = resolveNextIndex({ currentIndex: 0, order, repeat: 'off', manual: false });
+    const followingIdx = resolveNextIndex({
+      currentIndex: nextIdx,
+      order,
+      repeat: 'off',
+      manual: false,
+    });
+    expect(nextIdx).toBe(order[1]);
+    expect(followingIdx).toBe(order[2]);
+    expect(new Set([0, nextIdx, followingIdx]).size).toBe(3);
   });
 });
