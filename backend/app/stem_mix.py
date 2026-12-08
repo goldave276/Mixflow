@@ -187,6 +187,43 @@ def build_stem_plan(
     """Construit un `StemPlan` complet à partir d'un `StemAction` borné."""
     act = action.clamped()
     total_beats = float(pair.trans_beats)
+    if not pair.tempo_matched:
+        # Tempos incompatibles (> 12 % d'écart) : relais séquentiel Open-Format sans superposition rythmique.
+        cut_end = 0.48 * total_beats
+        entry_start = 0.50 * total_beats
+        drums_a = 1.0 - _beats_to_ramp(pair, max(0.0, cut_end - 1.5), cut_end)
+        bass_a = 1.0 - _beats_to_ramp(pair, max(0.0, cut_end - 1.5), cut_end)
+        swap_in = _beats_to_ramp(pair, entry_start, min(total_beats, entry_start + 1.0))
+        swap_bass = _beats_to_ramp(pair, entry_start, min(total_beats, entry_start + 1.0))
+        other_out = _beats_to_ramp(pair, 0.25 * total_beats, 0.58 * total_beats)
+        other_in = _beats_to_ramp(pair, 0.42 * total_beats, 0.72 * total_beats)
+        a_out = 0.42 * total_beats
+        b_in = 0.52 * total_beats
+        gain_voc_a = 1.0 - _beats_to_ramp(pair, max(0.0, a_out - 2.0), a_out)
+        gain_voc_b = _beats_to_ramp(pair, b_in, min(total_beats, b_in + 2.0))
+        overlap = vocal_overlap(pair, stems_a["vocals"], stems_b["vocals"], gain_voc_a, gain_voc_b)
+        boundary_cost = vocal_boundary_cost(
+            pair, stems_a["vocals"], stems_b["vocals"], a_out, b_in, 2.0
+        )
+        return StemPlan(
+            gains_a={
+                "drums": drums_a,
+                "bass": bass_a,
+                "other": np.sqrt(1.0 - other_out),
+                "vocals": gain_voc_a,
+            },
+            gains_b={
+                "drums": swap_in,
+                "bass": swap_bass,
+                "other": np.sqrt(other_in),
+                "vocals": gain_voc_b,
+            },
+            a_vocal_out_beat=a_out,
+            b_vocal_in_beat=b_in,
+            vocal_overlap=overlap,
+            vocal_boundary_cost=boundary_cost,
+        )
+
     drums_mid = act.drums_swap_pos * total_beats
     bass_mid = act.bass_swap_pos * total_beats
     drums_width = act.drums_swap_width

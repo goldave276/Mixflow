@@ -174,6 +174,29 @@ class StemMixTests(unittest.TestCase):
             0.15,
         )
 
+    def test_incompatible_tempo_pair_uses_non_overlapping_handover(self) -> None:
+        mismatch_pair = PairWindows(
+            sr=SR,
+            period_a=0.47,  # ~128 BPM
+            rate=1.0,
+            lead_beats=8,
+            trans_beats=16,
+            tail_beats=8,
+            a_raw=np.zeros((2, 1), dtype=np.float32),
+            b_raw=np.zeros((2, 1), dtype=np.float32),
+            a_start_sec=0.0,
+            b_start_sec=0.0,
+            tempo_matched=False,
+        )
+        stems_a, stems_b = _stems(mismatch_pair, 19)
+        plan = build_stem_plan(mismatch_pair, stems_a, stems_b, StemAction())
+        sl = slice(mismatch_pair.lead_n, mismatch_pair.lead_n + mismatch_pair.trans_n)
+        # Les drums et basses de A et B ne doivent jamais jouer ensemble quand les tempos sont incompatibles.
+        drums_overlap = float(np.mean(plan.gains_a["drums"][sl] * plan.gains_b["drums"][sl]))
+        bass_overlap = float(np.mean(plan.gains_a["bass"][sl] * plan.gains_b["bass"][sl]))
+        self.assertLess(drums_overlap, 0.01)
+        self.assertLess(bass_overlap, 0.01)
+
 
 if __name__ == "__main__":
     unittest.main()

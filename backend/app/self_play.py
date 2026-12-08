@@ -145,7 +145,7 @@ def evaluate_candidate(
     safety_penalty = 0.0
     if report.scores["headroom"] < 0.7:
         safety_penalty += 0.35
-    if report.scores["rhythm"] < 0.55:
+    if pair.tempo_matched and report.scores["rhythm"] < 0.55:
         safety_penalty += 0.35
     if report.scores["loudness"] < 0.5:
         safety_penalty += 0.20

@@ -440,7 +440,7 @@ def _try_render_stem_preview(
     )
     clean = [
         cand for cand in ranked
-        if cand.report.scores["rhythm"] >= 0.65
+        if (not pair.tempo_matched or cand.report.scores["rhythm"] >= 0.65)
         and cand.report.scores["bass"] >= 0.65
         and cand.report.scores["loudness"] >= 0.65
         and cand.plan.vocal_overlap <= 0.02
@@ -457,7 +457,7 @@ def _try_render_stem_preview(
         "schema": "mixflow.transition-plan.v1",
         "from_deck": "A",
         "to_deck": "B",
-        "strategy": "beatmatch_blend",
+        "strategy": "beatmatch_blend" if pair.tempo_matched else "echo_out",
         "bars": actual_bars,
         "duration_sec": max(0.5, transition_sec),
         "outgoing_start_sec": max(0.0, outgoing_start),

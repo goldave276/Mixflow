@@ -50,6 +50,7 @@ class PairWindows:
     b_raw: np.ndarray  # (2, (trans+tail)*rate) vitesse native, début sur un temps de B
     a_start_sec: float
     b_start_sec: float
+    tempo_matched: bool = True
 
     def beat(self, beats: float) -> int:
         return int(round(beats * self.period_a * self.sr))
@@ -551,8 +552,11 @@ def prepare_pair(
         raise LabError(f"Tempos incompatibles (rate {period_b_hint / period_a:.3f})")
 
     total_b_sec = probed_b if probed_b is not None else (mono_b.size / BEAT_TRACK_SR)
+    # Si les tempos dépassent ±12 %, éviter une longue superposition non-beatmatchée : passer en relais court (4 mesures).
+    hint_mismatch = abs(period_b_hint / period_a - 1.0) > 0.12
+    requested_bars = min(bars, 4) if hint_mismatch else bars
     effective_bars = _resolve_adaptive_bars(
-        bars,
+        requested_bars,
         duration_a,
         total_b_sec,
         period_a,
@@ -669,12 +673,15 @@ def prepare_pair(
         trans_beats,
     )
     ratio = period_b / period_a
+    tempo_matched = True
     if abs(ratio - 1.0) > MAX_RATE_DEVIATION:
         if not allow_tempo_mismatch:
             raise LabError(f"Tempos incompatibles (rate {ratio:.3f})")
-        # Au-delà de ±12 %, on garde le tempo natif (1.0) pour éviter les artefacts de stretch.
+        # Au-delà de ±12 %, on garde le tempo natif (1.0) et on bascule en relais Open-Format court (<= 4 mesures).
         if abs(ratio - 1.0) > 0.12:
             ratio = 1.0
+            tempo_matched = False
+            trans_beats = min(trans_beats, 16)
 
     a_full = decode_stereo_window(path_a, sr, a_start, (lead_beats + trans_beats) * period_a)
     a_sliced = _slice_or_pad(a_full, 0.0, (lead_beats + trans_beats) * period_a, sr)
@@ -739,6 +746,7 @@ def prepare_pair(
         b_raw=b_raw,
         a_start_sec=a_start,
         b_start_sec=b_start,
+        tempo_matched=tempo_matched,
     )
 
 

@@ -14,7 +14,7 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 | --- | --- |
 | `npm run typecheck` | OK |
 | `npm test` | OK — 15 fichiers, 83 tests (08/12) |
-| Backend Python (`unittest`) | OK — 34 tests (08/12) |
+| Backend Python (`unittest`) | OK — 35 tests (08/12) |
 | `vite build` | OK |
 | Git au début de l’audit | modifications locales existantes, conservées et auditées |
 | `npm run build` | OK — bundle production généré |
@@ -564,3 +564,9 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 - **Lecteur léger ([dualDeckEngine.ts](file:///c:/Users/MSI/Desktop/music/src/audio/dualDeckEngine.ts), [transitionFallback.ts](file:///c:/Users/MSI/Desktop/music/src/audio/transitionFallback.ts))** : retrait de ~520 lignes de courbes DSP JS, riser/sub-impact et PLL dans `DualDeckEngine`, remplacés par le chemin unique **Pont WAV Stems Python (`20+` mesures)** avec secours hors-ligne **crossfade égal-puissance pur de 4 s** (`buildFallbackCrossfadePlan`, `computeEqualPowerCrossfade`).
 - **Socle MIR PWA conservé** : `mirAnalyzer.worker.ts`, `harmony.ts`, `rhythm.ts`, `energyModel.ts` et OPFS/IndexedDB restent actifs pour garantir `Auto-ordre`, Shuffle et waveform 100 % hors-ligne.
 - **Tests & Build** : ajout de [harmonyAndFallback.test.ts](file:///c:/Users/MSI/Desktop/music/src/audio/__tests__/harmonyAndFallback.test.ts), mise à jour de [performanceBudgets.test.ts](file:///c:/Users/MSI/Desktop/music/src/audio/__tests__/performanceBudgets.test.ts) ; `npm run typecheck`, `npm test` (**15 fichiers / 83 tests**) et `npm run build` (`365.99 kB` / `111.57 kB gzip`, `-101.8 kB` brut) OK (`task.md` Phase 11 100 % cochée).
+
+### 08/12/2026 (Suite 37) — Correctif Open-Format (>12 %) & raccord Stems sans coupure
+
+- **Relais non chevauchant pour tempos incompatibles ([transition_lab.py](file:///c:/Users/MSI/Desktop/music/backend/app/transition_lab.py), [stem_mix.py](file:///c:/Users/MSI/Desktop/music/backend/app/stem_mix.py), [self_play.py](file:///c:/Users/MSI/Desktop/music/backend/app/self_play.py), [main.py](file:///c:/Users/MSI/Desktop/music/backend/app/main.py))** : ajout de `tempo_matched` sur `PairWindows` ; quand l’écart de tempo dépasse `±12 %` (au lieu d’étirer `>12 %` ou de superposer 20 mesures à `128 vs 86 BPM` sans calage), la fenêtre est bornée (`<= 4` mesures / `16` temps), `plan["strategy"]` bascule sur `echo_out` avec un relais sec sans recouvrement batterie/basse (`drums_overlap < 0.01`, `bass_overlap < 0.01`), et le garde-fou `rhythm` du beatmatch n’est plus appliqué aux paires `tempo_matched=False`.
+- **Alignement de gain et handoff deck sans coupure ([dualDeckEngine.ts](file:///c:/Users/MSI/Desktop/music/src/audio/dualDeckEngine.ts))** : alignement du gain du pont WAV sur `fromTrim -> toTrim` (`recommendedTrimGain`), entrée douce (`0.12 s`) avec mise en pause explicite de `fromDeck.audio` après chevauchement, garde-fou contre les ponts périmés (`durationSec - 2.5`), pré-roll anticipé (`0.35..0.85 s`), synchronisation de `toDeck.trimGain` et attente que `toDeck.state === 'playing'` avant la bascule de sortie (`0.10 s`).
+- **Vérification** : [test_stem_mix.py](file:///c:/Users/MSI/Desktop/music/backend/tests/test_stem_mix.py) (`test_incompatible_tempo_pair_uses_non_overlapping_handover`), backend `unittest` (**35 tests OK**), `npm run typecheck`, `npm test` (**15 fichiers / 83 tests**) et `npm run build` (`367.11 kB` / `111.81 kB gzip`) OK.
