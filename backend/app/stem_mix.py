@@ -158,14 +158,16 @@ def vocal_boundary_cost(
     )
     lost_a = max(0.0, rem_a - 0.12)
 
-    # 4. Trou vocal excessif entre la fin de A et l'entrée de B alors que B a déjà de la voix disponible.
+    # 4. Respiration instrumentale (duel_2 / duel_33) : sur transition longue (>= 12 mesures),
+    # un tapis instrumental sans voix entre 20 % et 55 % est souhaitable ; ne pénaliser que l'excès.
     gap_beats = max(0.0, b_in_beat - a_out_beat)
+    max_free_gap = max(6.0, 0.60 * total_beats) if total_beats >= 48.0 else 6.0
     b_ready = (
         float(np.mean(env_b[_beat_slice(min(total_beats - 2.0, a_out_beat + 2.0), min(total_beats, b_in_beat + 1.0))]))
-        if gap_beats > 6.0
+        if gap_beats > max_free_gap
         else 0.0
     )
-    gap_cost = 0.015 * max(0.0, gap_beats - 6.0) * min(1.0, b_ready * 2.0)
+    gap_cost = 0.015 * max(0.0, gap_beats - max_free_gap) * min(1.0, b_ready * 2.0)
 
     # 5. Rampe vocale trop sèche sur une transition longue (>= 10 mesures).
     ramp_cost = 0.12 * max(0.0, 5.5 - ramp_beats) if total_beats >= 40.0 else 0.0
@@ -187,6 +189,16 @@ def build_stem_plan(
     total_beats = float(pair.trans_beats)
     drums_mid = act.drums_swap_pos * total_beats
     bass_mid = act.bass_swap_pos * total_beats
+    drums_width = act.drums_swap_width
+    bass_width = act.bass_swap_width
+    if total_beats >= 64.0:
+        # Transitions longues (>= 16 mesures) : caler les relais sur des frontières de 1 ou 2 mesures.
+        phrase_step = 8.0 if total_beats >= 80.0 else 4.0
+        drums_mid = float(np.clip(round(drums_mid / phrase_step) * phrase_step, 4.0, total_beats - 4.0))
+        bass_mid = float(np.clip(round(bass_mid / 4.0) * 4.0, 4.0, total_beats - 4.0))
+        drums_width = max(drums_width, 4.0)
+        if total_beats >= 80.0:
+            bass_width = max(bass_width, 4.0)
     if tension_cut_beats > 0.0 and total_beats >= 12.0:
         cut = float(np.clip(tension_cut_beats, 0.5, 2.0))
         drop_beat = float(np.clip(round(drums_mid / 4.0) * 4.0, 4.0, total_beats - 4.0))
@@ -197,24 +209,24 @@ def build_stem_plan(
         drums_a = a_cut_down
         bass_a = a_cut_down if abs(bass_mid - drop_beat) <= 6.0 else (1.0 - _beats_to_ramp(
             pair,
-            max(0.0, bass_mid - act.bass_swap_width * 0.5),
-            min(total_beats, bass_mid + act.bass_swap_width * 0.5),
+            max(0.0, bass_mid - bass_width * 0.5),
+            min(total_beats, bass_mid + bass_width * 0.5),
         ))
         swap_bass = swap_in if abs(bass_mid - drop_beat) <= 6.0 else _beats_to_ramp(
             pair,
-            max(0.0, bass_mid - act.bass_swap_width * 0.5),
-            min(total_beats, bass_mid + act.bass_swap_width * 0.5),
+            max(0.0, bass_mid - bass_width * 0.5),
+            min(total_beats, bass_mid + bass_width * 0.5),
         )
     else:
         swap_in = _beats_to_ramp(
             pair,
-            max(0.0, drums_mid - act.drums_swap_width * 0.5),
-            min(total_beats, drums_mid + act.drums_swap_width * 0.5),
+            max(0.0, drums_mid - drums_width * 0.5),
+            min(total_beats, drums_mid + drums_width * 0.5),
         )
         swap_bass = _beats_to_ramp(
             pair,
-            max(0.0, bass_mid - act.bass_swap_width * 0.5),
-            min(total_beats, bass_mid + act.bass_swap_width * 0.5),
+            max(0.0, bass_mid - bass_width * 0.5),
+            min(total_beats, bass_mid + bass_width * 0.5),
         )
         drums_a = 1.0 - swap_in
         bass_a = 1.0 - swap_bass
@@ -266,22 +278,32 @@ def plan_stem_transition(
 ) -> StemPlan:
     """Gabarit rythmique fixe + placement optimisé des voix. `stems_*` déjà sur la ligne de temps."""
     best: tuple[float, float, float] | None = None
-    positions = range(0, int(pair.trans_beats) + 1, GRID_STEP_BEATS)
+    step = 4 if pair.trans_beats >= 64 else GRID_STEP_BEATS
+    ramp_beats = 6.0 if pair.trans_beats >= 48 else VOCAL_RAMP_BEATS
+    positions = range(0, int(pair.trans_beats) + 1, step)
     for a_out in positions:
-        gain_a = 1.0 - _beats_to_ramp(pair, a_out - VOCAL_RAMP_BEATS, a_out)
+        gain_a = 1.0 - _beats_to_ramp(pair, a_out - ramp_beats, a_out)
         for b_in in positions:
-            gain_b = _beats_to_ramp(pair, b_in, b_in + VOCAL_RAMP_BEATS)
+            gain_b = _beats_to_ramp(pair, b_in, b_in + ramp_beats)
             overlap = vocal_overlap(pair, stems_a["vocals"], stems_b["vocals"], gain_a, gain_b)
             boundary = vocal_boundary_cost(
-                pair, stems_a["vocals"], stems_b["vocals"], float(a_out), float(b_in), VOCAL_RAMP_BEATS
+                pair, stems_a["vocals"], stems_b["vocals"], float(a_out), float(b_in), ramp_beats
             )
-            # Départage : garder la voix de A le plus tard possible, faire entrer celle de B tôt.
-            cost = (
-                overlap
-                + 0.25 * boundary
-                - 0.02 * (a_out / pair.trans_beats)
-                - 0.02 * (1.0 - b_in / pair.trans_beats)
-            )
+            a_frac = a_out / float(pair.trans_beats)
+            b_frac = b_in / float(pair.trans_beats)
+            if pair.trans_beats >= 48:
+                # Préférence issue de duel_2/duel_33 : voix A coupée tôt, tapis instrumental, voix B posée.
+                breathing = b_frac - a_frac
+                breath_bonus = 0.04 if (a_frac <= 0.38 and b_frac >= 0.56 and breathing >= 0.22) else 0.0
+                cost = overlap + 0.25 * boundary - breath_bonus
+            else:
+                # Départage : garder la voix de A le plus tard possible, faire entrer celle de B tôt.
+                cost = (
+                    overlap
+                    + 0.25 * boundary
+                    - 0.02 * a_frac
+                    - 0.02 * (1.0 - b_frac)
+                )
             if best is None or cost < best[0]:
                 best = (cost, float(a_out), float(b_in))
     assert best is not None
@@ -289,6 +311,7 @@ def plan_stem_transition(
     action = StemAction(
         a_vocal_out_pos=a_out / float(pair.trans_beats),
         b_vocal_in_pos=b_in / float(pair.trans_beats),
+        vocal_ramp_beats=ramp_beats,
     )
     return build_stem_plan(pair, stems_a, stems_b, action)
 

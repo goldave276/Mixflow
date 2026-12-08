@@ -182,7 +182,7 @@ describe('AudioIntelligenceClient', () => {
   it('demande un preview AutoMix de deux fichiers et résout son URL audio', async () => {
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       expect(String(input)).toBe(
-        'http://127.0.0.1:18080/v1/render-preview?bars=16&max_stretch=0.08'
+        'http://127.0.0.1:18080/v1/render-preview?bars=20&max_stretch=0.08'
       );
       expect(init?.method).toBe('POST');
       expect(init?.body).toBeInstanceOf(FormData);

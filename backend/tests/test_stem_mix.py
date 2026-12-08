@@ -14,7 +14,7 @@ from app.stem_mix import (
     vocal_boundary_cost,
 )
 from app.stems import STEM_NAMES
-from app.transition_lab import BEAT_TRACK_SR, PairWindows, _find_groove_bar_entry
+from app.transition_lab import BEAT_TRACK_SR, PairWindows, _find_groove_bar_entry, _resolve_adaptive_bars
 
 SR = 8000
 
@@ -142,6 +142,37 @@ class StemMixTests(unittest.TestCase):
         self.assertEqual(code_a, code_b)
         self.assertGreater(score_same, 0.95)
         self.assertGreater(score_same, score_clash + 0.25)
+
+    def test_long_20_bar_transition_preserves_breathing_room_and_adaptive_bars(self) -> None:
+        self.assertEqual(_resolve_adaptive_bars(24, 210.0, 210.0, 0.52, 0.52, 8, 8), 24)
+        self.assertEqual(_resolve_adaptive_bars(24, 42.0, 42.0, 0.52, 0.52, 8, 8), 12)
+
+        long_pair = PairWindows(
+            sr=SR,
+            period_a=0.55,
+            rate=1.0,
+            lead_beats=8,
+            trans_beats=80,
+            tail_beats=8,
+            a_raw=np.zeros((2, 1), dtype=np.float32),
+            b_raw=np.zeros((2, 1), dtype=np.float32),
+            a_start_sec=0.0,
+            b_start_sec=0.0,
+        )
+        stems_a, stems_b = _stems(long_pair, 11)
+        # Voix A uniquement sur les 20 premiers temps ; voix B à partir du temps 52.
+        s_a_stop = long_pair.lead_n + long_pair.beat(20)
+        s_b_start = long_pair.lead_n + long_pair.beat(52)
+        stems_a["vocals"][:, s_a_stop:] = 0.0
+        stems_b["vocals"][:, :s_b_start] = 0.0
+
+        plan = plan_stem_transition(long_pair, stems_a, stems_b)
+        self.assertLess(plan.vocal_overlap, 0.01)
+        self.assertGreaterEqual(plan.b_vocal_in_beat - plan.a_vocal_out_beat, 16.0)
+        self.assertLess(
+            vocal_boundary_cost(long_pair, stems_a["vocals"], stems_b["vocals"], 20.0, 52.0, 6.0),
+            0.15,
+        )
 
 
 if __name__ == "__main__":

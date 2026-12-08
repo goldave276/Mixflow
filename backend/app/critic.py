@@ -184,30 +184,75 @@ def fit_grid(onset: np.ndarray, offset: int, base_period: float) -> tuple[float,
     return best_period, n0, float(abs(best_value)), float(noise)
 
 
-def _grid_discontinuity(onset: np.ndarray, base_period: float) -> tuple[float, float, float]:
-    """Compare la grille de beats en tête (morceau A) et en queue (morceau B).
+def _select_best_harmonic_period(onset: np.ndarray, base_period: float) -> float:
+    """Choisit le multiple harmonique (1, 3:2, 2:3, 2:1, 1:2) maximisant le rapport signal/bruit."""
+    min_period = 60.0 / 165.0 * ANALYSIS_SR / HOP
+    max_period = 60.0 / 70.0 * ANALYSIS_SR / HOP
+    best_period = base_period
+    best_snr = -1.0
+    seen: list[float] = []
+    for mult in (1.0, 1.5, 2.0 / 3.0, 0.5, 2.0):
+        cand = base_period * mult
+        if not (min_period <= cand <= max_period):
+            continue
+        if any(abs(cand - prev) < 0.5 for prev in seen):
+            continue
+        seen.append(cand)
+        p_fit, _, conf, noise = fit_grid(onset, 0, cand)
+        snr = conf / max(noise, 0.04)
+        score = snr * (1.05 if mult == 1.0 else 1.0)
+        if conf >= max(0.10, 1.2 * noise) and score > best_snr:
+            best_snr = score
+            best_period = p_fit
+    return best_period
 
-    Une grille unique ajustée sur tout le clip absorberait un décalage en glissant de
-    tempo ; on ajuste donc chaque côté séparément, puis on compare au centre.
-    Retourne (décalage de grille en temps, écart de tempo en %, grille évaluable 0/1).
-    """
+
+def _pair_grid_gap(
+    seg_a: np.ndarray,
+    off_a: int,
+    seg_b: np.ndarray,
+    off_b: int,
+    base_period: float,
+) -> tuple[float, float, float]:
+    period_a, n0_a, conf_a, noise_a = fit_grid(seg_a, off_a, base_period)
+    period_b, n0_b, conf_b, noise_b = fit_grid(seg_b, off_b, base_period)
+    if conf_a < max(0.12, 1.4 * noise_a) or conf_b < max(0.12, 1.4 * noise_b):
+        return 0.0, 0.0, 0.0
+    midpoint = 0.5 * (off_a + seg_a.size + off_b)
+    beat_a = n0_a + round((midpoint - n0_a) / period_a) * period_a
+    beat_b = n0_b + round((midpoint - n0_b) / period_b) * period_b
+    mean_period = 0.5 * (period_a + period_b)
+    delta = (beat_a - beat_b) / mean_period
+    delta = (delta + 0.5) % 1.0 - 0.5
+    tempo_gap = abs(period_a - period_b) / mean_period * 100.0
+    return float(abs(delta)), float(tempo_gap), 1.0
+
+
+def _grid_discontinuity(onset: np.ndarray, base_period: float) -> tuple[float, float, float]:
+    """Compare la grille de beats en tête, milieu (si long) et queue de la transition."""
     size = onset.size
     third = size // 3
     if third < int(3 * ANALYSIS_SR / HOP):
         return 0.0, 0.0, 0.0
-    period_h, n0_h, conf_h, noise_h = fit_grid(onset[:third], 0, base_period)
+    head = onset[:third]
     tail_offset = size - third
-    period_t, n0_t, conf_t, noise_t = fit_grid(onset[tail_offset:], tail_offset, base_period)
-    if conf_h < max(0.12, 1.4 * noise_h) or conf_t < max(0.12, 1.4 * noise_t):
+    tail = onset[tail_offset:]
+    shift_ht, gap_ht, ok_ht = _pair_grid_gap(head, 0, tail, tail_offset, base_period)
+    if ok_ht == 0.0:
         return 0.0, 0.0, 0.0
-    middle = size / 2.0
-    beat_h = n0_h + round((middle - n0_h) / period_h) * period_h
-    beat_t = n0_t + round((middle - n0_t) / period_t) * period_t
-    mean_period = 0.5 * (period_h + period_t)
-    delta = (beat_h - beat_t) / mean_period
-    delta = (delta + 0.5) % 1.0 - 0.5
-    tempo_gap = abs(period_h - period_t) / mean_period * 100.0
-    return float(abs(delta)), float(tempo_gap), 1.0
+    # Transitions longues (>= 24 s) : vérifier aussi qu'aucune dérive n'apparaît au milieu.
+    if size >= int(24.0 * ANALYSIS_SR / HOP):
+        mid_start = (size - third) // 2
+        mid = onset[mid_start : mid_start + third]
+        shift_hm, gap_hm, ok_hm = _pair_grid_gap(head, 0, mid, mid_start, base_period)
+        shift_mt, gap_mt, ok_mt = _pair_grid_gap(mid, mid_start, tail, tail_offset, base_period)
+        if ok_hm > 0.0:
+            shift_ht = max(shift_ht, shift_hm)
+            gap_ht = max(gap_ht, gap_hm)
+        if ok_mt > 0.0:
+            shift_ht = max(shift_ht, shift_mt)
+            gap_ht = max(gap_ht, gap_mt)
+    return shift_ht, gap_ht, 1.0
 
 
 def _rhythm_metrics(mono: np.ndarray) -> tuple[float, float, float, float]:
@@ -222,8 +267,16 @@ def _rhythm_metrics(mono: np.ndarray) -> tuple[float, float, float, float]:
         return 0.0, 0.0, 0.0, 0.0
     onset_full = emphasis(onset_full[trim:-trim])
     onset_low = emphasis(onset_low[trim:-trim])
-    base_period = _base_period_frames(onset_full)
-    period = fit_grid(onset_full, 0, base_period)[0]
+    # Le kick (bande basse) évite les pièges double-temps des hi-hats/shakers sur le spectre complet.
+    low_base = _base_period_frames(onset_low)
+    low_period = _select_best_harmonic_period(onset_low, low_base)
+    _, _, low_conf, low_noise = fit_grid(onset_low, 0, low_period)
+    if low_conf >= max(0.12, 1.3 * low_noise):
+        period = fit_grid(onset_full, 0, low_period)[0]
+    else:
+        full_period = _select_best_harmonic_period(onset_full, _base_period_frames(onset_full))
+        period = fit_grid(onset_full, 0, full_period)[0]
+        low_period = full_period
 
     frames_per_sec = ANALYSIS_SR / HOP
     window = int(WINDOW_SEC * frames_per_sec)
@@ -234,9 +287,9 @@ def _rhythm_metrics(mono: np.ndarray) -> tuple[float, float, float, float]:
     ]
     spread = float(np.percentile(clarity, 90) - np.percentile(clarity, 10)) if clarity else 0.0
     # La grille de kick (basses) est la plus fiable ; repli sur tout le spectre sinon.
-    grid_shift, tempo_gap, grid_ok = _grid_discontinuity(onset_low, base_period)
+    grid_shift, tempo_gap, grid_ok = _grid_discontinuity(onset_low, low_period)
     if grid_ok == 0.0:
-        grid_shift, tempo_gap, grid_ok = _grid_discontinuity(onset_full, base_period)
+        grid_shift, tempo_gap, grid_ok = _grid_discontinuity(onset_full, period)
     return spread, grid_shift, tempo_gap, grid_ok
 
 

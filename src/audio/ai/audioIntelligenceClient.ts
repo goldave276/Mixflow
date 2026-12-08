@@ -522,7 +522,7 @@ export class AudioIntelligenceClient {
     options: AudioIntelligencePreviewOptions = {}
   ): Promise<AudioIntelligencePreview> {
     const query = new URLSearchParams({
-      bars: String(options.bars ?? 16),
+      bars: String(options.bars ?? 20),
       max_stretch: String(options.maxStretch ?? 0.08),
     });
     if (options.preferenceGoodProbability !== undefined) {

@@ -77,7 +77,7 @@ def main() -> int:
     parser.add_argument("--pairs", type=int, default=25)
     parser.add_argument("--duration-minutes", type=float, default=0.0, help="Durée max en minutes (0 = illimité, borné par --pairs)")
     parser.add_argument("--candidates", type=int, default=12)
-    parser.add_argument("--bars", type=int, default=8)
+    parser.add_argument("--bars", type=int, default=20)
     parser.add_argument("--strict-critic", type=float, default=1.0, help="Multiplicateur des tolérances du critique (< 1.0 = plus sévère)")
     parser.add_argument("--min-critic", type=float, default=0.0, help="Score critique minimal pour enregistrer une expérience")
     parser.add_argument("--min-score", type=float, default=0.0, help="Score total minimal pour enregistrer une expérience")

@@ -14,7 +14,7 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 | --- | --- |
 | `npm run typecheck` | OK |
 | `npm test` | OK — 26 fichiers, 142 tests (08/12) |
-| Backend Python (`unittest`) | OK — 31 tests (08/12) |
+| Backend Python (`unittest`) | OK — 34 tests (08/12) |
 | `vite build` | OK |
 | Git au début de l’audit | modifications locales existantes, conservées et auditées |
 | `npm run build` | OK — bundle production généré |
@@ -529,3 +529,19 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 
 - **Correctif TypeScript ([App.tsx](file:///c:/Users/MSI/Desktop/music/src/App.tsx))** : résolution des 4 erreurs `tsc` introduites dans `5030aa1` sur le pilotage autonome RIOT (`engineState.transition?.isActive` au lieu de `.isActive` non-nullable, et `entry.title` / `entry.artist` conformes à `QueueEntry`).
 - **Vérification** : `npm run typecheck`, `npm test` (**26 fichiers / 142 tests**), `npm run build` et backend `unittest` (**31 tests**) OK.
+
+### 08/12/2026 (Suite 32) — Phase 11A : dissection `duel_2` & `duel_33` et cahier des charges chiffré
+
+- **Analyse des références ([PHASE11_SPEC_DUEL_REFERENCES.md](file:///c:/Users/MSI/Desktop/music/docs/PHASE11_SPEC_DUEL_REFERENCES.md))** : dissection audio (`44.1 kHz`, enveloppes RMS 2 s pleine bande / basses / médiums, grille rythmique et vecteurs `StemAction`) de `duel_2` et `duel_33` (tous deux gagnés par `B` malgré un score critique inférieur à `A`).
+- **Enseignements chiffrés** :
+  - Respiration instrumentale sans voix décisive : `a_vocal_out_pos <= 0.35` (`0.312` et `0.125`), `b_vocal_in_pos >= 0.58` (`0.608` et `0.615`), écart pur sans voix `>= 0.25` (`+0.30` et `+0.49`), `vocal_overlap == 0.0`.
+  - Relais basse tôt et progressif (`bass_swap_pos` `0.34–0.36`, largeur `3.8–5.0 beats`) découplé du relais drums (`0.27` ou `0.75`), `bass_spike_db <= 1.15 dB`, `clip_fraction == 0.0`.
+  - Deux défauts identifiés à corriger en 11A : `grid_evaluated == 0.0` dans `critic.py` sur tempo Afrobeats `2:3` (`~75 BPM` au lieu de `114 BPM`) et chute RMS A → B (`loudness_dev_db` `5.5–7.4 dB`).
+- **Suivi** : item `11A — Références duel_2 & duel_33` coché dans [task.md](file:///c:/Users/MSI/Desktop/music/task.md).
+
+### 08/12/2026 (Suite 33) — Phase 11A : transitions longues ≥ 20 mesures, verrouillage long et respiration `duel_2`/`duel_33`
+
+- **Critique rythmique ([critic.py](file:///c:/Users/MSI/Desktop/music/backend/app/critic.py))** : sélection harmonique ancrée sur le kick (`1`, `3:2`, `2:3`, `1:2`, `2:1` avec plancher bruit `0.04`) et contrôle de dérive sur 3 zones (`début / milieu / fin`) pour les transitions `>= 24 s`.
+- **Fenêtres adaptatives & loudness ([transition_lab.py](file:///c:/Users/MSI/Desktop/music/backend/app/transition_lab.py), [main.py](file:///c:/Users/MSI/Desktop/music/backend/app/main.py), [App.tsx](file:///c:/Users/MSI/Desktop/music/src/App.tsx), [audioIntelligenceClient.ts](file:///c:/Users/MSI/Desktop/music/src/audio/ai/audioIntelligenceClient.ts))** : suppression du plafond `16` mesures → budget adaptatif `4..36` mesures (défaut `20` mesures) selon la durée réelle de A et B, stabilisation bi-moitié dans `_relock_local_grid`, maintien du gain d'équilibrage B sur toute la transition + début de queue (`max_boost=1.62`).
+- **Phrases & respiration vocale ([stem_mix.py](file:///c:/Users/MSI/Desktop/music/backend/app/stem_mix.py), [self_play.py](file:///c:/Users/MSI/Desktop/music/backend/app/self_play.py))** : calage des relais sur frontières 4/8 temps pour `>= 16` mesures, tolérance et récompense de la zone de respiration instrumentale (`a_vocal_out <= 0.38`, `b_vocal_in >= 0.56`, écart `>= 0.22`) et du relais basse/drums échelonné.
+- **Vérification** : `npm run typecheck`, `npm test` (**26 fichiers / 142 tests**), `npm run build` et backend `unittest` (**34 tests**) OK.

@@ -514,7 +514,7 @@ export function App() {
         return audioIntelligenceClient.renderPreview(blobA, blobB, {
           fileNameA: currentEntry.asset.fileName,
           fileNameB: nextEntry.asset.fileName,
-          bars: 12,
+          bars: 20,
           maxStretch: 0.08,
           useStems: true,
           signal: controller.signal,
@@ -578,7 +578,7 @@ export function App() {
                       ? audioIntelligenceClient.renderPreview(b1, b2, {
                           fileNameA: nextEntry.asset.fileName,
                           fileNameB: afterEntry.asset.fileName,
-                          bars: 12,
+                          bars: 20,
                           maxStretch: 0.08,
                           useStems: true,
                         })

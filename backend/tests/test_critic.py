@@ -104,6 +104,38 @@ class CriticTests(unittest.TestCase):
         restored = CriticProfile.from_json(profile.to_json())
         self.assertEqual(restored.limits, profile.limits)
 
+    def test_polyrhythmic_grid_and_long_mid_drift_are_evaluated(self) -> None:
+        # Morceau 114 BPM avec accentuation 2:3 sur les hautes fréquences (piège afro fréquent).
+        seconds = 32.0
+        n = int(seconds * SR)
+        t = np.arange(n) / SR
+        beat_sec = 60.0 / 114.0
+        kick_len = int(0.09 * SR)
+        kt = np.arange(kick_len) / SR
+        kick = np.sin(2 * np.pi * 58.0 * kt) * np.exp(-kt * 26.0) * 0.65
+        sig = 0.2 * np.sin(2 * np.pi * 55.0 * t)
+        for b in range(int(seconds / beat_sec)):
+            i = int(b * beat_sec * SR)
+            if i + kick_len < n:
+                sig[i : i + kick_len] += kick
+        # Impulsions hautes fréquences en 2:3 (76 BPM) pour tester l'ancrage kick.
+        poly_sec = 60.0 / 76.0
+        for p in range(int(seconds / poly_sec)):
+            j = int(p * poly_sec * SR)
+            if j + int(0.02 * SR) < n:
+                sig[j : j + int(0.02 * SR)] += 0.15 * np.sin(2 * np.pi * 2400.0 * np.arange(int(0.02 * SR)) / SR)
+        clean_rep = self.critic.score(np.stack([sig, sig]).astype(np.float32), SR)
+        self.assertEqual(clean_rep.raw["grid_evaluated"], 1.0, clean_rep.to_json())
+        self.assertLess(clean_rep.raw["grid_shift"], 0.12, clean_rep.to_json())
+
+        # Dérive uniquement dans le tiers central d'une transition longue (>= 24 s).
+        drifted = sig.copy()
+        mid_s, mid_e = n // 3, (2 * n) // 3
+        drifted[mid_s:mid_e] = np.roll(drifted[mid_s:mid_e], int(0.35 * beat_sec * SR))
+        drift_rep = self.critic.score(np.stack([drifted, drifted]).astype(np.float32), SR)
+        self.assertEqual(drift_rep.raw["grid_evaluated"], 1.0, drift_rep.to_json())
+        self.assertGreater(drift_rep.raw["grid_shift"], clean_rep.raw["grid_shift"] + 0.15, drift_rep.to_json())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -106,6 +106,23 @@ class CandidateResult:
     mix: np.ndarray
 
 
+def _duel_reference_alignment(pair: PairWindows, action: StemAction) -> float:
+    """Récompense l'enveloppe validée sur duel_2/duel_33 lors des transitions longues (>= 12 mesures)."""
+    if pair.trans_beats < 48:
+        return 0.0
+    bonus = 0.0
+    breathing = action.b_vocal_in_pos - action.a_vocal_out_pos
+    if action.a_vocal_out_pos <= 0.38 and action.b_vocal_in_pos >= 0.56 and breathing >= 0.22:
+        bonus += 0.045
+    elif breathing < 0.05:
+        bonus -= 0.030
+    if 0.28 <= action.bass_swap_pos <= 0.46 and action.bass_swap_width >= 3.5:
+        bonus += 0.030
+    if abs(action.drums_swap_pos - action.bass_swap_pos) >= 0.08:
+        bonus += 0.020
+    return bonus
+
+
 def evaluate_candidate(
     pair: PairWindows,
     stems_a: dict[str, np.ndarray],
@@ -139,6 +156,7 @@ def evaluate_candidate(
         0.45 * report.overall
         + 0.35 * vocal_score
         + 0.20 * taste
+        + _duel_reference_alignment(pair, clamped)
         - safety_penalty
         - 0.22 * plan.vocal_boundary_cost
     )
@@ -342,7 +360,23 @@ def search_best_transition(
     if other_a.shape[1] >= 2048 and other_b.shape[1] >= 2048 and float(np.max(np.abs(other_a))) > 1e-4 and float(np.max(np.abs(other_b))) > 1e-4:
         harmony_score = harmonic_compatibility(other_a, other_b, pair.sr)[0]
     actions: list[StemAction] = [StemAction.from_vector(anchor_vec), center]
-    for idx in range(max(0, n_candidates - 2)):
+    if pair.trans_beats >= 48:
+        # Candidat inspiré directement de duel_2 / duel_33 : basse tôt, respiration vocale, drums décalés.
+        ref_vec = np.asarray(
+            [
+                0.72,
+                4.0,
+                0.35,
+                4.5,
+                0.35,
+                min(0.35, anchor_a_out),
+                max(0.60, anchor_b_in),
+                6.0,
+            ],
+            dtype=np.float64,
+        )
+        actions.append(StemAction.from_vector(ref_vec))
+    for idx in range(max(0, n_candidates - len(actions))):
         if originality > 0.0 and idx % 3 == 2:
             # Exploration créative en gardant les échanges drums/basse groupés (sans trou rythmique).
             sample = rng.uniform(low_bounds, high_bounds)

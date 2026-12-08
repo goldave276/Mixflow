@@ -205,6 +205,27 @@ class SelfPlayTests(unittest.TestCase):
                 self.assertEqual(vote.status_code, 200)
                 self.assertEqual(vote.json()["duel_count"], 1)
 
+    def test_long_search_rewards_duel_reference_envelope(self) -> None:
+        long_pair = PairWindows(
+            sr=SR,
+            period_a=0.55,
+            rate=1.0,
+            lead_beats=8,
+            trans_beats=80,
+            tail_beats=8,
+            a_raw=np.zeros((2, 1), dtype=np.float32),
+            b_raw=np.zeros((2, 1), dtype=np.float32),
+            a_start_sec=0.0,
+            b_start_sec=0.0,
+        )
+        stems_a, stems_b = _stems(long_pair, 9)
+        stems_a["vocals"][:, long_pair.lead_n + long_pair.beat(24) :] = 0.0
+        stems_b["vocals"][:, : long_pair.lead_n + long_pair.beat(52)] = 0.0
+        critic = TransitionCritic()
+        best, _ = search_best_transition(long_pair, stems_a, stems_b, critic, n_candidates=6, seed=3)
+        self.assertLess(best.plan.vocal_overlap, 0.01)
+        self.assertGreaterEqual(best.action.b_vocal_in_pos - best.action.a_vocal_out_pos, 0.20)
+
 
 if __name__ == "__main__":
     unittest.main()

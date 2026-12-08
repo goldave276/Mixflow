@@ -164,7 +164,7 @@ async def analyze(
 async def render_preview_endpoint(
     track_a: UploadFile = File(...),
     track_b: UploadFile = File(...),
-    bars: int = Query(16, ge=2, le=32),
+    bars: int = Query(20, ge=2, le=36),
     max_stretch: float = Query(0.08, ge=0.0, le=0.2),
     preference_good_probability: float | None = Query(None, ge=0.0, le=1.0),
     use_stems: bool = Query(False),
@@ -414,7 +414,7 @@ def _try_render_stem_preview(
         pair = prepare_pair(
             path_a,
             path_b,
-            bars=min(bars, 16),
+            bars=min(bars, 36),
             allow_tempo_mismatch=True,
         )
         raw_a = separate_window(pair.a_raw, pair.sr)
@@ -452,12 +452,13 @@ def _try_render_stem_preview(
     _prune_old_previews(output_path.parent)
     transition_sec = round(pair.trans_beats * pair.period_a, 3)
     outgoing_start = round(pair.a_start_sec + pair.lead_beats * pair.period_a, 3)
+    actual_bars = max(4, pair.trans_beats // 4)
     plan = {
         "schema": "mixflow.transition-plan.v1",
         "from_deck": "A",
         "to_deck": "B",
         "strategy": "beatmatch_blend",
-        "bars": min(bars, 16),
+        "bars": actual_bars,
         "duration_sec": max(0.5, transition_sec),
         "outgoing_start_sec": max(0.0, outgoing_start),
         "incoming_start_sec": max(0.0, round(pair.b_start_sec, 3)),
@@ -477,7 +478,7 @@ def _try_render_stem_preview(
         bpm_b=round(60.0 / (pair.period_a * pair.rate), 2),
         stretch_rate_b=round(pair.rate, 4),
         transition_sec=transition_sec,
-        bars=min(bars, 16),
+        bars=actual_bars,
         start_a_sec=round(pair.a_start_sec, 3),
         start_b_sec=round(pair.b_start_sec, 3),
         candidates_evaluated=len(ranked),
@@ -594,7 +595,7 @@ def duel_status() -> DuelStatusResponse:
 async def generate_duel_endpoint(
     track_a: UploadFile = File(...),
     track_b: UploadFile = File(...),
-    bars: int = Query(8, ge=4, le=16),
+    bars: int = Query(20, ge=4, le=36),
 ) -> DuelGenerateResponse:
     temp_a: Path | None = None
     temp_b: Path | None = None
