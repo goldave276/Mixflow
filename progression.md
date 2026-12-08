@@ -1,6 +1,6 @@
 # MixFlow — progression
 
-Dernier audit : **06/12/2026**
+Dernier audit : **08/12/2026**
 
 ## Résumé
 
@@ -13,8 +13,8 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 | Vérification | Résultat |
 | --- | --- |
 | `npm run typecheck` | OK |
-| `npm test` | OK — 24 fichiers, 136 tests (06/12) |
-| Backend Python (`unittest`) | OK — 28 tests (06/12) |
+| `npm test` | OK — 26 fichiers, 142 tests (08/12) |
+| Backend Python (`unittest`) | OK — 31 tests (08/12) |
 | `vite build` | OK |
 | Git au début de l’audit | modifications locales existantes, conservées et auditées |
 | `npm run build` | OK — bundle production généré |
@@ -524,3 +524,8 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 - **Exécution Live (`src/` + `backend/app/main.py`)** : pont stems temps réel dans `dualDeckEngine.ts` (compensation d'offset d'entrée, pré-démarrage muet du deck B, glissement doux `playbackRate`, badge `Mix · Stems (Duels)` / `Mix · Secours`), pré-rendu 12 mesures dans `App.tsx`, isolation de l'ancien garde-fou TypeScript `/v1/feedback/predict`, et alignement de `_try_render_stem_preview` sur `_generate_duel_sync` (`allow_tempo_mismatch=True`, `originality=0.0`).
 - **Prochaine étape (Phase 11)** : dissection des références `duel_2` et `duel_33`, transitions longues adaptatives (minimum 20 mesures jusqu'à ~1 min 30), verrouillage tempo/phrases sur fenêtre longue, Auto-ordre intelligent (BPM + Camelot + énergie), puis refonte d'un frontend léger 100 % stems backend conservant OPFS/IndexedDB.
 - **Vérification** : frontend **24 fichiers / 136 tests** + `tsc --noEmit` OK ; backend **28 tests** OK.
+
+### 08/12/2026 (Suite 31) — Remise au vert post-intégration RIOT & Sons en ligne
+
+- **Correctif TypeScript ([App.tsx](file:///c:/Users/MSI/Desktop/music/src/App.tsx))** : résolution des 4 erreurs `tsc` introduites dans `5030aa1` sur le pilotage autonome RIOT (`engineState.transition?.isActive` au lieu de `.isActive` non-nullable, et `entry.title` / `entry.artist` conformes à `QueueEntry`).
+- **Vérification** : `npm run typecheck`, `npm test` (**26 fichiers / 142 tests**), `npm run build` et backend `unittest` (**31 tests**) OK.

@@ -1206,7 +1206,7 @@ export function App() {
       engineState.currentIndex >= 0 ? queueEntries[engineState.currentIndex] : undefined;
     const nextEntry =
       engineState.nextIndex >= 0 ? queueEntries[engineState.nextIndex] : undefined;
-    if (!currentEntry || !nextEntry || engineState.transition.isActive) return;
+    if (!currentEntry || !nextEntry || engineState.transition?.isActive) return;
 
     const pairKey = `${currentEntry.itemId}->${nextEntry.itemId}`;
     const alreadyDirected = riotDirectives.some(
@@ -1220,8 +1220,8 @@ export function App() {
       autoCuratedPairsRef.current.add(pairKey);
       const toTrackInput = (entry: QueueEntry) => ({
         itemId: entry.itemId,
-        title: entry.track.title,
-        artist: entry.track.artists.join(', '),
+        title: entry.title,
+        artist: entry.artist,
         bpm: entry.asset.analysis?.bpm,
         camelotKey: entry.asset.analysis?.camelotKey,
         energy: entry.asset.analysis?.mir?.emotionalEnergy,
@@ -1277,7 +1277,7 @@ export function App() {
     engine,
     engineState.currentIndex,
     engineState.nextIndex,
-    engineState.transition.isActive,
+    engineState.transition?.isActive,
     queueEntries,
     riotBridgeEnabled,
     riotClient,
