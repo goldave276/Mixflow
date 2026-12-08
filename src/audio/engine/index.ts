@@ -1,5 +1,4 @@
 export * from './types';
-export * from './djCommands';
 export * from './dsp/fft';
 export * from './dsp/loudness';
 export * from './dsp/spectral';
@@ -10,10 +9,4 @@ export * from './mir/vocalDetector';
 export * from './mir/structure';
 export * from './mir/energyModel';
 export * from './mir/trackAnalyzer';
-export * from './ai/transitionScorer';
-export * from './ai/transitionCandidates';
-export * from './ai/strategyRegistry';
-export * from './ai/mlPredictor';
-export * from './ai/decisionEngine';
-export * from './ai/transitionCurves';
 export * from './cache/analysisCache';

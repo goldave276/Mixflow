@@ -13,7 +13,7 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 | Vérification | Résultat |
 | --- | --- |
 | `npm run typecheck` | OK |
-| `npm test` | OK — 26 fichiers, 144 tests (08/12) |
+| `npm test` | OK — 15 fichiers, 83 tests (08/12) |
 | Backend Python (`unittest`) | OK — 34 tests (08/12) |
 | `vite build` | OK |
 | Git au début de l’audit | modifications locales existantes, conservées et auditées |
@@ -557,3 +557,10 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 - **Auto-ordre activable ([playbackPrefs.ts](file:///c:/Users/MSI/Desktop/music/src/storage/playbackPrefs.ts), [PlaylistView.tsx](file:///c:/Users/MSI/Desktop/music/src/components/PlaylistView.tsx), [App.tsx](file:///c:/Users/MSI/Desktop/music/src/App.tsx))** : persistance de `autoOrder` dans `localStorage`, bouton toggle `✨ Auto-ordre ON / OFF` (`aria-pressed`), tri automatique à l’activation et à l’ajout de pistes, et désactivation propre lors d’un déplacement manuel `↑/↓` pour laisser la priorité à l’utilisateur.
 - **Pré-calcul anticipé `A → B` et `B → C` ([dualDeckEngine.ts](file:///c:/Users/MSI/Desktop/music/src/audio/dualDeckEngine.ts), [App.tsx](file:///c:/Users/MSI/Desktop/music/src/App.tsx))** : exposition de `followingIndex` sur `EngineState` (respectant Shuffle/Repeat/Auto-ordre) et factorisation dans `requestStemsBridgeForPair` (`bars: 20, useStems: true`).
 - **Vérification** : `npm run typecheck`, `npm test` (**26 fichiers / 144 tests**), `npm run build` OK.
+
+### 08/12/2026 (Suite 36) — Phase 11B : Frontend léger PWA (Option 1 — Stems Python + Crossfade 4 s hors-ligne)
+
+- **Suppression de l’ancien bot 24 stratégies (~213 Ko)** : suppression de `src/audio/engine/ai/` (8 modules), `src/audio/engine/djCommands.ts`, `src/audio/autoMixBot.ts`, `src/audio/ai/backendTransitionGuard.ts` et de leurs 11 fichiers de tests obsolètes, ainsi que des appels `setNextForceSafe` / `setNextLockedStrategy` / `/v1/feedback/predict` dans [App.tsx](file:///c:/Users/MSI/Desktop/music/src/App.tsx).
+- **Lecteur léger ([dualDeckEngine.ts](file:///c:/Users/MSI/Desktop/music/src/audio/dualDeckEngine.ts), [transitionFallback.ts](file:///c:/Users/MSI/Desktop/music/src/audio/transitionFallback.ts))** : retrait de ~520 lignes de courbes DSP JS, riser/sub-impact et PLL dans `DualDeckEngine`, remplacés par le chemin unique **Pont WAV Stems Python (`20+` mesures)** avec secours hors-ligne **crossfade égal-puissance pur de 4 s** (`buildFallbackCrossfadePlan`, `computeEqualPowerCrossfade`).
+- **Socle MIR PWA conservé** : `mirAnalyzer.worker.ts`, `harmony.ts`, `rhythm.ts`, `energyModel.ts` et OPFS/IndexedDB restent actifs pour garantir `Auto-ordre`, Shuffle et waveform 100 % hors-ligne.
+- **Tests & Build** : ajout de [harmonyAndFallback.test.ts](file:///c:/Users/MSI/Desktop/music/src/audio/__tests__/harmonyAndFallback.test.ts), mise à jour de [performanceBudgets.test.ts](file:///c:/Users/MSI/Desktop/music/src/audio/__tests__/performanceBudgets.test.ts) ; `npm run typecheck`, `npm test` (**15 fichiers / 83 tests**) et `npm run build` (`365.99 kB` / `111.57 kB gzip`, `-101.8 kB` brut) OK (`task.md` Phase 11 100 % cochée).

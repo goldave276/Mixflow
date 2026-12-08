@@ -48,7 +48,7 @@ export function QaDiagnosticsPanel({
 
       <div className="diag-section">
         <div className="diag-title">
-          Décision DJ Brain (Phase 7)
+          Moteur Stems Python &amp; Secours
           {activeDeck.bpm !== undefined && (
             <span className="diag-deck-meta">
               {' '}

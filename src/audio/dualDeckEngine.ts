@@ -1,22 +1,16 @@
 import { readAudioBlob } from '../storage/opfsStore';
 import type {
   AutoMixConfig,
-  AutoStrategy,
   BotTransitionPlan,
   DeckId,
   DeckSnapshot,
   LocalAudioAsset,
 } from '../types/music';
 import {
-  buildTransitionPlan,
-  computeBeatAlignedEntrySec,
+  buildFallbackCrossfadePlan,
   computeEchoDelaySec,
-  computePhaseLockRate,
-  computeTempoBridgeRates,
-  computeTempoRampRates,
-  computeTransitionCurves,
-  getDeferredIncomingStartProgress,
-} from './autoMixBot';
+  computeEqualPowerCrossfade,
+} from './transitionFallback';
 import { createStudioReverbBuffer } from './engine/dsp/reverbIr';
 import {
   buildPlaybackOrder,
@@ -36,10 +30,6 @@ import {
   resolveFilterFrequencies,
   type DjFxState,
 } from './djFx';
-import {
-  extractTransitionContext,
-  type CompletedTransitionContext,
-} from './engine/ai/feedbackDataset';
 import {
   toBotTransitionPlan,
   type TransitionPlanContract,
@@ -82,9 +72,6 @@ export interface EngineState {
   readonly shuffle: boolean;
   readonly repeat: RepeatMode;
   readonly userFx: DjFxState;
-  readonly lastCompletedTransition: CompletedTransitionContext | null;
-  readonly nextForceSafe: boolean;
-  readonly nextLockedStrategy: AutoStrategy | null;
   readonly stemsBridgeReady: boolean;
 }
 
@@ -179,17 +166,11 @@ export class DualDeckEngine {
   private masterAnalyser: AnalyserNode | null = null;
   private masterGain: GainNode | null = null;
   private sharedReverbConvolver: ConvolverNode | null = null;
-  private sharedNoiseBuffer: AudioBuffer | null = null;
-  private riserFilter: BiquadFilterNode | null = null;
-  private riserGainNode: GainNode | null = null;
-  private activeRiserSource: AudioBufferSourceNode | null = null;
-  private subImpactFired = false;
 
   private masterVolume: number;
   private shuffle: boolean;
   private repeat: RepeatMode;
   private shuffleSeed: number;
-  private sessionSeed: number = generateRandomSeed();
   private playbackOrder: readonly number[] = [];
   private transitionToIndex = -1;
   /** Incrémenté à chaque stop/lecture forcée pour invalider les transitions en vol. */
@@ -212,19 +193,10 @@ export class DualDeckEngine {
     readonly toItemId: string;
     readonly plan: BotTransitionPlan;
   } | null = null;
-  private lastCompletedTransition: CompletedTransitionContext | null = null;
-  private recentStrategies: AutoStrategy[] = [];
-  private recentChoreographies: (readonly number[])[] = [];
-  private nextForceSafe = false;
-  private nextLockedStrategy: AutoStrategy | null = null;
   private transitionExpectedFromBaseSec = 0;
-  private stutterAnchorSec: number | null = null;
-  private transitionSeq = 0;
   private transitionStartCtxTime = 0;
   private transitionPausedAtCtxTime: number | null = null;
   private transitionActive = false;
-  private transitionIncomingStarted = false;
-  private transitionIncomingStarting = false;
   private isStartingTransition = false;
   private preloadPromise: Promise<void> | null = null;
   private errorMsg: string | null = null;
@@ -344,11 +316,6 @@ export class DualDeckEngine {
       this.masterAnalyser = null;
       this.masterGain = null;
       this.sharedReverbConvolver = null;
-      this.sharedNoiseBuffer = null;
-      this.riserFilter = null;
-      this.riserGainNode = null;
-      this.activeRiserSource = null;
-      this.subImpactFired = false;
       this.resetDeckAudioNodes(this.deckA);
       this.resetDeckAudioNodes(this.deckB);
     }
@@ -379,24 +346,6 @@ export class DualDeckEngine {
       convolver.buffer = createStudioReverbBuffer(this.ctx, 2.4);
       convolver.connect(compressor);
 
-      // Chaîne légère Noise Riser passe-bande pour les transitions d'impact (zéro fichier externe)
-      const noiseLen = Math.max(1024, Math.floor(this.ctx.sampleRate * 2));
-      const noiseBuf = this.ctx.createBuffer(1, noiseLen, this.ctx.sampleRate);
-      const noiseData = noiseBuf.getChannelData(0);
-      let seed = 0x517cc1b7;
-      for (let i = 0; i < noiseLen; i++) {
-        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-        noiseData[i] = (seed / 0xffffffff) * 2 - 1;
-      }
-      const riserFilter = this.ctx.createBiquadFilter();
-      riserFilter.type = 'bandpass';
-      riserFilter.frequency.value = 400;
-      riserFilter.Q.value = 2.2;
-      const riserGain = this.ctx.createGain();
-      riserGain.gain.value = 0;
-      riserFilter.connect(riserGain);
-      riserGain.connect(compressor);
-
       // Volume utilisateur après l'analyser : le spectre reste lisible même à bas volume.
       const masterGain = this.ctx.createGain();
       masterGain.gain.value = this.masterVolume * this.masterVolume;
@@ -411,9 +360,6 @@ export class DualDeckEngine {
       this.masterAnalyser = analyser;
       this.masterGain = masterGain;
       this.sharedReverbConvolver = convolver;
-      this.sharedNoiseBuffer = noiseBuf;
-      this.riserFilter = riserFilter;
-      this.riserGainNode = riserGain;
 
       this.wireDeckNodes(this.deckA, this.ctx, compressor);
       this.wireDeckNodes(this.deckB, this.ctx, compressor);
@@ -721,8 +667,7 @@ export class DualDeckEngine {
     if (
       this.authoritativePlan &&
       this.authoritativePlan.fromItemId === activeDeck.entry.itemId &&
-      this.authoritativePlan.toItemId === nextEntry.itemId &&
-      (matchingBridge || (!this.nextForceSafe && !this.nextLockedStrategy))
+      this.authoritativePlan.toItemId === nextEntry.itemId
     ) {
       this.plannedTransition =
         this.stemsBridge && matchingBridge
@@ -736,70 +681,19 @@ export class DualDeckEngine {
         ? activeDeck.audio.duration
         : activeDeck.entry.asset.durationSec;
 
-    this.plannedTransition = buildTransitionPlan({
+    this.plannedTransition = buildFallbackCrossfadePlan({
       fromDeck: this.activeDeckId,
       toDeck: this.getOtherDeckId(this.activeDeckId),
-      config: this.config,
       fromDurationSec: durationSec,
-      toDurationSec: nextEntry.asset.durationSec,
       fromAnalysis: activeDeck.entry.asset.analysis,
       toAnalysis: nextEntry.asset.analysis,
-      recentStrategies: this.recentStrategies,
-      recentChoreographies: this.recentChoreographies,
-      fromTrackId: activeDeck.entry.asset.assetId,
-      toTrackId: nextEntry.asset.assetId,
-      forceSafe: this.nextForceSafe,
-      lockedStrategy: this.nextLockedStrategy,
-      seed: (this.sessionSeed + this.transitionSeq + this.shuffleSeed) >>> 0,
     });
-    if (
-      this.stemsBridge &&
-      this.hasMatchingStemsBridge(activeDeck.entry.itemId, nextEntry.itemId)
-    ) {
+    if (this.stemsBridge && matchingBridge) {
       this.plannedTransition = {
         ...this.plannedTransition,
         triggerAtSec: this.stemsBridge.startASec,
       };
     }
-  }
-
-  /**
-   * Invente une nouvelle chorégraphie sur-mesure différente pour la prochaine transition
-   * (en écartant l'empreinte sonore courante) et recale le deck préchargé si besoin.
-   */
-  public reInnovatePlannedTransition(): void {
-    if (this.transitionActive || this.isStartingTransition) return;
-    // Une demande explicite d'innovation doit demander un nouveau plan au
-    // cerveau IA ; elle ne doit pas simplement rejouer le plan Python courant.
-    this.authoritativePlan = null;
-    const prevFp = this.plannedTransition?.choreography?.fingerprint;
-    if (prevFp && prevFp.length > 0) {
-      this.recentChoreographies = [prevFp, ...this.recentChoreographies].slice(0, 8);
-    }
-    this.sessionSeed = generateRandomSeed(this.sessionSeed);
-    this.nextForceSafe = false;
-    this.nextLockedStrategy = null;
-    this.refreshTransitionPlan();
-
-    const plan = this.plannedTransition;
-    const nextIndex = this.getNextIndex(false);
-    const otherDeck = this.getDeck(this.getOtherDeckId(this.activeDeckId));
-    if (
-      plan &&
-      nextIndex >= 0 &&
-      this.preloadedNextIndex === nextIndex &&
-      otherDeck.state === 'ready'
-    ) {
-      const toDuration =
-        Number.isFinite(otherDeck.audio.duration) && otherDeck.audio.duration > 0
-          ? otherDeck.audio.duration
-          : (otherDeck.entry?.asset.durationSec ?? 180);
-      const entryCue = plan.entrySec ?? 0;
-      if (entryCue >= 0 && entryCue < toDuration - 4) {
-        otherDeck.audio.currentTime = entryCue;
-      }
-    }
-    this.emitState(true);
   }
 
   /**
@@ -923,41 +817,16 @@ export class DualDeckEngine {
     );
   }
 
-  public setNextForceSafe(enabled: boolean): void {
-    this.nextForceSafe = enabled;
-    if (enabled) {
-      this.nextLockedStrategy = null;
-    }
-    if (!this.transitionActive && !this.isStartingTransition) {
-      this.refreshTransitionPlan();
-    }
-    this.emitState(true);
-  }
-
-  public setNextLockedStrategy(strategy: AutoStrategy | null): void {
-    this.nextLockedStrategy = strategy;
-    if (strategy !== null) {
-      this.nextForceSafe = false;
-    }
-    if (!this.transitionActive && !this.isStartingTransition) {
-      this.refreshTransitionPlan();
-    }
-    this.emitState(true);
-  }
-
   /**
    * Annulation d'urgence d'une transition active avec retour propre sur le deck actif
-   * et remise à zéro de tous les filtres, gains, boucles et vitesses.
+   * et remise à zéro de tous les filtres, gains et vitesses.
    */
   public cancelActiveTransitionToSafeFallback(): void {
     if (!this.transitionActive && !this.isStartingTransition) return;
     this.playbackEpoch++;
-    this.stopRiserAndFx();
     this.stopStemsBridge();
     this.stemsBridge = null;
     this.transitionActive = false;
-    this.transitionIncomingStarted = false;
-    this.transitionIncomingStarting = false;
     this.transitionPausedAtCtxTime = null;
     this.isStartingTransition = false;
     this.plannedTransition = null;
@@ -1109,67 +978,14 @@ export class DualDeckEngine {
     this.emitState(true);
   }
 
-  private stopRiserAndFx(): void {
-    if (this.activeRiserSource) {
-      try {
-        this.activeRiserSource.stop();
-      } catch {
-        // Déjà arrêté
-      }
-      this.activeRiserSource.disconnect();
-      this.activeRiserSource = null;
-    }
-    if (this.riserGainNode && this.ctx) {
-      this.riserGainNode.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02);
-    }
-    this.subImpactFired = false;
-  }
-
-  private ensureRiserRunning(): void {
-    if (!this.ctx || !this.sharedNoiseBuffer || !this.riserFilter || this.activeRiserSource) {
-      return;
-    }
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.sharedNoiseBuffer;
-    src.loop = true;
-    src.connect(this.riserFilter);
-    src.start();
-    this.activeRiserSource = src;
-  }
-
-  private triggerSubImpact(): void {
-    if (!this.ctx || !this.masterCompressor || this.subImpactFired) return;
-    this.subImpactFired = true;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(95, now);
-    osc.frequency.exponentialRampToValueAtTime(42, now + 0.35);
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.42, now + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.38);
-    osc.connect(gain);
-    gain.connect(this.masterCompressor);
-    osc.onended = () => {
-      osc.disconnect();
-      gain.disconnect();
-    };
-    osc.start(now);
-    osc.stop(now + 0.4);
-  }
-
   /** Arrêt complet : annule toute transition, décharge le deck entrant, remet à 0. */
   public stop(): void {
     this.playbackEpoch++;
     this.stopLoop();
-    this.stopRiserAndFx();
     this.stopStemsBridge();
     this.stemsBridge = null;
     this.postBridgeRateGlide = null;
     this.transitionActive = false;
-    this.transitionIncomingStarted = false;
-    this.transitionIncomingStarting = false;
     this.transitionPausedAtCtxTime = null;
     this.isStartingTransition = false;
     this.preloadPromise = null;
@@ -1205,13 +1021,10 @@ export class DualDeckEngine {
     this.playbackEpoch++;
     const epoch = this.playbackEpoch;
     this.errorMsg = null;
-    this.stopRiserAndFx();
     this.stopStemsBridge();
     this.stemsBridge = null;
     this.postBridgeRateGlide = null;
     this.transitionActive = false;
-    this.transitionIncomingStarted = false;
-    this.transitionIncomingStarting = false;
     this.transitionPausedAtCtxTime = null;
     this.isStartingTransition = false;
     this.preloadPromise = null;
@@ -1303,11 +1116,7 @@ export class DualDeckEngine {
       if (!this.transitionActive && !this.plannedTransition) {
         this.refreshTransitionPlan();
       }
-      if (
-        this.transitionActive &&
-        this.plannedTransition &&
-        this.transitionIncomingStarted
-      ) {
+      if (this.transitionActive && this.plannedTransition && !this.stemsBridgeActive) {
         const incoming = this.getDeck(this.plannedTransition.toDeck);
         if (incoming.state !== 'empty' && incoming.audio.paused) {
           await incoming.audio.play();
@@ -1339,12 +1148,9 @@ export class DualDeckEngine {
     // Seek pendant une transition : annuler proprement le deck entrant pour éviter toute désynchro.
     if (this.transitionActive || this.isStartingTransition) {
       this.playbackEpoch++;
-      this.stopRiserAndFx();
-    this.stopStemsBridge();
-    this.stemsBridge = null;
+      this.stopStemsBridge();
+      this.stemsBridge = null;
       this.transitionActive = false;
-      this.transitionIncomingStarted = false;
-      this.transitionIncomingStarting = false;
       this.transitionPausedAtCtxTime = null;
       this.isStartingTransition = false;
       this.plannedTransition = null;
@@ -1625,8 +1431,6 @@ export class DualDeckEngine {
         this.transitionStartCtxTime = now - startOffset;
         this.transitionPausedAtCtxTime = null;
         this.transitionActive = true;
-        this.transitionIncomingStarted = false;
-        this.transitionIncomingStarting = false;
         this.plannedTransition = {
           ...plan,
           durationSec: bridge.durationSec,
@@ -1656,15 +1460,10 @@ export class DualDeckEngine {
           ? toDeck.audio.duration
           : nextEntry.asset.durationSec;
 
-      const entryCue = computeBeatAlignedEntrySec({
-        deckACurrentTime: fromDeck.audio.currentTime || 0,
-        toDurationSec: toDuration,
-        fromAnalysis: fromDeck.entry?.asset.analysis,
-        toAnalysis: nextEntry.asset.analysis,
-        strategy: plan.strategy,
-        transitionBars: plan.bars,
-        preferredEntrySec: plan.entrySec,
-      });
+      const entryCue = Math.max(
+        0,
+        Math.min(Math.max(0, toDuration - 3), plan.entrySec ?? 0)
+      );
       if (
         entryCue > 0.05 &&
         entryCue < toDuration - 3 &&
@@ -1685,72 +1484,24 @@ export class DualDeckEngine {
         });
       }
 
-      // Initialiser les courbes DSP autonomes (LUFS Trim + HPF/LPF + EQ + Voice Ducking + Echo + Reverb)
-      const initialCurves = computeTransitionCurves(
-        0,
-        plan.strategy,
-        plan.vocalCollisionProb ?? 0,
-        plan.recipe,
-        plan.choreography
-      );
+      // Secours hors-ligne : crossfade égal-puissance pur sans pitch warping.
       const now = this.ctx.currentTime;
-      const echoDelay = plan.echoDelaySec || computeEchoDelaySec(fromDeck.entry?.asset.analysis?.bpm, 0.5);
       const toTrim =
         nextEntry.asset.analysis?.mir?.loudness.recommendedTrimGain ?? 1;
 
-      this.subImpactFired = false;
       this.transitionExpectedFromBaseSec = fromDeck.audio.currentTime || 0;
-      fromDeck.delayNode?.delayTime.setValueAtTime(echoDelay, now);
-      fromDeck.echoFeedbackGain?.gain.cancelScheduledValues(now);
-      fromDeck.echoFeedbackGain?.gain.setValueAtTime(initialCurves.outEchoFeedback, now);
-      fromDeck.sweepFilter?.Q.cancelScheduledValues(now);
-      fromDeck.sweepFilter?.Q.setValueAtTime(initialCurves.outFilterQ, now);
-      fromDeck.lpfFilter?.Q.cancelScheduledValues(now);
-      fromDeck.lpfFilter?.Q.setValueAtTime(initialCurves.outFilterQ, now);
-      this.stutterAnchorSec = plan.loopWindow?.startSec ?? (fromDeck.audio.currentTime || 0);
-
       toDeck.trimGain?.gain.cancelScheduledValues(now);
       toDeck.trimGain?.gain.setValueAtTime(toTrim, now);
       toDeck.gainNode?.gain.cancelScheduledValues(now);
-      toDeck.gainNode?.gain.setValueAtTime(initialCurves.inGain, now);
-      toDeck.lowShelf?.gain.cancelScheduledValues(now);
-      toDeck.lowShelf?.gain.setValueAtTime(initialCurves.inLowDb, now);
-      toDeck.midPeak?.gain.cancelScheduledValues(now);
-      toDeck.midPeak?.gain.setValueAtTime(initialCurves.inMidDb, now);
-      toDeck.highShelf?.gain.cancelScheduledValues(now);
-      toDeck.highShelf?.gain.setValueAtTime(initialCurves.inHighDb, now);
-      toDeck.sweepFilter?.frequency.cancelScheduledValues(now);
-      toDeck.sweepFilter?.frequency.setValueAtTime(initialCurves.inHpfHz, now);
-      toDeck.sweepFilter?.Q.cancelScheduledValues(now);
-      toDeck.sweepFilter?.Q.setValueAtTime(initialCurves.inFilterQ, now);
-      toDeck.lpfFilter?.frequency.cancelScheduledValues(now);
-      toDeck.lpfFilter?.frequency.setValueAtTime(initialCurves.inLpfHz, now);
-      toDeck.lpfFilter?.Q.cancelScheduledValues(now);
-      toDeck.lpfFilter?.Q.setValueAtTime(initialCurves.inFilterQ, now);
-      toDeck.echoSendGain?.gain.cancelScheduledValues(now);
-      toDeck.echoSendGain?.gain.setValueAtTime(initialCurves.inEchoSend, now);
-      toDeck.reverbSendGain?.gain.cancelScheduledValues(now);
-      toDeck.reverbSendGain?.gain.setValueAtTime(initialCurves.inReverbSend, now);
-      toDeck.audio.playbackRate = plan.targetPlaybackRate;
+      toDeck.gainNode?.gain.setValueAtTime(0, now);
+      toDeck.audio.playbackRate = 1;
 
       // Stop/lecture forcée pendant les await (chargement/seek) : abandon propre.
       if (epoch !== this.playbackEpoch) return;
 
-      const deferredStartProgress = getDeferredIncomingStartProgress(
-        plan.strategy,
-        plan.choreography
-      );
       try {
-        if (deferredStartProgress === 0) {
-          await toDeck.audio.play();
-          toDeck.state = 'playing';
-          this.transitionIncomingStarted = true;
-        } else {
-          // Pour echo_out / instant_cut : Deck B reste calé à entryCue jusqu'à la bascule
-          // pour ne jamais jouer ses premières secondes en silence.
-          this.transitionIncomingStarted = false;
-        }
-        this.transitionIncomingStarting = false;
+        await toDeck.audio.play();
+        toDeck.state = 'playing';
         this.transitionPausedAtCtxTime = null;
         this.transitionActive = true;
         this.transitionToIndex = nextIndex;
@@ -1758,20 +1509,14 @@ export class DualDeckEngine {
         this.plannedTransition = {
           ...plan,
           durationSec: effectiveDurationSec,
-          echoDelaySec: echoDelay,
           isActive: true,
           progress: 0,
         };
         this.startLoop();
         this.emitState(true);
       } catch {
-        // Une lecture du deck entrant refusée ne doit jamais être convertie en
-        // arrêt brutal de A puis lecture sèche de B. On laisse A continuer et
-        // le prochain cycle pourra retenter après une vraie interaction audio.
         toDeck.audio.pause();
         this.resetDeckProcessing(toDeck, 0);
-        this.transitionIncomingStarted = false;
-        this.transitionIncomingStarting = false;
         this.transitionActive = false;
         this.plannedTransition = null;
         this.errorMsg = 'Le deck entrant n’a pas pu démarrer : transition conservée sur A.';
@@ -1782,36 +1527,6 @@ export class DualDeckEngine {
     }
   }
 
-  private async startDeferredIncomingDeck(epoch: number): Promise<void> {
-    if (
-      !this.transitionActive ||
-      !this.plannedTransition ||
-      this.transitionIncomingStarted ||
-      this.transitionIncomingStarting
-    ) {
-      return;
-    }
-    this.transitionIncomingStarting = true;
-    const toDeck = this.getDeck(this.plannedTransition.toDeck);
-    const targetIndex = this.transitionToIndex;
-    try {
-      await toDeck.audio.play();
-      if (epoch !== this.playbackEpoch || !this.transitionActive) {
-        toDeck.audio.pause();
-        return;
-      }
-      toDeck.state = 'playing';
-      this.transitionIncomingStarted = true;
-      this.emitState(true);
-    } catch {
-      if (epoch === this.playbackEpoch && targetIndex >= 0) {
-        await this.playTrackAt(targetIndex);
-      }
-    } finally {
-      this.transitionIncomingStarting = false;
-    }
-  }
-
   private completeTransition(): void {
     if (!this.plannedTransition) return;
 
@@ -1819,31 +1534,7 @@ export class DualDeckEngine {
     const outgoingDeck = this.getDeck(completedPlan.fromDeck);
     const incomingDeck = this.getDeck(completedPlan.toDeck);
 
-    // Capturer le contexte anonymisé de la transition terminée pour le dataset Phase 8
-    if (outgoingDeck.entry && incomingDeck.entry) {
-      const fromDur =
-        Number.isFinite(outgoingDeck.audio.duration) && outgoingDeck.audio.duration > 0
-          ? outgoingDeck.audio.duration
-          : outgoingDeck.entry.asset.durationSec;
-      const toDur =
-        Number.isFinite(incomingDeck.audio.duration) && incomingDeck.audio.duration > 0
-          ? incomingDeck.audio.duration
-          : incomingDeck.entry.asset.durationSec;
-      this.lastCompletedTransition = extractTransitionContext({
-        transitionId: `tr_${Date.now()}_${++this.transitionSeq}`,
-        fromLabel: outgoingDeck.entry.title,
-        toLabel: incomingDeck.entry.title,
-        fromDurationSec: fromDur,
-        toDurationSec: toDur,
-        fromAnalysis: outgoingDeck.entry.asset.analysis,
-        toAnalysis: incomingDeck.entry.asset.analysis,
-        plan: completedPlan,
-      });
-    }
-
     // Basculer activeDeckId avant resetDeckProcessing pour réappliquer userFx sur le nouveau deck actif.
-    // Toute correction de tempo est locale à la fenêtre : la sortie doit rendre
-    // les deux platines à l'unité avant le prochain morceau.
     const wasStemsBridge = this.stemsBridgeActive;
     const handoffRate = this.stemsBridgeRate;
     outgoingDeck.audio.playbackRate = 1;
@@ -1858,19 +1549,8 @@ export class DualDeckEngine {
             durationSec: 3.5,
           }
         : null;
-    this.stopRiserAndFx();
     this.stopStemsBridge();
     this.stemsBridge = null;
-    this.recentStrategies = [completedPlan.strategy, ...this.recentStrategies].slice(0, 10);
-    if (completedPlan.choreography?.fingerprint) {
-      this.recentChoreographies = [
-        completedPlan.choreography.fingerprint,
-        ...this.recentChoreographies,
-      ].slice(0, 8);
-    }
-    this.nextForceSafe = false;
-    this.nextLockedStrategy = null;
-    this.stutterAnchorSec = null;
     this.activeDeckId = incomingDeck.deckId;
     this.unloadDeck(outgoingDeck);
     this.resetDeckProcessing(outgoingDeck, 0);
@@ -1884,8 +1564,6 @@ export class DualDeckEngine {
     this.preloadPromise = null;
     this.isPreloadingNext = false;
     this.transitionActive = false;
-    this.transitionIncomingStarted = false;
-    this.transitionIncomingStarting = false;
     this.transitionPausedAtCtxTime = null;
     this.isStartingTransition = false;
     this.plannedTransition = null;
@@ -2068,17 +1746,9 @@ export class DualDeckEngine {
 
       const fromDeckCheck = this.getDeck(this.plannedTransition.fromDeck);
       const toDeckCheck = this.getDeck(this.plannedTransition.toDeck);
-      const strat = this.plannedTransition.strategy;
-      const altersTimeline =
-        strat === 'loop_transition' ||
-        strat === 'stutter_drop' ||
-        strat === 'vinyl_brake' ||
-        strat === 'half_time_drop' ||
-        strat === 'backspin_cut';
       const expectedFromSec =
         this.transitionExpectedFromBaseSec + elapsed * (fromDeckCheck.audio.playbackRate || 1);
       const excessiveDrift =
-        !altersTimeline &&
         elapsed > 1 &&
         Math.abs((fromDeckCheck.audio.currentTime || 0) - expectedFromSec) > 4.5;
       if (toDeckCheck.audio.error || excessiveDrift) {
@@ -2091,190 +1761,13 @@ export class DualDeckEngine {
         elapsed / Math.max(1, this.plannedTransition.durationSec)
       );
 
-      const curves = computeTransitionCurves(
-        progress,
-        this.plannedTransition.strategy,
-        this.plannedTransition.vocalCollisionProb ?? 0,
-        this.plannedTransition.recipe,
-        this.plannedTransition.choreography
-      );
-
-      // Démarrage différé de Deck B (echo_out / instant_cut) pile sur le point de bascule
-      if (!this.transitionIncomingStarted && !this.transitionIncomingStarting) {
-        const startAt = getDeferredIncomingStartProgress(
-          this.plannedTransition.strategy,
-          this.plannedTransition.choreography
-        );
-        if (progress >= startAt) {
-          void this.startDeferredIncomingDeck(this.playbackEpoch);
-        }
-      }
-
+      const { outGain, inGain } = computeEqualPowerCrossfade(progress);
       const fromDeck = this.getDeck(this.plannedTransition.fromDeck);
       const toDeck = this.getDeck(this.plannedTransition.toDeck);
       const now = this.ctx.currentTime;
 
-      const outGainTau =
-        this.plannedTransition.strategy === 'rhythmic_gate' ? 0.006 : 0.025;
-      fromDeck.gainNode?.gain.setTargetAtTime(curves.outGain, now, outGainTau);
-      toDeck.gainNode?.gain.setTargetAtTime(curves.inGain, now, 0.025);
-
-      fromDeck.lowShelf?.gain.setTargetAtTime(curves.outLowDb, now, 0.025);
-      toDeck.lowShelf?.gain.setTargetAtTime(curves.inLowDb, now, 0.025);
-
-      fromDeck.sweepFilter?.frequency.setTargetAtTime(curves.outHpfHz, now, 0.025);
-      toDeck.sweepFilter?.frequency.setTargetAtTime(curves.inHpfHz, now, 0.025);
-      fromDeck.sweepFilter?.Q.setTargetAtTime(curves.outFilterQ, now, 0.025);
-      toDeck.sweepFilter?.Q.setTargetAtTime(curves.inFilterQ, now, 0.025);
-
-      fromDeck.lpfFilter?.frequency.setTargetAtTime(curves.outLpfHz, now, 0.03);
-      toDeck.lpfFilter?.frequency.setTargetAtTime(curves.inLpfHz, now, 0.03);
-      fromDeck.lpfFilter?.Q.setTargetAtTime(curves.outFilterQ, now, 0.03);
-      toDeck.lpfFilter?.Q.setTargetAtTime(curves.inFilterQ, now, 0.03);
-
-      fromDeck.midPeak?.gain.setTargetAtTime(curves.outMidDb, now, 0.025);
-      toDeck.midPeak?.gain.setTargetAtTime(curves.inMidDb, now, 0.025);
-
-      fromDeck.highShelf?.gain.setTargetAtTime(curves.outHighDb, now, 0.025);
-      toDeck.highShelf?.gain.setTargetAtTime(curves.inHighDb, now, 0.025);
-
-      fromDeck.echoSendGain?.gain.setTargetAtTime(curves.outEchoSend, now, 0.025);
-      toDeck.echoSendGain?.gain.setTargetAtTime(curves.inEchoSend, now, 0.025);
-      fromDeck.echoFeedbackGain?.gain.setTargetAtTime(curves.outEchoFeedback, now, 0.025);
-
-      fromDeck.reverbSendGain?.gain.setTargetAtTime(curves.outReverbSend, now, 0.03);
-      toDeck.reverbSendGain?.gain.setTargetAtTime(curves.inReverbSend, now, 0.03);
-
-      // Synthèse Riser passe-bande & Sub-Bass Impact boom pour les drops d'enchaînement
-      if (curves.riserGain > 0.002) {
-        this.ensureRiserRunning();
-        this.riserFilter?.frequency.setTargetAtTime(curves.riserFreqHz, now, 0.025);
-        this.riserGainNode?.gain.setTargetAtTime(curves.riserGain, now, 0.025);
-      } else if (this.riserGainNode) {
-        this.riserGainNode.gain.setTargetAtTime(0, now, 0.02);
-      }
-      if (curves.subImpactTrigger && !this.subImpactFired) {
-        this.triggerSubImpact();
-      }
-
-      // Variation dynamique de vitesse/pitch temps réel (vinyl_brake, half_time_drop, backspin_cut)
-      const currentStrategy = this.plannedTransition.strategy;
-      if (
-        currentStrategy === 'vinyl_brake' ||
-        currentStrategy === 'half_time_drop' ||
-        currentStrategy === 'backspin_cut'
-      ) {
-        setPitchPreservation(fromDeck.audio, curves.outPreservesPitch);
-        fromDeck.audio.playbackRate = Math.max(
-          0.52,
-          Math.min(2.45, curves.outRateMultiplier)
-        );
-      }
-
-      // Boucle rythmique temps réel : stutter_drop (1 -> 1/2 -> 1/4) ou loop_transition
-      const loopWin = this.plannedTransition.loopWindow;
-      if (curves.stutterDivision > 0) {
-        const barSec = fromDeck.entry?.asset.analysis?.barSec ?? 2;
-        const sliceLen = Math.max(0.24, barSec / curves.stutterDivision);
-        const anchor = this.stutterAnchorSec ?? loopWin?.startSec ?? 0;
-        if (fromDeck.audio.currentTime >= anchor + sliceLen) {
-          fromDeck.audio.currentTime = anchor;
-        }
-      } else if (
-        curves.loopActive &&
-        loopWin &&
-        loopWin.endSec > loopWin.startSec + 0.4 &&
-        fromDeck.audio.currentTime >= loopWin.endSec
-      ) {
-        fromDeck.audio.currentTime = loopWin.startSec;
-      }
-
-      // Pont de tempo dual-deck (tempo_bridge) ou verrouillage de phase PLL classique
-      const strategy = this.plannedTransition.strategy;
-      if (strategy === 'tempo_bridge') {
-        const { fromRate, toRate } = computeTempoBridgeRates(
-          progress,
-          this.plannedTransition.targetPlaybackRate
-        );
-        fromDeck.audio.playbackRate = fromRate;
-        if (progress >= 0.35 && progress <= 0.58) {
-          const lockedToRate = computePhaseLockRate(
-            toRate,
-            fromDeck.audio.currentTime || 0,
-            toDeck.audio.currentTime || 0,
-            fromDeck.entry?.asset.analysis,
-            toDeck.entry?.asset.analysis
-          );
-          if (Math.abs(toDeck.audio.playbackRate - lockedToRate) > 0.002) {
-            toDeck.audio.playbackRate = lockedToRate;
-          }
-        } else {
-          toDeck.audio.playbackRate = toRate;
-        }
-      } else {
-        const isBeatmatchedStrategy =
-          strategy === 'beatmatch_blend' ||
-          strategy === 'eq_transition' ||
-          strategy === 'filter_sweep' ||
-          strategy === 'intro_skip' ||
-          strategy === 'outro_shorten' ||
-          strategy === 'energy_lift' ||
-          strategy === 'loop_transition' ||
-          strategy === 'sub_swap_sculpt' ||
-          (this.plannedTransition.choreography?.handoff.mode === 'beatmatched_sculpt' &&
-            this.plannedTransition.targetPlaybackRate !== 1);
-
-        if (isBeatmatchedStrategy) {
-          const targetRate = this.plannedTransition.targetPlaybackRate;
-          if (progress < 0.485) {
-            const lockedRate = computePhaseLockRate(
-              targetRate,
-              fromDeck.audio.currentTime || 0,
-              toDeck.audio.currentTime || 0,
-              fromDeck.entry?.asset.analysis,
-              toDeck.entry?.asset.analysis
-            );
-            if (Math.abs(toDeck.audio.playbackRate - lockedRate) > 0.002) {
-              toDeck.audio.playbackRate = lockedRate;
-            }
-          } else if (progress < 0.55) {
-            const currentToRate = toDeck.audio.playbackRate || 1;
-            if (Math.abs(currentToRate - targetRate) > 0.001) {
-              toDeck.audio.playbackRate = Number(
-                (currentToRate + (targetRate - currentToRate) * 0.25).toFixed(4)
-              );
-            }
-          } else if (targetRate !== 1) {
-            const rampProgress = Math.min(
-              1,
-              0.515 + ((progress - 0.55) / 0.39) * 0.485
-            );
-            const { fromRate, toRate } = computeTempoRampRates(rampProgress, targetRate);
-            toDeck.audio.playbackRate = progress >= 0.94 ? 1 : toRate;
-            fromDeck.audio.playbackRate = curves.outGain > 0.04 ? fromRate : 1;
-          } else {
-            const currentToRate = toDeck.audio.playbackRate || 1;
-            if (Math.abs(currentToRate - 1) > 0.0005) {
-              const t = Math.min(1, Math.max(0, (progress - 0.55) / 0.39));
-              const eased = t * t * (3 - 2 * t);
-              toDeck.audio.playbackRate =
-                progress >= 0.94
-                  ? 1
-                  : Number((currentToRate + (1 - currentToRate) * eased).toFixed(4));
-            }
-          }
-        } else {
-          const currentToRate = toDeck.audio.playbackRate || 1;
-          if (Math.abs(currentToRate - 1) > 0.001 && progress >= 0.55) {
-            const t = Math.min(1, Math.max(0, (progress - 0.55) / 0.39));
-            const eased = t * t * (3 - 2 * t);
-            toDeck.audio.playbackRate =
-              progress >= 0.94
-                ? 1
-                : Number((currentToRate + (1 - currentToRate) * eased).toFixed(4));
-          }
-        }
-      }
+      fromDeck.gainNode?.gain.setTargetAtTime(outGain, now, 0.025);
+      toDeck.gainNode?.gain.setTargetAtTime(inGain, now, 0.025);
 
       this.plannedTransition = {
         ...this.plannedTransition,
@@ -2349,9 +1842,7 @@ export class DualDeckEngine {
       return 'Mix · Stems (Duels)';
     }
     if (this.transitionActive && this.plannedTransition) {
-      const fallbackLabel =
-        this.plannedTransition.recipe?.signatureLabel ?? this.plannedTransition.strategy;
-      return `Mix · Secours (${fallbackLabel})`;
+      return `Mix · Secours (${this.plannedTransition.strategy})`;
     }
     const activeEntry = this.getDeck(this.activeDeckId).entry;
     const nextIndex = this.getNextIndex(false);
@@ -2395,9 +1886,6 @@ export class DualDeckEngine {
       shuffle: this.shuffle,
       repeat: this.repeat,
       userFx: this.userFx,
-      lastCompletedTransition: this.lastCompletedTransition,
-      nextForceSafe: this.nextForceSafe,
-      nextLockedStrategy: this.nextLockedStrategy,
       stemsBridgeReady: this.hasMatchingStemsBridge(
         this.getDeck(this.activeDeckId).entry?.itemId,
         nextIdx >= 0 ? this.queue[nextIdx]?.itemId : undefined
@@ -2431,9 +1919,6 @@ export class DualDeckEngine {
 
   public dispose(): void {
     this.stopLoop();
-    this.stopRiserAndFx();
-    this.stopStemsBridge();
-    this.stemsBridge = null;
     this.stopStemsBridge();
     this.stemsBridge = null;
     this.isStartingTransition = false;
@@ -2445,16 +1930,11 @@ export class DualDeckEngine {
     this.masterAnalyser?.disconnect();
     this.masterGain?.disconnect();
     this.sharedReverbConvolver?.disconnect();
-    this.riserFilter?.disconnect();
-    this.riserGainNode?.disconnect();
     this.masterCompressor = null;
     this.masterLimiter = null;
     this.masterAnalyser = null;
     this.masterGain = null;
     this.sharedReverbConvolver = null;
-    this.sharedNoiseBuffer = null;
-    this.riserFilter = null;
-    this.riserGainNode = null;
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

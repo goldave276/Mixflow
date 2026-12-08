@@ -1,11 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { ANALYSIS_VERSION } from '../analysisVersion';
 import {
-  buildTransitionPlan,
-  computePhaseLockRate,
-  computeTempoRampRates,
-  computeTransitionCurves,
-} from '../autoMixBot';
+  buildFallbackCrossfadePlan,
+  computeEqualPowerCrossfade,
+} from '../transitionFallback';
 import { AnalysisMemoryCache } from '../engine/cache/analysisCache';
 import { analyzeTrackPcm } from '../engine/mir/trackAnalyzer';
 import type { TrackAnalysis } from '../../types/music';
@@ -125,15 +123,13 @@ describe('Phase 9 — Profiling CPU, mémoire, latence d’analyse et coût des 
     }
     const cacheAvgUs = Number((((performance.now() - tCache0) * 1000) / 1000).toFixed(2));
 
-    // 2. Décisions DJ Brain (200 plans complets)
+    // 2. Décisions de repli hors-ligne (200 plans)
     const tDec0 = performance.now();
     for (let i = 0; i < 200; i++) {
-      buildTransitionPlan({
+      buildFallbackCrossfadePlan({
         fromDeck: 'A',
         toDeck: 'B',
-        config: { enabled: true },
         fromDurationSec: 180,
-        toDurationSec: 180,
         fromAnalysis: analysisA,
         toAnalysis: analysisB,
       });
@@ -143,13 +139,7 @@ describe('Phase 9 — Profiling CPU, mémoire, latence d’analyse et coût des 
     // 3. Ticks DSP temps réel 60 Hz (1 000 frames)
     const tTick0 = performance.now();
     for (let i = 0; i < 1000; i++) {
-      const p = i / 1000;
-      computeTransitionCurves(p, 'beatmatch_blend');
-      if (p < 0.485) {
-        computePhaseLockRate(0.9836, 150 + p * 16, 12 + p * 15.7, analysisA, analysisB);
-      } else if (p >= 0.515) {
-        computeTempoRampRates(p, 0.9836);
-      }
+      computeEqualPowerCrossfade(i / 1000);
     }
     const tickAvgUs = Number((((performance.now() - tTick0) * 1000) / 1000).toFixed(2));
 

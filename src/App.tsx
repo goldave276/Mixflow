@@ -19,12 +19,11 @@ import {
   type RiotDjStatus,
   type RiotPairDirective,
 } from './audio/ai/riotClient';
-import { shouldApplyBackendSafetyGuard } from './audio/ai/backendTransitionGuard';
 import {
   computeSmartOrderAverageScore,
   sortTracksHarmonically,
   type TrackOrderInfo,
-} from './audio/autoMixBot';
+} from './audio/engine/mir/harmony';
 import { generateDemoPack } from './audio/demoSynth';
 import {
   DualDeckEngine,
@@ -32,9 +31,6 @@ import {
   type QueueEntry,
   type StemsBridgePayload,
 } from './audio/dualDeckEngine';
-import {
-  extractTransitionContext,
-} from './audio/engine/ai/feedbackDataset';
 import { DeckPlayer } from './components/DeckPlayer';
 import { PlaylistView } from './components/PlaylistView';
 import { TutorialModal } from './components/TutorialModal';
@@ -186,7 +182,6 @@ export function App() {
   const [duelStatus, setDuelStatus] = useState<DuelStatus | null>(null);
   const [isGeneratingDuel, setIsGeneratingDuel] = useState(false);
   const [isVotingDuel, setIsVotingDuel] = useState(false);
-  const [backendModelReady, setBackendModelReady] = useState(false);
   const [riotStatus, setRiotStatus] = useState<RiotDjStatus | null>(null);
   const [riotBridgeEnabled, setRiotBridgeEnabled] = useState<boolean>(true);
   const [riotLiveConnected, setRiotLiveConnected] = useState<boolean>(false);
@@ -198,9 +193,6 @@ export function App() {
   const [autoOrderEnabled, setAutoOrderEnabled] = useState<boolean>(
     () => playbackPrefsRef.current?.autoOrder ?? false
   );
-  const backendGuardedPairsRef = useRef<Set<string>>(new Set());
-  const riotDirectedPairsRef = useRef<Set<string>>(new Set());
-  const autoCuratedPairsRef = useRef<Set<string>>(new Set());
   const pendingAutoPlayItemIdRef = useRef<string | null>(null);
   const autoPreviewPairsRef = useRef<Set<string>>(new Set());
   const prewarmedBridgesRef = useRef<Map<string, StemsBridgePayload>>(new Map());
@@ -231,19 +223,6 @@ export function App() {
 
   useEffect(() => {
     let cancelled = false;
-    void audioIntelligenceClient
-      .getTransitionFeedbackStatus()
-      .then((status) => {
-        if (!cancelled) {
-          setBackendModelReady(status.status === 'ready' && status.published);
-        }
-      })
-      .catch(() => {
-        // Le mode offline reste fonctionnel lorsque FastAPI n'est pas lancé.
-        if (!cancelled) {
-          setBackendModelReady(false);
-        }
-      });
     void audioIntelligenceClient
       .getDuelStatus()
       .then((status) => {
@@ -384,92 +363,6 @@ export function App() {
     }
   }, [engine, queueEntries]);
 
-  useEffect(() => {
-    const transition = engineState.transition;
-    const currentEntry =
-      engineState.currentIndex >= 0 ? queueEntries[engineState.currentIndex] : undefined;
-    const nextEntry =
-      engineState.nextIndex >= 0 ? queueEntries[engineState.nextIndex] : undefined;
-
-    // Lorsque les stems du moteur Python (duels) gèrent la transition, l'ancien garde-fou
-    // TypeScript `/v1/feedback/predict` ne doit jamais forcer un repli JS.
-    if (
-      duelStatus?.stemsAvailable ||
-      stemsPrepState === 'preparing' ||
-      stemsPrepState === 'ready'
-    ) {
-      return;
-    }
-
-    // Le score distant est un garde-fou, jamais une dépendance au démarrage :
-    // le plan TypeScript existe déjà et l'audio peut continuer hors-ligne.
-    if (
-      !backendModelReady ||
-      !transition ||
-      !currentEntry ||
-      !nextEntry ||
-      engineState.nextForceSafe ||
-      engineState.nextLockedStrategy
-    ) {
-      return;
-    }
-
-    const pairKey = [currentEntry.asset.assetId, nextEntry.asset.assetId].join(':');
-    if (backendGuardedPairsRef.current.has(pairKey)) return;
-    backendGuardedPairsRef.current.add(pairKey);
-
-    const controller = new AbortController();
-    const timeoutId = globalThis.setTimeout(() => controller.abort(), 1200);
-    const context = extractTransitionContext({
-      transitionId: ['score', currentEntry.itemId, nextEntry.itemId].join('_'),
-      fromLabel: currentEntry.title,
-      toLabel: nextEntry.title,
-      fromDurationSec: currentEntry.asset.durationSec,
-      toDurationSec: nextEntry.asset.durationSec,
-      fromAnalysis: currentEntry.asset.analysis,
-      toAnalysis: nextEntry.asset.analysis,
-      plan: transition,
-    });
-
-    void audioIntelligenceClient
-      .predictTransitionFeedback(context.features, context.decision, controller.signal)
-      .then((prediction) => {
-        if (
-          shouldApplyBackendSafetyGuard({
-            ready: prediction.ready,
-            goodProbability: prediction.goodProbability,
-            forceSafe: engineState.nextForceSafe,
-            lockedStrategy: Boolean(engineState.nextLockedStrategy),
-          })
-        ) {
-          // Le backend ne remplace pas le planificateur local : il peut seulement
-          // demander la branche sûre, qui reste déterministe et sans réseau.
-          engine.setNextForceSafe(true);
-        }
-      })
-      .catch(() => {
-        // Timeout, backend arrêté ou modèle indisponible : le plan local reste actif.
-      })
-      .finally(() => globalThis.clearTimeout(timeoutId));
-
-    return () => {
-      controller.abort();
-      globalThis.clearTimeout(timeoutId);
-    };
-  }, [
-    audioIntelligenceClient,
-    backendModelReady,
-    duelStatus?.stemsAvailable,
-    engine,
-    engineState.currentIndex,
-    engineState.nextIndex,
-    engineState.nextForceSafe,
-    engineState.nextLockedStrategy,
-    engineState.transition,
-    queueEntries,
-    stemsPrepState,
-  ]);
-
   const requestStemsBridgeForPair = useCallback(
     async (
       fromEntry: QueueEntry,
@@ -502,13 +395,13 @@ export function App() {
         preview,
         bridge: hasStemsBridge
           ? {
-              fromItemId: fromEntry.itemId,
-              toItemId: toEntry.itemId,
-              wavUrl: preview.previewUrl,
-              startASec: preview.bridgeStartASec!,
-              resumeBSec: preview.bridgeResumeBSec!,
-              durationSec: preview.bridgeDurationSec!,
-            }
+            fromItemId: fromEntry.itemId,
+            toItemId: toEntry.itemId,
+            wavUrl: preview.previewUrl,
+            startASec: preview.bridgeStartASec!,
+            resumeBSec: preview.bridgeResumeBSec!,
+            durationSec: preview.bridgeDurationSec!,
+          }
           : null,
       };
     },
@@ -1240,118 +1133,6 @@ export function App() {
     };
   }, [engine, handleVolumeChange, riotBridgeEnabled, riotClient, riotStatus]);
 
-  useEffect(() => {
-    if (riotDirectives.length === 0) return;
-    const currentEntry =
-      engineState.currentIndex >= 0 ? queueEntries[engineState.currentIndex] : undefined;
-    const nextEntry =
-      engineState.nextIndex >= 0 ? queueEntries[engineState.nextIndex] : undefined;
-    if (!currentEntry || !nextEntry) return;
-
-    const pairKey = `${currentEntry.itemId}->${nextEntry.itemId}`;
-    if (riotDirectedPairsRef.current.has(pairKey)) return;
-
-    const directive = riotDirectives.find(
-      (d) => d.fromItemId === currentEntry.itemId && d.toItemId === nextEntry.itemId
-    );
-    if (!directive) return;
-    riotDirectedPairsRef.current.add(pairKey);
-
-    if (directive.forceSafe) {
-      engine.setNextForceSafe(true);
-    } else if (directive.lockedStrategy) {
-      engine.setNextLockedStrategy(directive.lockedStrategy);
-    }
-  }, [engine, engineState.currentIndex, engineState.nextIndex, queueEntries, riotDirectives]);
-
-  // Pilotage autonome en lecture : dès qu'AutoMix et RIOT sont actifs, RIOT
-  // choisit silencieusement la stratégie DJ réelle de la prochaine transition
-  // sans que l'utilisateur non-DJ ait besoin de taper de consigne.
-  useEffect(() => {
-    if (!config.enabled || !riotBridgeEnabled || !riotStatus?.ok) return;
-    const currentEntry =
-      engineState.currentIndex >= 0 ? queueEntries[engineState.currentIndex] : undefined;
-    const nextEntry =
-      engineState.nextIndex >= 0 ? queueEntries[engineState.nextIndex] : undefined;
-    if (!currentEntry || !nextEntry || engineState.transition?.isActive) return;
-
-    const pairKey = `${currentEntry.itemId}->${nextEntry.itemId}`;
-    const alreadyDirected = riotDirectives.some(
-      (d) => d.fromItemId === currentEntry.itemId && d.toItemId === nextEntry.itemId
-    );
-    if (alreadyDirected || autoCuratedPairsRef.current.has(pairKey)) return;
-
-    let cancelled = false;
-    const controller = new AbortController();
-    const debounceId = globalThis.setTimeout(() => {
-      autoCuratedPairsRef.current.add(pairKey);
-      const toTrackInput = (entry: QueueEntry) => ({
-        itemId: entry.itemId,
-        title: entry.title,
-        artist: entry.artist,
-        bpm: entry.asset.analysis?.bpm,
-        camelotKey: entry.asset.analysis?.camelotKey,
-        energy: entry.asset.analysis?.mir?.emotionalEnergy,
-        vocalRatio: entry.asset.analysis?.mir?.vocals.overallVocalRatio,
-        durationSec: entry.asset.durationSec,
-      });
-
-      void riotClient
-        .curateSetlist(
-          'Choisis la meilleure transition DJ réelle pour cette paire.',
-          [toTrackInput(currentEntry), toTrackInput(nextEntry)],
-          controller.signal,
-          { keepOrder: true }
-        )
-        .then((res) => {
-          if (cancelled) return;
-          const liveState = engine.getState();
-          const liveCurrent =
-            liveState.currentIndex >= 0 ? queueEntries[liveState.currentIndex] : undefined;
-          const liveNext =
-            liveState.nextIndex >= 0 ? queueEntries[liveState.nextIndex] : undefined;
-          if (
-            liveCurrent?.itemId !== currentEntry.itemId ||
-            liveNext?.itemId !== nextEntry.itemId
-          ) {
-            return;
-          }
-          const directive = res.pairDirectives.find(
-            (d) => d.fromItemId === currentEntry.itemId && d.toItemId === nextEntry.itemId
-          );
-          if (!directive) return;
-          riotDirectedPairsRef.current.add(pairKey);
-          setRiotDirectives((prev) => [...prev, directive]);
-          setRiotRationale(directive.note || res.rationale);
-          if (directive.forceSafe) {
-            engine.setNextForceSafe(true);
-          } else if (directive.lockedStrategy) {
-            engine.setNextLockedStrategy(directive.lockedStrategy);
-          }
-        })
-        .catch(() => {
-          // Repli silencieux sur le moteur DJ local MixFlow si RIOT ne répond pas.
-        });
-    }, 600);
-
-    return () => {
-      cancelled = true;
-      globalThis.clearTimeout(debounceId);
-      controller.abort();
-    };
-  }, [
-    config.enabled,
-    engine,
-    engineState.currentIndex,
-    engineState.nextIndex,
-    engineState.transition?.isActive,
-    queueEntries,
-    riotBridgeEnabled,
-    riotClient,
-    riotDirectives,
-    riotStatus?.ok,
-  ]);
-
   const handleToggleShuffle = () => {
     const enabling = !engineState.shuffle;
     const next = updatePlaybackPrefs({
@@ -1428,8 +1209,6 @@ export function App() {
         .map((id) => trackById.get(id))
         .filter((t): t is PlaylistTrackItem => Boolean(t));
 
-      riotDirectedPairsRef.current.clear();
-      autoCuratedPairsRef.current.clear();
       setRiotDirectives(result.pairDirectives);
       setRiotRationale(result.rationale);
 
@@ -1488,8 +1267,6 @@ export function App() {
         .map((id) => trackById.get(id))
         .filter((t): t is PlaylistTrackItem => Boolean(t));
 
-      riotDirectedPairsRef.current.clear();
-      autoCuratedPairsRef.current.clear();
       setRiotDirectives(result.pairDirectives);
       setRiotRationale(result.rationale);
 
