@@ -195,7 +195,15 @@ export function App() {
   );
   const pendingAutoPlayItemIdRef = useRef<string | null>(null);
   const autoPreviewPairsRef = useRef<Set<string>>(new Set());
-  const prewarmedBridgesRef = useRef<Map<string, StemsBridgePayload>>(new Map());
+  const prewarmedBridgesRef = useRef<
+    Map<
+      string,
+      {
+        readonly bridge: StemsBridgePayload;
+        readonly transitionPlan: AudioIntelligencePreview['transitionPlan'];
+      }
+    >
+  >(new Map());
 
   const refreshQuota = useCallback(async () => {
     const quota = await getStorageQuota();
@@ -438,9 +446,12 @@ export function App() {
       }
       autoPreviewPairsRef.current.add(nextKey);
       void requestStemsBridgeForPair(nextEntry, followingEntry, controller.signal)
-        .then(({ bridge }) => {
+        .then(({ preview, bridge }) => {
           if (bridge) {
-            prewarmedBridgesRef.current.set(nextKey, bridge);
+            prewarmedBridgesRef.current.set(nextKey, {
+              bridge,
+              transitionPlan: preview.transitionPlan,
+            });
           } else {
             autoPreviewPairsRef.current.delete(nextKey);
           }
@@ -451,12 +462,21 @@ export function App() {
     };
 
     const pairKey = [currentEntry.itemId, nextEntry.itemId].join(':');
-    const cachedBridge = prewarmedBridgesRef.current.get(pairKey);
-    if (cachedBridge) {
+    const cached = prewarmedBridgesRef.current.get(pairKey);
+    if (cached) {
+      if (cached.transitionPlan) {
+        engine.setAuthoritativeAiPlan(
+          cached.transitionPlan,
+          currentEntry.itemId,
+          nextEntry.itemId
+        );
+      } else {
+        engine.clearAuthoritativeAiPlan();
+      }
       if (!engineState.stemsBridgeReady) {
         setStemsPrepState('preparing');
         setStemsPrepReason(null);
-        void engine.setStemsBridge(cachedBridge).then((ok) => {
+        void engine.setStemsBridge(cached.bridge).then((ok) => {
           if (cancelled) return;
           setStemsPrepState(ok ? 'ready' : 'fallback');
           setStemsPrepReason(ok ? null : 'Décodage audio du pont Stems impossible');
@@ -491,6 +511,12 @@ export function App() {
     setStemsPrepReason(null);
     void requestStemsBridgeForPair(currentEntry, nextEntry, controller.signal)
       .then(async ({ preview, bridge }) => {
+        if (bridge) {
+          prewarmedBridgesRef.current.set(pairKey, {
+            bridge,
+            transitionPlan: preview.transitionPlan,
+          });
+        }
         if (cancelled) return;
         const liveState = engine.getState();
         const liveCurrent =
@@ -510,7 +536,6 @@ export function App() {
           engine.clearAuthoritativeAiPlan();
         }
         if (bridge) {
-          prewarmedBridgesRef.current.set(pairKey, bridge);
           const loaded = await engine.setStemsBridge(bridge);
           if (!cancelled) {
             setStemsPrepState(loaded ? 'ready' : 'fallback');

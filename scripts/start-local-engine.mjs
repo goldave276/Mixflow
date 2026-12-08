@@ -112,7 +112,7 @@ function main() {
 
   const child = spawn(
     pythonExe,
-    ['-m', 'uvicorn', 'app.main:app', '--app-dir', 'backend', '--host', '127.0.0.1', '--port', String(port), '--workers', '1'],
+    ['-m', 'uvicorn', 'app.main:app', '--app-dir', 'backend', '--host', '127.0.0.1', '--port', String(port), '--workers', '1', '--reload', '--reload-dir', 'backend/app'],
     {
       cwd: repoRoot,
       env: childEnv,
