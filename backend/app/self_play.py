@@ -198,7 +198,7 @@ class BradleyTerryTasteModel:
         return self.coef is not None and self.duel_count >= MIN_DUELS_FOR_TASTE
 
     def fit(self, duels: list[dict[str, Any]]) -> bool:
-        usable = [d for d in duels if d.get("winner") in ("a", "b")]
+        usable = [d for d in duels if d.get("winner") in ("a", "b", "neither")]
         self.duel_count = len(usable)
         if len(usable) < MIN_DUELS_FOR_TASTE:
             self.coef = None
@@ -206,15 +206,28 @@ class BradleyTerryTasteModel:
 
         all_fa = [np.asarray(d["features_a"], dtype=np.float64) for d in usable]
         all_fb = [np.asarray(d["features_b"], dtype=np.float64) for d in usable]
+        ref_clean = np.asarray(
+            [0.0, 0.92, 0.92, 0.92, 1.0, 0.92, 0.5, 4.0, 0.5, 2.0, 0.625, 0.35, 0.60, 4.0],
+            dtype=np.float64,
+        )
         scaler = StandardScaler(with_mean=True, with_std=True)
-        scaler.fit(np.vstack(all_fa + all_fb))
+        scaler.fit(np.vstack(all_fa + all_fb + [ref_clean]))
         scale = np.maximum(scaler.scale_, 0.05)
 
+        z_ref = (ref_clean - scaler.mean_) / scale
         x_rows: list[np.ndarray] = []
         y_rows: list[int] = []
         for duel, fa, fb in zip(usable, all_fa, all_fb):
             za = (fa - scaler.mean_) / scale
             zb = (fb - scaler.mean_) / scale
+            if duel["winner"] == "neither":
+                for bad_z in (za, zb):
+                    diff = z_ref - bad_z
+                    x_rows.append(diff)
+                    y_rows.append(1)
+                    x_rows.append(-diff)
+                    y_rows.append(0)
+                continue
             diff = (za - zb) if duel["winner"] == "a" else (zb - za)
             x_rows.append(diff)
             y_rows.append(1)
@@ -605,8 +618,8 @@ def record_duel(
     duels_path: Path = DUELS_PATH,
     model_path: Path = TASTE_MODEL_PATH,
 ) -> BradleyTerryTasteModel:
-    """Enregistre un duel ('a', 'b', ou 'tie') et réentraîne le modèle de goût."""
-    if winner not in ("a", "b", "tie"):
+    """Enregistre un duel ('a', 'b', 'tie', ou 'neither') et réentraîne le modèle de goût."""
+    if winner not in ("a", "b", "tie", "neither"):
         raise ValueError(f"Gagnant invalide: {winner}")
     append_jsonl(
         duels_path,

@@ -653,7 +653,7 @@ export function App() {
   }, [audioIntelligenceClient, engineState.currentIndex, engineState.nextIndex, queueEntries]);
 
   const handleVoteDuel = useCallback(
-    async (winner: 'a' | 'b' | 'tie') => {
+    async (winner: 'a' | 'b' | 'tie' | 'neither') => {
       if (!activeDuel) return;
       setIsVotingDuel(true);
       setGlobalError(null);
@@ -661,6 +661,9 @@ export function App() {
         const status = await audioIntelligenceClient.voteDuel(activeDuel, winner);
         setDuelStatus(status);
         setActiveDuel(null);
+        if (winner === 'neither') {
+          void handleGenerateDuel();
+        }
       } catch (error) {
         setGlobalError(
           error instanceof Error ? `Vote duel refusé : ${error.message}` : 'Vote duel refusé.'
@@ -669,7 +672,7 @@ export function App() {
         setIsVotingDuel(false);
       }
     },
-    [activeDuel, audioIntelligenceClient]
+    [activeDuel, audioIntelligenceClient, handleGenerateDuel]
   );
 
   const applySmartOrder = useCallback(

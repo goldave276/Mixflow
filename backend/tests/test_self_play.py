@@ -314,6 +314,25 @@ class SelfPlayTests(unittest.TestCase):
         self.assertEqual(len(ranked), 8)
         self.assertEqual(best.action, best.action.clamped())
 
+    def test_bradley_terry_learns_from_neither_negative_votes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            duels_path = Path(tmp) / "duels.jsonl"
+            model_path = Path(tmp) / "taste.json"
+            clean_feat = [0.0, 0.92, 0.92, 0.92, 1.0, 0.92, 0.5, 4.0, 0.5, 2.0, 0.625, 0.35, 0.60, 4.0]
+            bad_a = [0.35, 0.3, 0.3, 0.4, 1.0, 0.3, 0.5, 4.0, 0.5, 2.0, 0.6, 0.85, 0.15, 4.0]
+            bad_b = [0.30, 0.4, 0.4, 0.4, 1.0, 0.4, 0.5, 4.0, 0.5, 2.0, 0.6, 0.80, 0.20, 4.0]
+            for idx in range(3):
+                m = record_duel(
+                    f"neg-{idx}",
+                    bad_a,
+                    bad_b,
+                    "neither",
+                    duels_path=duels_path,
+                    model_path=model_path,
+                )
+            self.assertTrue(m.ready)
+            self.assertGreater(m.score(clean_feat), m.score(bad_a))
+
 
 if __name__ == "__main__":
     unittest.main()

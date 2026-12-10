@@ -250,8 +250,8 @@ def build_stem_plan(
 
     drums_mid = act.drums_swap_pos * total_beats
     bass_mid = act.bass_swap_pos * total_beats
-    drums_width = act.drums_swap_width
-    bass_width = act.bass_swap_width
+    drums_width = min(act.drums_swap_width, 4.0) if total_beats >= 32.0 else act.drums_swap_width
+    bass_width = min(act.bass_swap_width, 3.0) if total_beats >= 32.0 else act.bass_swap_width
     if total_beats >= 64.0:
         # Transitions longues (>= 16 mesures) : caler les relais sur des frontières de 1 ou 2 mesures.
         phrase_step = 8.0 if total_beats >= 80.0 else 4.0
@@ -305,9 +305,24 @@ def build_stem_plan(
 
     a_out = act.a_vocal_out_pos * total_beats
     b_in = act.b_vocal_in_pos * total_beats
+    forced_echo = act.a_echo_throw
+    if a_out > b_in:
+        # Règle dure « Zéro double voix » : A finit toujours avant l'entrée de B.
+        if b_in >= 4.0:
+            a_out = max(1.0, b_in - 0.5)
+        else:
+            b_in = min(total_beats - 1.5, a_out + 0.5)
+        forced_echo = max(forced_echo, 0.40)
     gain_voc_a = 1.0 - _beats_to_ramp(pair, max(0.0, a_out - act.vocal_ramp_beats), a_out)
     gain_voc_b = _beats_to_ramp(pair, b_in, min(total_beats, b_in + act.vocal_ramp_beats))
     overlap = vocal_overlap(pair, stems_a["vocals"], stems_b["vocals"], gain_voc_a, gain_voc_b)
+    if overlap > 0.035:
+        # Si les rampes se touchent encore, resserre la sortie de A et l'entrée de B.
+        tight_ramp = min(act.vocal_ramp_beats, 2.0)
+        gain_voc_a = 1.0 - _beats_to_ramp(pair, max(0.0, a_out - tight_ramp), a_out)
+        gain_voc_b = _beats_to_ramp(pair, b_in, min(total_beats, b_in + tight_ramp))
+        overlap = vocal_overlap(pair, stems_a["vocals"], stems_b["vocals"], gain_voc_a, gain_voc_b)
+        forced_echo = max(forced_echo, 0.45)
     boundary_cost = vocal_boundary_cost(
         pair, stems_a["vocals"], stems_b["vocals"], a_out, b_in, act.vocal_ramp_beats
     )
@@ -330,7 +345,7 @@ def build_stem_plan(
         vocal_overlap=overlap,
         vocal_boundary_cost=boundary_cost,
         a_hpf_sweep=act.a_hpf_sweep,
-        a_echo_throw=act.a_echo_throw,
+        a_echo_throw=forced_echo,
         b_lpf_intro=act.b_lpf_intro,
         loop_a_beats=act.loop_a_beats,
         sr=pair.sr,

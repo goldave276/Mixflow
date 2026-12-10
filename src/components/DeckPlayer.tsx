@@ -19,7 +19,7 @@ export interface DeckPlayerProps {
   readonly stemsPrepState: 'idle' | 'preparing' | 'ready' | 'fallback';
   readonly stemsPrepReason: string | null;
   readonly onGenerateDuel: () => Promise<void> | void;
-  readonly onVoteDuel: (winner: 'a' | 'b' | 'tie') => Promise<void> | void;
+  readonly onVoteDuel: (winner: 'a' | 'b' | 'tie' | 'neither') => Promise<void> | void;
   readonly activeDuel: DuelPair | null;
   readonly duelStatus: DuelStatus | null;
   readonly isGeneratingDuel: boolean;
@@ -259,6 +259,14 @@ export function DeckPlayer({
               onClick={() => void onVoteDuel('tie')}
             >
               🤝 Égalité
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={isVotingDuel}
+              onClick={() => void onVoteDuel('neither')}
+            >
+              👎 Je n&apos;aime pas
             </button>
           </div>
         </div>

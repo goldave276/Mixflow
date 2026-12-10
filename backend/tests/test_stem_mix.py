@@ -243,6 +243,18 @@ class StemMixTests(unittest.TestCase):
         self.assertLessEqual(float(np.max(np.abs(limited))), 0.98)
         self.assertAlmostEqual(float(limited[0, 0]), 0.5, places=5)
 
+    def test_hard_zero_double_vocals_prevents_overlap_even_when_actions_overlap(self) -> None:
+        pair = _pair()
+        stems_a, stems_b = _stems(pair, 31)
+        overlapping_action = StemAction(
+            a_vocal_out_pos=0.85,
+            b_vocal_in_pos=0.15,
+            vocal_ramp_beats=6.0,
+        )
+        plan = build_stem_plan(pair, stems_a, stems_b, overlapping_action)
+        self.assertLessEqual(plan.a_vocal_out_beat, plan.b_vocal_in_beat)
+        self.assertLess(plan.vocal_overlap, 0.04)
+
 
 if __name__ == "__main__":
     unittest.main()

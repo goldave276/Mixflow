@@ -749,7 +749,7 @@ export class AudioIntelligenceClient {
 
   async voteDuel(
     duel: DuelPair,
-    winner: 'a' | 'b' | 'tie',
+    winner: 'a' | 'b' | 'tie' | 'neither',
     signal?: AbortSignal
   ): Promise<DuelStatus> {
     const response = await this.fetchImpl(`${this.baseUrl}/v1/duels/vote`, {
