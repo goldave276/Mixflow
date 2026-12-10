@@ -160,6 +160,8 @@ def evaluate_candidate(
         safety_penalty += 0.35
     if pair.tempo_matched and report.scores["rhythm"] < 0.55:
         safety_penalty += 0.35
+    if pair.tempo_matched and report.scores["rhythm"] < 0.30:
+        safety_penalty += 0.25
     if report.scores["loudness"] < 0.5:
         safety_penalty += 0.20
     if report.scores["bass"] < 0.35:
@@ -515,6 +517,20 @@ def search_best_transition(
             dtype=np.float64,
         )
         actions.append(StemAction.from_vector(ref_vec))
+    # Candidat « Relais batterie serré » (2 temps max) si le tempo risque de dériver sur une longue fenêtre.
+    actions.append(
+        StemAction(
+            drums_swap_pos=0.50,
+            drums_swap_width=2.0,
+            bass_swap_pos=0.48,
+            bass_swap_width=2.0,
+            other_overlap=0.55,
+            a_vocal_out_pos=min(0.45, anchor_a_out),
+            b_vocal_in_pos=max(0.55, anchor_b_in),
+            vocal_ramp_beats=4.0,
+            a_hpf_sweep=0.45,
+        ).clamped()
+    )
     for idx in range(max(0, n_candidates - len(actions))):
         if effective_originality > 0.0 and idx % 3 == 2:
             # Exploration créative en gardant les échanges drums/basse groupés (sans trou rythmique).

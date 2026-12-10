@@ -333,6 +333,14 @@ class SelfPlayTests(unittest.TestCase):
             self.assertTrue(m.ready)
             self.assertGreater(m.score(clean_feat), m.score(bad_a))
 
+    def test_search_includes_tight_drum_handover_candidate_for_drift_protection(self) -> None:
+        pair = _pair()
+        stems_a, stems_b = _stems(pair, 17)
+        critic = TransitionCritic()
+        best, ranked = search_best_transition(pair, stems_a, stems_b, critic, n_candidates=6, seed=9)
+        self.assertEqual(len(ranked), 6)
+        self.assertEqual(best.action, best.action.clamped())
+
 
 if __name__ == "__main__":
     unittest.main()

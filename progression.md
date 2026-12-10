@@ -656,3 +656,8 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 - **Table rase v1 (`backend/data/models/archive_v1/`)** : archivage des 456 anciennes expériences, 47 anciens duels, `stem_policy.json` et `taste_model.json` pour repartir sur le nouveau moteur sans biais hérité.
 - **Duels à durée libre & apprentissage direct ([main.py](file:///F:/projet/music/backend/app/main.py), [audioIntelligenceClient.ts](file:///F:/projet/music/src/audio/ai/audioIntelligenceClient.ts), [App.tsx](file:///F:/projet/music/src/App.tsx))** : `/v1/duels/generate` accepte `bars=0` (défaut client) pour laisser l’IA explorer librement entre `8` et `24` mesures (`_pick_free_duel_bars`), et `/v1/duels/vote` enregistre désormais l’expérience gagnante (`record_experience` + enveloppes temporelles) pour entraîner `StemPolicyModel` (PyTorch) dès que `>= 4` duels sont votés.
 - **Vérification** : `npm run typecheck`, `npm test` (**15 fichiers / 84 tests OK**) et backend `unittest` (**45 tests OK**).
+
+### 10/12/2026 (Suite 51) — Garde-fou rythmique automatique (anti-dérive sur transitions longues)
+
+- **Protection contre la dérive rythmique ([self_play.py](file:///F:/projet/music/backend/app/self_play.py), [main.py](file:///F:/projet/music/backend/app/main.py))** : renforcement de la pénalité quand `rhythm < 0.30`, ajout systématique d’un candidat « relais batterie serré » (`drums_swap_width=2.0`, `bass_swap_width=2.0`) dans `search_best_transition`, et repli automatique vers `8` mesures propres dans `_try_render_stem_preview` et `_generate_duel_sync` si une fenêtre longue (`>= 48` temps) garde `rhythm < 0.45`.
+- **Vérification** : [test_self_play.py](file:///F:/projet/music/backend/tests/test_self_play.py) (+1 test) et backend `unittest` (**46 tests OK**).

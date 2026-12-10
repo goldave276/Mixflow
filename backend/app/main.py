@@ -503,6 +503,41 @@ def _try_render_stem_preview(
         max_repeats=2,
         intent=intent,
     )
+    # Garde-fou rythmique : si la fenêtre longue dérive (rhythm < 0.45), bascule automatiquement en 8 mesures propres.
+    if pair.trans_beats >= 48 and pair.tempo_matched and best.report.scores["rhythm"] < 0.45:
+        try:
+            short_pair = prepare_pair(
+                path_a,
+                path_b,
+                bars=8,
+                allow_tempo_mismatch=True,
+            )
+            short_raw_a = separate_window(short_pair.a_raw, short_pair.sr)
+            short_raw_b = separate_window(short_pair.b_raw, short_pair.sr)
+            short_stems_a = {}
+            short_stems_b = {}
+            for name in STEM_NAMES:
+                short_stems_a[name], short_stems_b[name] = short_pair.place(
+                    short_raw_a[name], short_pair.stretch_b(short_raw_b[name])
+                )
+            short_best, _ = search_best_transition(
+                short_pair,
+                short_stems_a,
+                short_stems_b,
+                critic,
+                policy=policy,
+                taste_model=taste,
+                n_candidates=6,
+                originality=0.35,
+                recent_signatures=stem_history_tracker.recent(),
+                max_repeats=2,
+                intent=intent,
+            )
+            if short_best.report.scores["rhythm"] > best.report.scores["rhythm"] + 0.10:
+                pair = short_pair
+                best = short_best
+        except (LabError, StemUnavailable, OSError, ValueError):
+            pass
     stem_history_tracker.record(transition_signature(pair, best.action))
     clean = [
         cand for cand in ranked
@@ -608,6 +643,29 @@ def _generate_duel_sync(
                 recent_signatures=stem_history_tracker.recent(),
                 max_repeats=2,
             )
+            if bars <= 0 and pair.trans_beats >= 48 and pair.tempo_matched and best.report.scores["rhythm"] < 0.45:
+                short_pair = prepare_pair(path_a, path_b, bars=8, allow_tempo_mismatch=True)
+                short_raw_a = separate_window(short_pair.a_raw, short_pair.sr)
+                short_raw_b = separate_window(short_pair.b_raw, short_pair.sr)
+                short_sa, short_sb = {}, {}
+                for name in STEM_NAMES:
+                    short_sa[name], short_sb[name] = short_pair.place(
+                        short_raw_a[name], short_pair.stretch_b(short_raw_b[name])
+                    )
+                short_best, short_ranked = search_best_transition(
+                    short_pair,
+                    short_sa,
+                    short_sb,
+                    critic,
+                    policy=policy,
+                    taste_model=taste,
+                    n_candidates=8,
+                    originality=0.55,
+                    recent_signatures=stem_history_tracker.recent(),
+                    max_repeats=2,
+                )
+                if short_best.report.scores["rhythm"] > best.report.scores["rhythm"] + 0.10:
+                    pair, stems_a, stems_b, best, ranked = short_pair, short_sa, short_sb, short_best, short_ranked
             best_sig = transition_signature(pair, best.action)
             challenger = next(
                 (item for item in ranked[1:] if transition_signature(pair, item.action) != best_sig),
