@@ -395,7 +395,11 @@ export function App() {
         (d) => d.fromItemId === fromEntry.itemId && d.toItemId === toEntry.itemId
       );
       const intent = normalizeRiotIntent(pairDirective);
+      const isLocalEngine =
+        typeof window !== 'undefined' &&
+        (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
       const supportsOpus =
+        !isLocalEngine &&
         typeof document !== 'undefined' &&
         typeof document.createElement === 'function' &&
         document.createElement('audio').canPlayType('audio/webm; codecs="opus"') !== '';

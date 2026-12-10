@@ -624,3 +624,10 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 - **Cause racine corrigée ([App.tsx](file:///F:/projet/music/src/App.tsx))** : `engineState.stemsBridgeReady` et `riotDirectives` dans les dépendances du `useEffect` provoquaient un `controller.abort()` immédiat dès que `A → B` devenait prêt, annulant le pré-calcul anticipé `B → C`. Isolation via `riotDirectivesRef`, retrait de `stemsBridgeReady` des dépendances et `lookaheadControllerRef` dédié pour `B → C`.
 - **Accélération recherche stems ([main.py](file:///F:/projet/music/backend/app/main.py))** : passage de `12` à `6` candidats évalués dans `_try_render_stem_preview` (2× plus rapide sur CPU tout en conservant `htdemucs` sur CUDA).
 - **Vérification** : `npm run typecheck`, `npm test` (**15 fichiers / 84 tests OK**) et backend `unittest` (**43 tests OK**).
+
+### 10/12/2026 (Suite 46) — Suppression du tic de passation, alignement barre de secondes et qualité duels/mix
+
+- **Handoff sans tic ([dualDeckEngine.ts](file:///F:/projet/music/src/audio/dualDeckEngine.ts), [App.tsx](file:///F:/projet/music/src/App.tsx))** : utilisation du `.wav` PCM sans padding Opus sur le serveur local (`isLocalEngine`), pré-démarrage et recalage précis de `toDeck` (`preRollSec = 0.6..1.4 s`), fondu doux `0.35 s` et délai de garde `0.40 s` avant arrêt du buffer pour éliminer le clic numérique.
+- **Barre de secondes alignée ([dualDeckEngine.ts](file:///F:/projet/music/src/audio/dualDeckEngine.ts))** : `toSnapshot` calcule désormais `startASec + elapsed` en continu pendant la lecture du pont stems (avec throttling UI `100 ms`), évitant le gel du compteur pendant la transition.
+- **Clarté harmonique & Duels contrastés ([stem_mix.py](file:///F:/projet/music/backend/app/stem_mix.py), [main.py](file:///F:/projet/music/backend/app/main.py))** : creusement progressif à `240 Hz` sur `other` de A lors des fondus longs et génération de duels (`_generate_duel_sync`) avec `originality=0.55` opposant les 2 meilleures signatures distinctes.
+- **Vérification** : `npm run typecheck`, `npm test` (**15 fichiers / 84 tests OK**) et backend `unittest` (**43 tests OK**).

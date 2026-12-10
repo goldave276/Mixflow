@@ -475,6 +475,10 @@ def mix_stems(
         sweep_a = ramp(total_n, plan.lead_n + int(0.35 * plan.trans_n), plan.lead_n + plan.trans_n) * plan.a_hpf_sweep
         a_other = _apply_progressive_filter(a_other, plan.sr, 650.0, "high", sweep_a)
         a_drums = _apply_progressive_filter(a_drums, plan.sr, 420.0, "high", sweep_a * 0.75)
+    elif plan.trans_n > 0:
+        # Dégage doucement les bas-médiums de A (240 Hz) pour éviter la bouillie harmonique quand B entre.
+        carve_a = ramp(total_n, plan.lead_n + int(0.25 * plan.trans_n), plan.lead_n + int(0.85 * plan.trans_n)) * 0.65
+        a_other = _apply_progressive_filter(a_other, plan.sr, 240.0, "high", carve_a)
 
     b_other = stems_b["other"]
     b_drums = stems_b["drums"]

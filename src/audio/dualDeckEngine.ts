@@ -1709,7 +1709,8 @@ export class DualDeckEngine {
       if (this.stemsBridgeActive && this.stemsBridge) {
         const bridgeDur = this.stemsBridge.durationSec;
         const bridgeRate = this.stemsBridgeRate;
-        const preRollSec = Math.min(0.85, Math.max(0.35, bridgeDur * 0.05));
+        const handoffFadeSec = 0.35;
+        const preRollSec = Math.min(1.4, Math.max(0.6, bridgeDur * 0.06));
         const fromDeck = this.getDeck(this.plannedTransition.fromDeck);
         const toDeck = this.getDeck(this.plannedTransition.toDeck);
         const toDur =
@@ -1733,7 +1734,12 @@ export class DualDeckEngine {
 
         if (!this.stemsBridgePreStartedB && elapsed >= Math.max(0.1, bridgeDur - preRollSec)) {
           this.stemsBridgePreStartedB = true;
+          const remaining = Math.max(0, bridgeDur - elapsed);
+          const preStartPos = Math.max(0, resumeTarget - remaining * bridgeRate);
           toDeck.audio.playbackRate = bridgeRate;
+          if (Math.abs((toDeck.audio.currentTime || 0) - preStartPos) > 0.04) {
+            toDeck.audio.currentTime = preStartPos;
+          }
           if (toDeck.trimGain) {
             toDeck.trimGain.gain.setValueAtTime(this.stemsBridgeToTrim, this.ctx.currentTime);
           }
@@ -1752,34 +1758,44 @@ export class DualDeckEngine {
         }
 
         const toReadyForHandoff =
-          toDeck.state === 'playing' && toDeck.audio.currentTime >= resumeTarget - 0.08 * bridgeRate;
+          toDeck.state === 'playing' &&
+          toDeck.audio.currentTime >= resumeTarget - handoffFadeSec * bridgeRate;
         if (
           !this.stemsBridgeHandedOffB &&
           this.stemsBridgePreStartedB &&
-          (toReadyForHandoff || elapsed >= bridgeDur - 0.11)
+          (toReadyForHandoff || elapsed >= bridgeDur - handoffFadeSec)
         ) {
           this.stemsBridgeHandedOffB = true;
           fromDeck.audio.pause();
+          const remaining = Math.max(0, bridgeDur - elapsed);
+          const expectedBNow = Math.max(0, resumeTarget - remaining * bridgeRate);
+          if (toDeck.state === 'playing' && Math.abs((toDeck.audio.currentTime || 0) - expectedBNow) > 0.045) {
+            toDeck.audio.currentTime = expectedBNow;
+          }
           const now = this.ctx.currentTime;
           this.stemsBridgeHandoffCtxTime = now;
           if (this.stemsBridgeGain) {
             this.stemsBridgeGain.gain.cancelScheduledValues(now);
             this.stemsBridgeGain.gain.setValueAtTime(this.stemsBridgeGain.gain.value, now);
-            this.stemsBridgeGain.gain.linearRampToValueAtTime(0, now + 0.1);
+            this.stemsBridgeGain.gain.linearRampToValueAtTime(0, now + handoffFadeSec);
           }
           if (toDeck.gainNode) {
             toDeck.gainNode.gain.cancelScheduledValues(now);
             toDeck.gainNode.gain.setValueAtTime(0, now);
-            toDeck.gainNode.gain.linearRampToValueAtTime(1, now + 0.1);
+            toDeck.gainNode.gain.linearRampToValueAtTime(1, now + handoffFadeSec);
           }
         } else if (
           this.stemsBridgeHandedOffB &&
-          this.ctx.currentTime - this.stemsBridgeHandoffCtxTime >= 0.11
+          this.ctx.currentTime - this.stemsBridgeHandoffCtxTime >= handoffFadeSec + 0.05
         ) {
           this.completeTransition();
           return;
         }
-        this.emitState(false);
+        const nowMs = performance.now();
+        if (nowMs - this.lastEmitMs >= 100) {
+          this.lastEmitMs = nowMs;
+          this.emitState(false);
+        }
         this.rafId = requestAnimationFrame(this.tick);
         return;
       }
@@ -1850,13 +1866,25 @@ export class DualDeckEngine {
         ? deck.audio.duration
         : deck.entry.asset.durationSec;
 
+    let currentTimeSec = deck.audio.currentTime || 0;
+    if (
+      this.transitionActive &&
+      this.stemsBridgeActive &&
+      this.stemsBridge &&
+      this.ctx &&
+      deck.deckId === this.activeDeckId
+    ) {
+      const elapsed = Math.max(0, this.ctx.currentTime - this.transitionStartCtxTime);
+      currentTimeSec = Math.min(durationSec, this.stemsBridge.startASec + elapsed);
+    }
+
     return {
       deckId: deck.deckId,
       state: deck.state,
       assetId: deck.entry.asset.assetId,
       title: deck.entry.title,
       artist: deck.entry.artist,
-      currentTimeSec: Number((deck.audio.currentTime || 0).toFixed(2)),
+      currentTimeSec: Number(currentTimeSec.toFixed(2)),
       durationSec: Number(durationSec.toFixed(2)),
       playbackRate: Number(deck.audio.playbackRate.toFixed(3)),
       gain: Number((deck.gainNode?.gain.value ?? 1).toFixed(2)),

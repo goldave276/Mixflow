@@ -584,9 +584,20 @@ def _generate_duel_sync(
             for name in STEM_NAMES:
                 stems_a[name], stems_b[name] = pair.place(raw_a[name], pair.stretch_b(raw_b[name]))
             best, ranked = search_best_transition(
-                pair, stems_a, stems_b, critic, policy=policy, taste_model=taste, n_candidates=6
+                pair,
+                stems_a,
+                stems_b,
+                critic,
+                policy=policy,
+                taste_model=taste,
+                n_candidates=8,
+                originality=0.55,
             )
-            challenger = ranked[min(len(ranked) - 1, max(1, len(ranked) // 2))]
+            best_sig = transition_signature(pair, best.action)
+            challenger = next(
+                (item for item in ranked[1:] if transition_signature(pair, item.action) != best_sig),
+                ranked[1] if len(ranked) > 1 else ranked[0],
+            )
             out_a.parent.mkdir(parents=True, exist_ok=True)
             sf.write(out_a, best.mix.T, LAB_SR, subtype="PCM_16")
             sf.write(out_b, challenger.mix.T, LAB_SR, subtype="PCM_16")
