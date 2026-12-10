@@ -667,10 +667,12 @@ def _generate_duel_sync(
                 if short_best.report.scores["rhythm"] > best.report.scores["rhythm"] + 0.10:
                     pair, stems_a, stems_b, best, ranked = short_pair, short_sa, short_sb, short_best, short_ranked
             best_sig = transition_signature(pair, best.action)
+            stem_history_tracker.record(best_sig)
             challenger = next(
                 (item for item in ranked[1:] if transition_signature(pair, item.action) != best_sig),
                 ranked[1] if len(ranked) > 1 else ranked[0],
             )
+            stem_history_tracker.record(transition_signature(pair, challenger.action))
             pair_label = f"{label_a} -> {label_b}"
             pf = extract_pair_features(pair, stems_a, stems_b)
             env = extract_temporal_envelopes(stems_a, stems_b, pair.lead_n, pair.lead_n + pair.trans_n)

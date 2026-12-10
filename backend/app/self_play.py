@@ -523,18 +523,33 @@ def search_best_transition(
             dtype=np.float64,
         )
         actions.append(StemAction.from_vector(ref_vec))
-    # Candidat « Relais batterie serré » (2 temps max) si le tempo risque de dériver sur une longue fenêtre.
+    # Candidat « Relais décalé » : évite de couper voix, basse et batterie de A au même instant.
     actions.append(
         StemAction(
-            drums_swap_pos=0.50,
-            drums_swap_width=2.0,
-            bass_swap_pos=0.48,
-            bass_swap_width=2.0,
-            other_overlap=0.55,
-            a_vocal_out_pos=min(0.45, anchor_a_out),
+            drums_swap_pos=0.32,
+            drums_swap_width=3.0,
+            bass_swap_pos=0.50,
+            bass_swap_width=2.5,
+            other_overlap=0.82,
+            a_vocal_out_pos=min(0.62, max(anchor_a_out, 0.55)),
+            b_vocal_in_pos=max(0.70, anchor_b_in),
+            vocal_ramp_beats=4.0,
+            a_echo_throw=0.65,
+            b_lpf_intro=0.65,
+        ).clamped()
+    )
+    actions.append(
+        StemAction(
+            drums_swap_pos=0.68,
+            drums_swap_width=3.0,
+            bass_swap_pos=0.44,
+            bass_swap_width=2.5,
+            other_overlap=0.88,
+            a_vocal_out_pos=min(0.35, anchor_a_out),
             b_vocal_in_pos=max(0.55, anchor_b_in),
             vocal_ramp_beats=4.0,
-            a_hpf_sweep=0.45,
+            a_hpf_sweep=0.70,
+            loop_a_beats=2.0 if pair.trans_beats >= 24 else 0.0,
         ).clamped()
     )
     for idx in range(max(0, n_candidates - len(actions))):
