@@ -102,6 +102,19 @@ Ce fichier est le contrat de travail du projet. Toute nouvelle modification doit
 - [x] **11B — Frontend léger 100 % Backend Stems** : supprimer l'ancien bot TypeScript (`src/audio/engine/`, `autoMixBot.ts`, analyse MIR JS à l'import) au profit d'un lecteur léger (`A → Pont WAV Python → B`) tout en conservant OPFS/IndexedDB et les playlists utilisateur. *(Option 1 PWA offline-first appliquée : suppression de `src/audio/engine/ai/`, `djCommands.ts`, `autoMixBot.ts`, `backendTransitionGuard.ts` et des courbes 24 stratégies dans `DualDeckEngine` au profit de `A → Pont WAV Stems Python (20+ mesures) → B` + `transitionFallback.ts` crossfade égal-puissance 4 s hors-ligne ; socle MIR léger `mirAnalyzer.worker.ts` conservé pour l'autonomie PWA)*
 - [x] **11B — Contrôle Auto-ordre & pré-calcul anticipé** : exposer le toggle **Auto-ordre intelligent** (tout en gardant l'ordre manuel possible) et pré-calculer les ponts stems longs dès le début de lecture. *(toggle persisté `autoOrder` dans `playbackPrefs.ts` + `✨ Auto-ordre ON/OFF` dans `PlaylistView.tsx`, débrayage automatique sur `↑/↓` manuels dans `App.tsx`, et pré-calcul anticipé `A→B` + `B→C` via `followingIndex` dans `dualDeckEngine.ts` et `requestStemsBridgeForPair`)*
 
+### Phase 12 — Cerveau PyTorch Autonome, Rapidité & Refonte UI
+
+- [ ] **12A — Cerveau PyTorch à 2 étages (RTX 3050 → ONNX)** : remplacer la régression linéaire `Ridge` (`StemPolicyModel` dans `self_play.py`) par un modèle PyTorch en 2 étages :
+  - *Étage 1 (Radar de points de cue)* : analyse structurelle complète de `A` et `B` (+ lookahead `C`) pour choisir librement `(t_sortie_A, t_entrée_B)` là où le rythme et le climax l’exigent.
+  - *Étage 2 (Chorégraphe temporel sur stems)* : réseau temporel sur les enveloppes de stems, durée libre (de 4 temps jusqu’à 128+ temps / 40–60 s+) et export **ONNX** pour inférence CPU rapide en production.
+- [ ] **12A — Innovation & Anti-répétition stricte** : enrichir `StemAction` (`stem_mix.py`) avec des primitives créatives (`loop_beats`, `filter_sweep`, `echo_throw`, `tempo_ramp`), activer le masquage dur empêchant de rejouer plus de **2 fois** la même signature de transition dans une session, et aligner le modèle de goût via Self-Play + Duels A/B.
+- [ ] **12A — Répartition propre RIOT ↔ PyTorch** : cantonner RIOT (`riotClient.ts`) au rôle de Directeur Artistique asynchrone (Auto-Queue en vagues d’énergie + intention/mood par paire), avec droit de veto technique et exécution 100 % autonome côté PyTorch/DSP (sans blocage si RIOT est hors-ligne).
+- [ ] **12B — Rapidité & Déploiement en ligne (PWA → Serveur)** :
+  - Découpage côté client des seules fenêtres utiles avant upload au lieu des morceaux complets.
+  - Encodage des ponts pré-rendus en **Opus / AAC** (au lieu de `.wav` brut) + normalisation LUFS / limiteur master doux.
+  - File asynchrone (Redis + Worker) + cache par hash audio + séparation Worker GPU serverless pour la prod, avec repli fluide local instantané en cas de *skip* ou latence réseau.
+- [ ] **12C — Refonte complète Frontend & Nouvelle Interface** : concevoir une nouvelle UI PWA épurée et 100 % autonome (zéro réglage DJ technique imposé à l’utilisateur, import local instantané, file d’attente vivante et lecture fluide sur mobile/desktop).
+
 ## Definition of Done globale
 
 Une phase est terminée quand ses cases sont cochées, ses tests passent, sa vérification manuelle est documentée et aucun écart bloquant n’est connu dans `progression.md`.

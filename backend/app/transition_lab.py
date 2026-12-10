@@ -279,8 +279,8 @@ def _resolve_adaptive_bars(
     lead_beats: int,
     tail_beats: int,
 ) -> int:
-    """Adapte le nombre de mesures demandé aux longueurs réelles de A et B (jusqu'à 36 mesures)."""
-    target = max(4, min(36, int(requested_bars)))
+    """Adapte le nombre de mesures demandé aux longueurs réelles de A et B (jusqu'à 64 mesures)."""
+    target = max(4, min(64, int(requested_bars)))
     # Ne descend jamais sous le demandé si la paire dispose d'assez de matière utile.
     for cand in range(target, 3, -4):
         trans_beats = cand * 4

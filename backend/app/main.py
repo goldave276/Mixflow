@@ -30,9 +30,11 @@ from .renderer import PreviewReport, RenderError, render_preview
 from .self_play import (
     BradleyTerryTasteModel,
     StemPolicyModel,
+    TransitionHistoryTracker,
     evaluate_candidate,
     record_duel,
     search_best_transition,
+    transition_signature,
 )
 from .stem_mix import StemAction
 from .stems import STEM_NAMES, StemUnavailable, separate_window, stems_available
@@ -83,6 +85,7 @@ example_store = ExampleStore(settings.examples_dir)
 feedback_store = TransitionFeedbackStore(settings.transition_dataset_path)
 preference_model = PairPreferenceModel()
 transition_preference_model = TransitionPreferenceModel(settings.transition_model_path)
+stem_history_tracker = TransitionHistoryTracker(window=8, max_repeats=2)
 
 # Hydrate les métriques d'un modèle créé avant leur ajout au fichier d'état,
 # sans relancer un entraînement au démarrage du service.
@@ -164,7 +167,7 @@ async def analyze(
 async def render_preview_endpoint(
     track_a: UploadFile = File(...),
     track_b: UploadFile = File(...),
-    bars: int = Query(20, ge=2, le=36),
+    bars: int = Query(20, ge=2, le=64),
     max_stretch: float = Query(0.08, ge=0.0, le=0.2),
     preference_good_probability: float | None = Query(None, ge=0.0, le=1.0),
     use_stems: bool = Query(False),
@@ -414,7 +417,7 @@ def _try_render_stem_preview(
         pair = prepare_pair(
             path_a,
             path_b,
-            bars=min(bars, 36),
+            bars=min(bars, 64),
             allow_tempo_mismatch=True,
         )
         raw_a = separate_window(pair.a_raw, pair.sr)
@@ -436,8 +439,11 @@ def _try_render_stem_preview(
         policy=policy,
         taste_model=taste,
         n_candidates=12,
-        originality=0.0,
+        originality=0.35,
+        recent_signatures=stem_history_tracker.recent(),
+        max_repeats=2,
     )
+    stem_history_tracker.record(transition_signature(pair, best.action))
     clean = [
         cand for cand in ranked
         if (not pair.tempo_matched or cand.report.scores["rhythm"] >= 0.65)

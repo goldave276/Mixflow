@@ -14,19 +14,31 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
-from sklearn.linear_model import LogisticRegression, Ridge
+from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
 
 from .config import settings
 from .critic import CriticReport, TransitionCritic
 from .harmony import harmonic_compatibility
 from .stem_mix import StemAction, StemPlan, build_stem_plan, mix_stems, plan_stem_transition
+from .stem_policy_nn import (
+    LOOKAHEAD_DIM,
+    TEMPORAL_CHANNELS,
+    TEMPORAL_STEPS,
+    StemPolicyNet,
+    export_state_dict_json,
+    extract_temporal_envelopes,
+    load_state_dict_json,
+    predict_action,
+    train_policy_net,
+)
 from .transition_lab import LAB_SR, PairWindows
 
 MIN_DUELS_FOR_TASTE = 3
@@ -256,55 +268,87 @@ class BradleyTerryTasteModel:
 
 
 class StemPolicyModel:
-    """Policy légère prédisant `StemAction` depuis les descripteurs de la paire (A, B)."""
+    """Cerveau PyTorch prédisant `StemAction` depuis la paire (A, B), ses enveloppes stems et C."""
 
     def __init__(self) -> None:
         self.mean: np.ndarray | None = None
         self.scale: np.ndarray | None = None
-        self.coef: np.ndarray | None = None  # shape (8, 10)
-        self.intercept: np.ndarray | None = None  # shape (8,)
+        self.net: StemPolicyNet | None = None
         self.experience_count: int = 0
 
     @property
     def ready(self) -> bool:
-        return self.coef is not None and self.experience_count >= MIN_EXPERIENCES_FOR_POLICY
+        return self.net is not None and self.experience_count >= MIN_EXPERIENCES_FOR_POLICY
 
-    def fit(self, experiences: list[dict[str, Any]]) -> bool:
+    def fit(self, experiences: list[dict[str, Any]], *, epochs: int = 80) -> bool:
         self.experience_count = len(experiences)
         if len(experiences) < MIN_EXPERIENCES_FOR_POLICY:
-            self.coef = None
+            self.net = None
             return False
-        x = np.asarray([e["pair_features"] for e in experiences], dtype=np.float64)
-        y = np.asarray([e["action"] for e in experiences], dtype=np.float64)
-        weights = np.asarray([max(0.1, float(e.get("score", 0.5))) for e in experiences], dtype=np.float64)
-
-        scaler = StandardScaler()
-        x_scaled = scaler.fit_transform(x)
-        reg = Ridge(alpha=2.0)
-        reg.fit(x_scaled, y, sample_weight=weights)
-        self.mean = scaler.mean_
-        self.scale = np.where(scaler.scale_ > 1e-8, scaler.scale_, 1.0)
-        self.coef = reg.coef_
-        self.intercept = reg.intercept_
+        x = np.asarray([e["pair_features"] for e in experiences], dtype=np.float32)
+        y = np.asarray([e["action"] for e in experiences], dtype=np.float32)
+        weights = np.asarray(
+            [max(0.1, float(e.get("score", 0.5))) for e in experiences],
+            dtype=np.float32,
+        )
+        envelopes = np.stack(
+            [
+                np.asarray(e["temporal_envelopes"], dtype=np.float32)
+                if "temporal_envelopes" in e and e["temporal_envelopes"] is not None
+                else np.zeros((TEMPORAL_CHANNELS, TEMPORAL_STEPS), dtype=np.float32)
+                for e in experiences
+            ],
+            axis=0,
+        )
+        lookahead = np.stack(
+            [
+                np.asarray(e["lookahead"], dtype=np.float32)
+                if "lookahead" in e and e["lookahead"] is not None
+                else np.zeros(LOOKAHEAD_DIM, dtype=np.float32)
+                for e in experiences
+            ],
+            axis=0,
+        )
+        net, mean, scale = train_policy_net(
+            x,
+            envelopes,
+            lookahead,
+            y,
+            weights,
+            epochs=epochs,
+        )
+        self.net = net
+        self.mean = mean
+        self.scale = scale
         return True
 
-    def predict(self, pair_features: list[float]) -> StemAction:
-        if not self.ready or self.coef is None or self.intercept is None or self.mean is None or self.scale is None:
+    def predict(
+        self,
+        pair_features: Sequence[float],
+        envelopes: np.ndarray | None = None,
+        lookahead: Sequence[float] | None = None,
+    ) -> StemAction:
+        if not self.ready or self.net is None or self.mean is None or self.scale is None:
             return StemAction()
-        x = (np.asarray(pair_features, dtype=np.float64) - self.mean) / self.scale
-        raw = self.coef @ x + self.intercept
-        return StemAction.from_vector(raw)
+        return predict_action(
+            self.net,
+            self.mean,
+            self.scale,
+            pair_features,
+            envelopes=envelopes,
+            lookahead=lookahead,
+        )
 
     def save(self, path: Path = POLICY_MODEL_PATH) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
-            "schema": "mixflow.stem-policy.v1",
+            "schema": "mixflow.stem-policy.v2",
+            "engine": "pytorch",
             "experience_count": self.experience_count,
             "ready": self.ready,
             "mean": self.mean.tolist() if self.mean is not None else None,
             "scale": self.scale.tolist() if self.scale is not None else None,
-            "coef": self.coef.tolist() if self.coef is not None else None,
-            "intercept": self.intercept.tolist() if self.intercept is not None else None,
+            "state_dict": export_state_dict_json(self.net) if self.net is not None else None,
         }
         path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -315,12 +359,60 @@ class StemPolicyModel:
             return model
         data = json.loads(path.read_text(encoding="utf-8"))
         model.experience_count = int(data.get("experience_count", 0))
-        if data.get("coef") is not None:
-            model.mean = np.asarray(data["mean"], dtype=np.float64)
-            model.scale = np.asarray(data["scale"], dtype=np.float64)
-            model.coef = np.asarray(data["coef"], dtype=np.float64)
-            model.intercept = np.asarray(data["intercept"], dtype=np.float64)
+        if data.get("schema") == "mixflow.stem-policy.v2" and data.get("state_dict") is not None:
+            model.mean = np.asarray(data["mean"], dtype=np.float32)
+            model.scale = np.asarray(data["scale"], dtype=np.float32)
+            model.net = load_state_dict_json(data["state_dict"])
         return model
+
+
+def transition_signature(pair: PairWindows, action: StemAction) -> str:
+    """Signature discrète d'une transition pour l'anti-répétition (max 2 fois)."""
+    if not pair.tempo_matched or pair.trans_beats <= 16:
+        dur_bucket = "short_cut"
+    elif pair.trans_beats >= 48:
+        dur_bucket = "long_mashup"
+    else:
+        dur_bucket = "medium_blend"
+
+    if action.bass_swap_pos <= 0.40 and action.drums_swap_pos >= 0.60:
+        rhythm_lead = "early_bass_late_drums"
+    elif abs(action.bass_swap_pos - action.drums_swap_pos) <= 0.10:
+        rhythm_lead = "tight_swap"
+    elif action.drums_swap_pos < action.bass_swap_pos:
+        rhythm_lead = "drums_first"
+    else:
+        rhythm_lead = "bass_first"
+
+    breathing = action.b_vocal_in_pos - action.a_vocal_out_pos
+    if breathing >= 0.18:
+        vocal_style = "breathing_gap"
+    elif action.a_vocal_out_pos >= 0.65 and action.b_vocal_in_pos <= 0.35:
+        vocal_style = "vocal_carry"
+    else:
+        vocal_style = "call_response"
+    return f"{dur_bucket}:{rhythm_lead}:{vocal_style}"
+
+
+class TransitionHistoryTracker:
+    """Mémoire glissante interdisant de rejouer plus de `max_repeats` fois la même signature."""
+
+    def __init__(self, window: int = 8, max_repeats: int = 2) -> None:
+        self.window = max(2, int(window))
+        self.max_repeats = max(1, int(max_repeats))
+        self._history: deque[str] = deque(maxlen=self.window)
+
+    def count(self, signature: str) -> int:
+        return sum(1 for item in self._history if item == signature)
+
+    def is_blocked(self, signature: str) -> bool:
+        return self.count(signature) >= self.max_repeats
+
+    def record(self, signature: str) -> None:
+        self._history.append(signature)
+
+    def recent(self) -> list[str]:
+        return list(self._history)
 
 
 def search_best_transition(
@@ -334,10 +426,23 @@ def search_best_transition(
     n_candidates: int = 16,
     seed: int = 42,
     originality: float = 0.0,
+    recent_signatures: Sequence[str] | None = None,
+    max_repeats: int = 2,
+    lookahead_c: Sequence[float] | None = None,
 ) -> tuple[CandidateResult, list[CandidateResult]]:
     """Explore des variations autour de la Policy et garde le meilleur résultat."""
     pair_features = extract_pair_features(pair, stems_a, stems_b)
-    center = policy.predict(pair_features) if policy is not None else StemAction()
+    envelopes = extract_temporal_envelopes(
+        stems_a,
+        stems_b,
+        pair.lead_n,
+        pair.lead_n + pair.trans_n,
+    )
+    center = (
+        policy.predict(pair_features, envelopes=envelopes, lookahead=lookahead_c)
+        if policy is not None
+        else StemAction()
+    )
     vocal_plan = plan_stem_transition(pair, stems_a, stems_b)
     anchor_a_out = float(np.clip(vocal_plan.a_vocal_out_beat / float(max(1, pair.trans_beats)), 0.125, 1.0))
     anchor_b_in = float(np.clip(vocal_plan.b_vocal_in_beat / float(max(1, pair.trans_beats)), 0.0, 0.875))
@@ -405,6 +510,25 @@ def search_best_transition(
         evaluate_candidate(pair, stems_a, stems_b, act, critic, taste_model, harmony_score=harmony_score)
         for act in actions
     ]
+    history = list(recent_signatures or ())
+    if history:
+        counts: dict[str, int] = {}
+        for sig in history:
+            counts[sig] = counts.get(sig, 0) + 1
+        unblocked = [
+            item for item in evaluated
+            if counts.get(transition_signature(pair, item.action), 0) < max_repeats
+        ]
+        pool = unblocked if unblocked else evaluated
+        pool.sort(
+            key=lambda item: (
+                item.total_score
+                + (0.035 if counts.get(transition_signature(pair, item.action), 0) == 0 else 0.0)
+            ),
+            reverse=True,
+        )
+        evaluated.sort(key=lambda item: item.total_score, reverse=True)
+        return pool[0], evaluated
     evaluated.sort(key=lambda item: item.total_score, reverse=True)
     return evaluated[0], evaluated
 
@@ -461,21 +585,25 @@ def record_experience(
     *,
     experiences_path: Path = EXPERIENCES_PATH,
     policy_path: Path = POLICY_MODEL_PATH,
+    temporal_envelopes: np.ndarray | None = None,
+    lookahead: Sequence[float] | None = None,
 ) -> StemPolicyModel:
-    """Sauvegarde la meilleure transition trouvée et réentraîne la Policy."""
-    append_jsonl(
-        experiences_path,
-        {
-            "id": uuid.uuid4().hex[:12],
-            "recorded_at": datetime.now(timezone.utc).isoformat(),
-            "pair": pair_label,
-            "pair_features": pair_features,
-            "action": [round(float(v), 5) for v in best.action.to_vector()],
-            "score": round(best.total_score, 5),
-            "vocal_overlap": round(best.plan.vocal_overlap, 5),
-            "critic_overall": round(best.report.overall, 5),
-        },
-    )
+    """Sauvegarde la meilleure transition trouvée et réentraîne la Policy PyTorch."""
+    row: dict[str, Any] = {
+        "id": uuid.uuid4().hex[:12],
+        "recorded_at": datetime.now(timezone.utc).isoformat(),
+        "pair": pair_label,
+        "pair_features": pair_features,
+        "action": [round(float(v), 5) for v in best.action.to_vector()],
+        "score": round(best.total_score, 5),
+        "vocal_overlap": round(best.plan.vocal_overlap, 5),
+        "critic_overall": round(best.report.overall, 5),
+    }
+    if temporal_envelopes is not None:
+        row["temporal_envelopes"] = np.round(temporal_envelopes, 4).tolist()
+    if lookahead is not None:
+        row["lookahead"] = [round(float(v), 4) for v in lookahead]
+    append_jsonl(experiences_path, row)
     policy = StemPolicyModel()
     policy.fit(load_jsonl(experiences_path))
     policy.save(policy_path)

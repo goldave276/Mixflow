@@ -16,14 +16,17 @@ from app.critic import TransitionCritic
 from app.self_play import (
     BradleyTerryTasteModel,
     StemPolicyModel,
+    TransitionHistoryTracker,
     extract_pair_features,
     record_duel,
     record_experience,
     search_best_transition,
+    transition_signature,
 )
 from app.stem_mix import StemAction
+from app.stem_policy_nn import extract_temporal_envelopes
 from app.stems import STEM_NAMES
-from app.transition_lab import PairWindows
+from app.transition_lab import PairWindows, _resolve_adaptive_bars
 
 SR = 8000
 
@@ -225,6 +228,75 @@ class SelfPlayTests(unittest.TestCase):
         best, _ = search_best_transition(long_pair, stems_a, stems_b, critic, n_candidates=6, seed=3)
         self.assertLess(best.plan.vocal_overlap, 0.01)
         self.assertGreaterEqual(best.action.b_vocal_in_pos - best.action.a_vocal_out_pos, 0.20)
+
+    def test_pytorch_policy_uses_temporal_envelopes_and_lookahead(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            exp_path = Path(tmp) / "exp.jsonl"
+            pol_path = Path(tmp) / "policy.json"
+            pair = _pair()
+            stems_a, stems_b = _stems(pair, 11)
+            critic = TransitionCritic()
+            pf = extract_pair_features(pair, stems_a, stems_b)
+            env = extract_temporal_envelopes(
+                stems_a, stems_b, pair.lead_n, pair.lead_n + pair.trans_n
+            )
+            self.assertEqual(env.shape, (8, 32))
+            best, _ = search_best_transition(pair, stems_a, stems_b, critic, n_candidates=4, seed=2)
+            for i in range(4):
+                pol = record_experience(
+                    f"pair-{i}",
+                    pf,
+                    best,
+                    experiences_path=exp_path,
+                    policy_path=pol_path,
+                    temporal_envelopes=env,
+                    lookahead=[1.0, 0.5, 0.8, 0.2],
+                )
+            self.assertTrue(pol.ready)
+            pred = pol.predict(pf, envelopes=env, lookahead=[1.0, 0.5, 0.8, 0.2])
+            self.assertEqual(pred, pred.clamped())
+            reloaded = StemPolicyModel.load(pol_path)
+            self.assertTrue(reloaded.ready)
+            self.assertEqual(
+                reloaded.predict(pf, envelopes=env, lookahead=[1.0, 0.5, 0.8, 0.2]),
+                pred,
+            )
+
+    def test_anti_repetition_blocks_signature_after_two_repeats(self) -> None:
+        pair = _pair()
+        stems_a, stems_b = _stems(pair, 7)
+        critic = TransitionCritic()
+        first, ranked = search_best_transition(pair, stems_a, stems_b, critic, n_candidates=10, seed=5)
+        sig_first = transition_signature(pair, first.action)
+        distinct_sigs = {transition_signature(pair, item.action) for item in ranked}
+        if len(distinct_sigs) > 1:
+            tracker = TransitionHistoryTracker(window=8, max_repeats=2)
+            tracker.record(sig_first)
+            tracker.record(sig_first)
+            self.assertTrue(tracker.is_blocked(sig_first))
+            second, _ = search_best_transition(
+                pair,
+                stems_a,
+                stems_b,
+                critic,
+                n_candidates=10,
+                seed=5,
+                recent_signatures=tracker.recent(),
+                max_repeats=2,
+            )
+            self.assertNotEqual(transition_signature(pair, second.action), sig_first)
+
+    def test_adaptive_bars_supports_long_48_bar_transitions(self) -> None:
+        bars = _resolve_adaptive_bars(
+            48,
+            duration_a=240.0,
+            duration_b=240.0,
+            period_a=0.5,
+            period_b=0.5,
+            lead_beats=8,
+            tail_beats=8,
+        )
+        self.assertEqual(bars, 48)
 
 
 if __name__ == "__main__":

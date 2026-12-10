@@ -576,3 +576,21 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 - **Cache lookahead complet ([App.tsx](file:///c:/Users/MSI/Desktop/music/src/App.tsx))** : `prewarmedBridgesRef` stocke désormais `{ bridge, transitionPlan }` au lieu du seul `StemsBridgePayload` ; lors d’un hit du cache anticipé (`B → C`), `engine.setAuthoritativeAiPlan(cached.transitionPlan, ...)` est bien réappliqué avant `engine.setStemsBridge(cached.bridge)` pour préserver `targetPlaybackRate` à la sortie du pont.
 - **Rechargement automatique Python ([start-local-engine.mjs](file:///c:/Users/MSI/Desktop/music/scripts/start-local-engine.mjs))** : ajout de `--reload --reload-dir backend/app` sur `uvicorn` afin que toute modification du moteur backend soit chargée à chaud en local.
 - **Vérification** : `npm run typecheck`, `npm test` (**15 fichiers / 83 tests**) et `npm run build` (`367.33 kB` / `111.85 kB gzip`) OK.
+
+### 10/12/2026 (Suite 39) — Audit ciblé & Feuille de route Phase 12
+
+- **Audit ciblé (lecture seule)** :
+  - *Acquis confirmés* : worker Demucs CUDA persistant avec cache SHA-1 (`stems.py`, `demucs_worker.py`), contrat pont pré-rendu + fallback hors-ligne 4 s (`main.py`, `audioIntelligenceClient.ts`, `transitionFallback.ts`), `TransitionCritic` (`critic.py`), base de tri BPM/Camelot (`queueOrder.ts`) et copilote RIOT (`riotClient.ts`).
+  - *Écarts identifiés* : `StemPolicyModel` limité à `Ridge` sur 10 scalaires (`self_play.py`), `StemAction` sans effets créatifs (`stem_mix.py`), plafond `bars <= 36` et `originality=0.0` figé dans `main.py`, sortie `.wav` lourde sur `/v1/render-preview` avec upload complet, et `RIOT` encore câblé sur `:8790` local avec `lockedStrategy`.
+- **Nouvelle cible validée (Phase 12 dans [task.md](file:///F:/projet/music/task.md))** :
+  - **Cerveau PyTorch à 2 étages** (entraîné sur RTX 3050 4 Go VRAM, inférence **ONNX** en prod) : choix libre des points de coupe sur le morceau complet + lookahead `A → B → C`, durée libre décidée par l’IA (de 4 temps jusqu’à 40–50 s+ en 3 actes), effets stems créatifs et **anti-répétition stricte (max 2 fois)**.
+  - **Répartition RIOT / PyTorch** : RIOT gère l’Auto-Queue et l’intention artistique en asynchrone ; PyTorch garde le veto technique et l’exécution audio.
+  - **Rapidité & Déploiement en ligne** : envoi ciblé des fenêtres utiles, ponts encodés en **Opus/AAC** avec normalisation LUFS, workers asynchrones + GPU serverless, et repli fluide instantané au *skip*.
+  - **Refonte complète Frontend & Nouvelle Interface** : nouvelle UI PWA 100 % autonome sans réglages imposés à l’utilisateur.
+
+### 10/12/2026 (Suite 40) — Phase 12A Étape 1 : Cerveau PyTorch temporel, anti-répétition (max 2×) et 64 mesures
+
+- **Cerveau PyTorch ([stem_policy_nn.py](file:///F:/projet/music/backend/app/stem_policy_nn.py), [self_play.py](file:///F:/projet/music/backend/app/self_play.py))** : remplacement de la régression `Ridge` dans `StemPolicyModel` par `StemPolicyNet` (`Conv1D` sur enveloppes temporelles `(8, 32)` des 4 stems de A et B + MLP sur les descripteurs scalaires et le lookahead `C`, sortie bornée sur `StemAction`, sérialisation JSON `mixflow.stem-policy.v2`).
+- **Anti-répétition stricte ([self_play.py](file:///F:/projet/music/backend/app/self_play.py), [main.py](file:///F:/projet/music/backend/app/main.py))** : ajout de `transition_signature` et `TransitionHistoryTracker(window=8, max_repeats=2)` branchés dans `search_best_transition` et `_try_render_stem_preview` (`originality=0.35`), bloquant toute signature déjà jouée 2 fois dans la fenêtre récente.
+- **Durée libre étendue ([transition_lab.py](file:///F:/projet/music/backend/app/transition_lab.py), [main.py](file:///F:/projet/music/backend/app/main.py))** : plafond de `_resolve_adaptive_bars` et `/v1/render-preview` relevé de `36` à `64` mesures.
+- **Vérification** : [test_self_play.py](file:///F:/projet/music/backend/tests/test_self_play.py) (+3 tests), backend `unittest` (**38 tests OK**), `npm run typecheck` et `npm test` (**15 fichiers / 83 tests OK**).
