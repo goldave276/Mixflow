@@ -880,18 +880,30 @@ export function App() {
     }
   };
 
-  const handleCreatePlaylist = async (name: string) => {
-    const newPlaylist: MixPlaylist = {
+  const handleCreatePlaylist = async (
+    name: string,
+    initialAssetIds: readonly string[] = []
+  ) => {
+    const assetById = new Map(assets.map((a) => [a.assetId, a]));
+    const initialTracks = initialAssetIds
+      .map((id) => assetById.get(id))
+      .filter((a): a is LocalAudioAsset => Boolean(a))
+      .map((asset) => assetToTrackItem(asset, createUniqueId('item')));
+    const basePlaylist: MixPlaylist = {
       id: createUniqueId('pl_custom'),
       name,
       source: 'custom',
       createdAt: Date.now(),
-      tracks: [],
+      tracks: initialTracks,
     };
-    await savePlaylist(newPlaylist);
+    const toSave =
+      autoOrderEnabled && basePlaylist.tracks.length >= 2
+        ? applySmartOrder(basePlaylist, assets).playlist
+        : basePlaylist;
+    await savePlaylist(toSave);
     const all = await getAllPlaylists();
     setPlaylistsState({ status: 'success', data: all });
-    setActivePlaylistId(newPlaylist.id);
+    setActivePlaylistId(toSave.id);
   };
 
   const handleDeletePlaylist = async (id: string) => {
@@ -905,24 +917,33 @@ export function App() {
     }
   };
 
-  const handleAddTrackToPlaylist = async (playlistId: string, assetId: string) => {
-    if (playlistsState.status !== 'success') return;
+  const handleAddTracksToPlaylist = async (
+    playlistId: string,
+    assetIds: readonly string[]
+  ) => {
+    if (playlistsState.status !== 'success' || assetIds.length === 0) return;
     const targetPlaylist = playlistsState.data.find((p) => p.id === playlistId);
-    const asset = assets.find((a) => a.assetId === assetId);
-    if (!targetPlaylist || !asset) return;
+    if (!targetPlaylist) return;
+    const assetById = new Map(assets.map((a) => [a.assetId, a]));
+    const added = assetIds
+      .map((id) => assetById.get(id))
+      .filter((a): a is LocalAudioAsset => Boolean(a))
+      .map((asset) => assetToTrackItem(asset, createUniqueId('item')));
+    if (added.length === 0) return;
 
     const updated: MixPlaylist = {
       ...targetPlaylist,
-      tracks: [
-        ...targetPlaylist.tracks,
-        assetToTrackItem(asset, createUniqueId('item')),
-      ],
+      tracks: [...targetPlaylist.tracks, ...added],
     };
     await savePlaylist(
       autoOrderEnabled ? applySmartOrder(updated, assets).playlist : updated
     );
     const all = await getAllPlaylists();
     setPlaylistsState({ status: 'success', data: all });
+  };
+
+  const handleAddTrackToPlaylist = async (playlistId: string, assetId: string) => {
+    await handleAddTracksToPlaylist(playlistId, [assetId]);
   };
 
   const handleRemoveTracksFromPlaylist = async (
@@ -1625,10 +1646,13 @@ export function App() {
           ingestionProgress={ingestionProgress}
           isGeneratingDemo={isGeneratingDemo}
           onSelectPlaylist={setActivePlaylistId}
-          onCreatePlaylist={(name) => void handleCreatePlaylist(name)}
+          onCreatePlaylist={(name, assetIds) => void handleCreatePlaylist(name, assetIds)}
           onDeletePlaylist={(id) => void handleDeletePlaylist(id)}
           onAddTrackToPlaylist={(plId, assetId) =>
             void handleAddTrackToPlaylist(plId, assetId)
+          }
+          onAddTracksToPlaylist={(plId, assetIds) =>
+            void handleAddTracksToPlaylist(plId, assetIds)
           }
           onRemoveTracksFromPlaylist={(plId, itemIds) =>
             void handleRemoveTracksFromPlaylist(plId, itemIds)

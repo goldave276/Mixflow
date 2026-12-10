@@ -19,9 +19,10 @@ interface PlaylistViewProps {
   readonly ingestionProgress: string | null;
   readonly isGeneratingDemo: boolean;
   readonly onSelectPlaylist: (id: string) => void;
-  readonly onCreatePlaylist: (name: string) => void;
+  readonly onCreatePlaylist: (name: string, initialAssetIds?: readonly string[]) => void;
   readonly onDeletePlaylist: (id: string) => void;
   readonly onAddTrackToPlaylist: (playlistId: string, assetId: string) => void;
+  readonly onAddTracksToPlaylist?: (playlistId: string, assetIds: readonly string[]) => void;
   readonly onRemoveTracksFromPlaylist: (
     playlistId: string,
     itemIds: readonly string[]
@@ -76,6 +77,7 @@ export function PlaylistView({
   onCreatePlaylist,
   onDeletePlaylist,
   onAddTrackToPlaylist,
+  onAddTracksToPlaylist,
   onRemoveTracksFromPlaylist,
   onDeleteAssets,
   onFilesSelected,
@@ -106,6 +108,9 @@ export function PlaylistView({
   const [searchQuery, setSearchQuery] = useState('');
   const [showNewPlaylist, setShowNewPlaylist] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [newPlaylistAssetIds, setNewPlaylistAssetIds] = useState<ReadonlySet<string>>(
+    () => new Set()
+  );
   const [showRiotCopilot, setShowRiotCopilot] = useState(false);
   const [riotPrompt, setRiotPrompt] = useState('');
   const [showOnlineCatalog, setShowOnlineCatalog] = useState(false);
@@ -183,9 +188,19 @@ export function PlaylistView({
   const handleCreateSubmit = () => {
     const trimmed = newPlaylistName.trim();
     if (!trimmed) return;
-    onCreatePlaylist(trimmed);
+    onCreatePlaylist(trimmed, Array.from(newPlaylistAssetIds));
     setNewPlaylistName('');
+    setNewPlaylistAssetIds(new Set());
     setShowNewPlaylist(false);
+  };
+
+  const toggleNewPlaylistAsset = (assetId: string) => {
+    setNewPlaylistAssetIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(assetId)) next.delete(assetId);
+      else next.add(assetId);
+      return next;
+    });
   };
 
   const handleOnlineSearchSubmit = async () => {
@@ -429,28 +444,69 @@ export function PlaylistView({
       )}
 
       {showNewPlaylist && (
-        <div className="upload-bar">
-          <input
-            id="mixflow-new-playlist"
-            name="newPlaylistName"
-            type="text"
-            className="text-input"
-            style={{ flex: 1 }}
-            placeholder="Nom de la playlist (ex. Soirée Afro)"
-            aria-label="Nom de la nouvelle playlist"
-            value={newPlaylistName}
-            onChange={(e) => setNewPlaylistName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') handleCreateSubmit();
-            }}
-          />
-          <button
-            type="button"
-            className="btn btn-success btn-sm"
-            onClick={handleCreateSubmit}
-          >
-            Créer
-          </button>
+        <div className="new-playlist-panel">
+          <div className="upload-bar">
+            <input
+              id="mixflow-new-playlist"
+              name="newPlaylistName"
+              type="text"
+              className="text-input"
+              style={{ flex: 1 }}
+              placeholder="Nom de la playlist (ex. Soirée Afro)"
+              aria-label="Nom de la nouvelle playlist"
+              value={newPlaylistName}
+              onChange={(e) => setNewPlaylistName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleCreateSubmit();
+              }}
+            />
+            <button
+              type="button"
+              className="btn btn-success btn-sm"
+              onClick={handleCreateSubmit}
+            >
+              Créer{newPlaylistAssetIds.size > 0 ? ` (${newPlaylistAssetIds.size})` : ''}
+            </button>
+          </div>
+          {assets.length > 0 && (
+            <div className="new-playlist-picker">
+              <div className="quick-feedback-row">
+                <span className="quick-feedback-meta">
+                  Cocher les sons à inclure ({newPlaylistAssetIds.size}/{assets.length})
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() =>
+                    setNewPlaylistAssetIds(
+                      newPlaylistAssetIds.size === assets.length
+                        ? new Set()
+                        : new Set(assets.map((a) => a.assetId))
+                    )
+                  }
+                >
+                  {newPlaylistAssetIds.size === assets.length ? 'Tout décocher' : 'Tout cocher'}
+                </button>
+              </div>
+              <div className="new-playlist-tracks">
+                {assets.map((asset) => {
+                  const checked = newPlaylistAssetIds.has(asset.assetId);
+                  return (
+                    <label key={asset.assetId} className="new-playlist-track-option">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleNewPlaylistAsset(asset.assetId)}
+                      />
+                      <span>
+                        {asset.title} — <small>{asset.artist}</small>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -702,6 +758,38 @@ export function PlaylistView({
                   : `Tout sélectionner (${filteredTracks.length})`}
               </button>
 
+              {customPlaylists.length > 0 && (
+                <select
+                  id="mixflow-batch-add-playlist"
+                  name="batchAddPlaylist"
+                  aria-label="Ajouter la sélection à une playlist"
+                  className="btn btn-secondary btn-sm"
+                  defaultValue=""
+                  disabled={visibleSelectedItems.length === 0}
+                  onChange={(e) => {
+                    const targetId = e.target.value;
+                    if (!targetId) return;
+                    const ids = visibleSelectedItems.map((t) => t.assetId);
+                    if (onAddTracksToPlaylist) {
+                      onAddTracksToPlaylist(targetId, ids);
+                    } else {
+                      ids.forEach((id) => onAddTrackToPlaylist(targetId, id));
+                    }
+                    e.currentTarget.value = '';
+                    exitSelectionMode();
+                  }}
+                >
+                  <option value="">
+                    + Ajouter à playlist ({visibleSelectedItems.length})…
+                  </option>
+                  {customPlaylists.map((pl) => (
+                    <option key={pl.id} value={pl.id}>
+                      {pl.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+
               {activePlaylist.source === 'custom' && (
                 <button
                   type="button"
@@ -823,7 +911,39 @@ export function PlaylistView({
                             ))}
                           </select>
                         )}
-                      {activePlaylist.source === 'custom' && (
+                      {customPlaylists.length > 0 && (
+                <select
+                  id="mixflow-batch-add-playlist"
+                  name="batchAddPlaylist"
+                  aria-label="Ajouter la sélection à une playlist"
+                  className="btn btn-secondary btn-sm"
+                  defaultValue=""
+                  disabled={visibleSelectedItems.length === 0}
+                  onChange={(e) => {
+                    const targetId = e.target.value;
+                    if (!targetId) return;
+                    const ids = visibleSelectedItems.map((t) => t.assetId);
+                    if (onAddTracksToPlaylist) {
+                      onAddTracksToPlaylist(targetId, ids);
+                    } else {
+                      ids.forEach((id) => onAddTrackToPlaylist(targetId, id));
+                    }
+                    e.currentTarget.value = '';
+                    exitSelectionMode();
+                  }}
+                >
+                  <option value="">
+                    + Ajouter à playlist ({visibleSelectedItems.length})…
+                  </option>
+                  {customPlaylists.map((pl) => (
+                    <option key={pl.id} value={pl.id}>
+                      {pl.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {activePlaylist.source === 'custom' && (
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm"

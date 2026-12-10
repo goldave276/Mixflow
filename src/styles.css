@@ -95,6 +95,45 @@ button:disabled {
   gap: 8px;
 }
 
+.new-playlist-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+}
+
+.new-playlist-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.new-playlist-tracks {
+  max-height: 180px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 4px;
+}
+
+.new-playlist-track-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-size: 0.86rem;
+}
+
+.new-playlist-track-option:hover {
+  background: var(--surface-hover);
+}
+
 .brand {
   display: flex;
   align-items: center;
