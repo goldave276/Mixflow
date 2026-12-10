@@ -68,7 +68,7 @@ export function DeckPlayer({
   onCycleRepeat,
   getFrequencyData,
 }: DeckPlayerProps) {
-  const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [showStudioLab, setShowStudioLab] = useState(false);
   const [isJumpingToTransition, setIsJumpingToTransition] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeDeck = engineState.decks[engineState.activeDeck];
@@ -114,10 +114,10 @@ export function DeckPlayer({
         const y = (height - barH) / 2;
 
         ctx.fillStyle = isMixing
-          ? 'rgba(30, 215, 96, 0.85)'
+          ? 'rgba(16, 185, 129, 0.92)'
           : autoMixEnabled
-            ? 'rgba(139, 92, 246, 0.82)'
-            : 'rgba(148, 163, 184, 0.55)';
+            ? 'rgba(34, 211, 238, 0.82)'
+            : 'rgba(148, 163, 184, 0.50)';
         ctx.beginPath();
         ctx.roundRect(x, y, barWidth, barH, 3);
         ctx.fill();
@@ -180,45 +180,33 @@ export function DeckPlayer({
               </span>
             )}
             {autoMixEnabled && engineState.transition && !isMixing && (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  disabled={isJumpingToTransition || stemsPrepState === 'preparing'}
-                  aria-label="Écouter directement la transition choisie"
-                  title={
-                    stemsPrepState === 'fallback' && stemsPrepReason
-                      ? `Mode Secours : ${stemsPrepReason}`
-                      : "Sauter 5 s avant la transition AutoMix (activé dès que l'IA Stems est prête)"
-                  }
-                  onClick={() => {
-                    setIsJumpingToTransition(true);
-                    Promise.resolve(onJumpToTransition()).finally(() => {
-                      setIsJumpingToTransition(false);
-                    });
-                  }}
-                >
-                  {isJumpingToTransition
-                    ? '⏳ Préparation…'
-                    : stemsPrepState === 'preparing'
-                      ? '⏳ Préparation IA (Stems)…'
-                      : stemsPrepState === 'ready'
-                        ? '⚡ Écouter transition (Stems prêt)'
-                        : stemsPrepState === 'fallback'
-                          ? '⚡ Écouter transition (Secours)'
-                          : '⚡ Écouter transition'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  disabled={isGeneratingDuel}
-                  aria-label="Générer un duel A/B pour entraîner le goût IA"
-                  title="Comparer deux transitions concurrentes (stems/Policy) et voter"
-                  onClick={() => void onGenerateDuel()}
-                >
-                  {isGeneratingDuel ? '⏳ Duel…' : '⚔️ Duel A/B'}
-                </button>
-              </>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={isJumpingToTransition || stemsPrepState === 'preparing'}
+                aria-label="Écouter directement la transition choisie"
+                title={
+                  stemsPrepState === 'fallback' && stemsPrepReason
+                    ? `Mode Secours : ${stemsPrepReason}`
+                    : "Sauter 5 s avant la transition AutoMix (activé dès que l'IA Stems est prête)"
+                }
+                onClick={() => {
+                  setIsJumpingToTransition(true);
+                  Promise.resolve(onJumpToTransition()).finally(() => {
+                    setIsJumpingToTransition(false);
+                  });
+                }}
+              >
+                {isJumpingToTransition
+                  ? '⏳ Préparation…'
+                  : stemsPrepState === 'preparing'
+                    ? '⏳ Préparation IA…'
+                    : stemsPrepState === 'ready'
+                      ? '✨ Écouter la transition'
+                      : stemsPrepState === 'fallback'
+                        ? '⚡ Transition secours'
+                        : '✨ Écouter la transition'}
+              </button>
             )}
           </div>
         </div>
@@ -412,23 +400,37 @@ export function DeckPlayer({
 
         <button
           type="button"
-          className={`btn btn-secondary btn-sm mode-toggle ${showDiagnostics ? 'active' : ''}`}
-          aria-expanded={showDiagnostics}
-          onClick={() => setShowDiagnostics((v) => !v)}
+          className={`btn btn-secondary btn-sm mode-toggle ${showStudioLab ? 'active' : ''}`}
+          aria-expanded={showStudioLab}
+          onClick={() => setShowStudioLab((v) => !v)}
         >
-          🩺 Diagnostic
+          🧪 Studio Lab
         </button>
       </div>
 
-      {showDiagnostics && (
-        <QaDiagnosticsPanel
-          activeDeck={activeDeck}
-          transition={engineState.transition}
-          duelStatus={duelStatus}
-          stemsPrepState={stemsPrepState}
-          stemsPrepReason={stemsPrepReason}
-          onSkipNext={onNext}
-        />
+      {showStudioLab && (
+        <div className="studio-lab-drawer" role="region" aria-label="Outils Studio Lab">
+          <div className="studio-lab-actions">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={isGeneratingDuel}
+              aria-label="Générer un duel A/B pour entraîner le goût IA"
+              title="Comparer deux transitions concurrentes (stems/Policy) et voter"
+              onClick={() => void onGenerateDuel()}
+            >
+              {isGeneratingDuel ? '⏳ Duel…' : '⚔️ Duel A/B'}
+            </button>
+          </div>
+          <QaDiagnosticsPanel
+            activeDeck={activeDeck}
+            transition={engineState.transition}
+            duelStatus={duelStatus}
+            stemsPrepState={stemsPrepState}
+            stemsPrepReason={stemsPrepReason}
+            onSkipNext={onNext}
+          />
+        </div>
       )}
     </section>
   );

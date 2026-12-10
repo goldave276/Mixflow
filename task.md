@@ -113,7 +113,7 @@ Ce fichier est le contrat de travail du projet. Toute nouvelle modification doit
   - Découpage côté client des seules fenêtres utiles avant upload au lieu des morceaux complets.
   - Encodage des ponts pré-rendus en **Opus / AAC** (au lieu de `.wav` brut) + normalisation LUFS / limiteur master doux.
   - File asynchrone (Redis + Worker) + cache par hash audio + séparation Worker GPU serverless pour la prod, avec repli fluide local instantané en cas de *skip* ou latence réseau.
-- [ ] **12C — Refonte complète Frontend & Nouvelle Interface** : concevoir une nouvelle UI PWA épurée et 100 % autonome (zéro réglage DJ technique imposé à l’utilisateur, import local instantané, file d’attente vivante et lecture fluide sur mobile/desktop).
+- [x] **12C — Refonte complète Frontend & Nouvelle Interface** : concevoir une nouvelle UI PWA épurée et 100 % autonome (zéro réglage DJ technique imposé à l’utilisateur, import local instantané, file d’attente vivante et lecture fluide sur mobile/desktop).
 
 ## Definition of Done globale
 

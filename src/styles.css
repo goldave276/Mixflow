@@ -1,19 +1,19 @@
 :root {
-  --bg: #0b0d14;
-  --surface: #131724;
-  --surface-elevated: #1a2032;
-  --surface-hover: #212940;
+  --bg: #07080d;
+  --surface: rgba(17, 20, 31, 0.84);
+  --surface-elevated: rgba(24, 29, 45, 0.92);
+  --surface-hover: rgba(34, 41, 63, 0.95);
   --border: rgba(255, 255, 255, 0.08);
-  --text: #f5f7ff;
-  --text-muted: #98a2c0;
-  --accent-green: #1ed760;
-  --accent-club: #ff3b6b;
-  --accent-violet: #7c5cff;
+  --text: #f4f7fb;
+  --text-muted: #93a1be;
+  --accent-green: #10b981;
+  --accent-club: #fb7185;
+  --accent-violet: #22d3ee;
   --accent-warn: #f59e0b;
   --accent-danger: #ef4444;
-  --radius-lg: 18px;
-  --radius-md: 12px;
-  --radius-sm: 8px;
+  --radius-lg: 20px;
+  --radius-md: 14px;
+  --radius-sm: 10px;
   font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   color-scheme: dark;
 }
@@ -26,7 +26,10 @@ html,
 body {
   margin: 0;
   padding: 0;
-  background: radial-gradient(circle at top right, #191d34 0%, var(--bg) 52%);
+  background:
+    radial-gradient(circle at 85% 0%, rgba(34, 211, 238, 0.11) 0%, transparent 45%),
+    radial-gradient(circle at 12% 18%, rgba(16, 185, 129, 0.08) 0%, transparent 42%),
+    var(--bg);
   color: var(--text);
   min-height: 100dvh;
   -webkit-font-smoothing: antialiased;
@@ -69,10 +72,27 @@ button:disabled {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 16px;
+  padding: 12px 18px;
   background: var(--surface);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
+}
+
+.studio-lab-drawer {
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.studio-lab-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .brand {

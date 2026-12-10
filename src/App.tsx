@@ -1551,7 +1551,7 @@ export function App() {
           <div>
             <h1 className="brand-title">MixFlow</h1>
             <p className="brand-sub">
-              AutoMix Hors-Ligne · Cache {formatBytes(storageUsedBytes)}
+              DJ IA Autonome · Cache {formatBytes(storageUsedBytes)}
             </p>
           </div>
         </div>
