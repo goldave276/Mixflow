@@ -399,6 +399,37 @@ class AudioPipelineTests(unittest.TestCase):
         self.assertEqual(len(records), 2)
         self.assertEqual({r["rating"] for r in records}, {"signature", "avoid"})
 
+    def test_render_preview_opus_encoding_serves_webm_when_ffmpeg_supports_it(self) -> None:
+        sample_rate = 44_100
+        time = np.arange(sample_rate * 8, dtype=np.float32) / sample_rate
+        left = 0.25 * np.sin(2 * np.pi * 110 * time)
+        right = 0.2 * np.sin(2 * np.pi * 220 * time)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            track_a = root / "a.wav"
+            track_b = root / "b.wav"
+            sf.write(track_a, left, sample_rate)
+            sf.write(track_b, right, sample_rate)
+            client = TestClient(app)
+            response = client.post(
+                "/v1/render-preview?bars=2&output_format=opus",
+                files={
+                    "track_a": ("a.wav", track_a.read_bytes(), "audio/wav"),
+                    "track_b": ("b.wav", track_b.read_bytes(), "audio/wav"),
+                },
+            )
+            self.assertEqual(response.status_code, 200)
+            payload = response.json()
+            out_path = Path(payload["output_path"])
+            self.assertTrue(out_path.is_file())
+            served = client.get(payload["preview_url"])
+            self.assertEqual(served.status_code, 200)
+            if out_path.suffix == ".webm":
+                self.assertTrue(served.headers["content-type"].startswith("audio/webm"))
+            else:
+                self.assertTrue(served.headers["content-type"].startswith("audio/wav"))
+            out_path.unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     unittest.main()

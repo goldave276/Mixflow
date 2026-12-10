@@ -392,6 +392,10 @@ export function App() {
         (d) => d.fromItemId === fromEntry.itemId && d.toItemId === toEntry.itemId
       );
       const intent = normalizeRiotIntent(pairDirective);
+      const supportsOpus =
+        typeof document !== 'undefined' &&
+        typeof document.createElement === 'function' &&
+        document.createElement('audio').canPlayType('audio/webm; codecs="opus"') !== '';
       const preview = await audioIntelligenceClient.renderPreview(blobA, blobB, {
         fileNameA: fromEntry.asset.fileName,
         fileNameB: toEntry.asset.fileName,
@@ -399,6 +403,7 @@ export function App() {
         maxStretch: 0.08,
         useStems: true,
         intent,
+        outputFormat: supportsOpus ? 'opus' : 'wav',
         signal,
       });
       const hasStemsBridge =

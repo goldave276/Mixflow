@@ -33,6 +33,7 @@ from .stem_policy_nn import (
     TEMPORAL_CHANNELS,
     TEMPORAL_STEPS,
     StemPolicyNet,
+    export_policy_onnx,
     export_state_dict_json,
     extract_temporal_envelopes,
     load_state_dict_json,
@@ -364,6 +365,11 @@ class StemPolicyModel:
             model.scale = np.asarray(data["scale"], dtype=np.float32)
             model.net = load_state_dict_json(data["state_dict"])
         return model
+
+    def export_onnx(self, path: Path) -> Path:
+        if self.net is None:
+            raise RuntimeError("Aucun réseau PyTorch prêt à exporter en ONNX")
+        return export_policy_onnx(self.net, path)
 
 
 def transition_signature(pair: PairWindows, action: StemAction) -> str:

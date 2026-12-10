@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import shutil
+import subprocess
 import tempfile
 from uuid import uuid4
 from pathlib import Path
@@ -86,6 +89,7 @@ feedback_store = TransitionFeedbackStore(settings.transition_dataset_path)
 preference_model = PairPreferenceModel()
 transition_preference_model = TransitionPreferenceModel(settings.transition_model_path)
 stem_history_tracker = TransitionHistoryTracker(window=8, max_repeats=2)
+RENDER_SEMAPHORE = asyncio.Semaphore(2)
 
 # Hydrate les métriques d'un modèle créé avant leur ajout au fichier d'état,
 # sans relancer un entraînement au démarrage du service.
@@ -172,6 +176,7 @@ async def render_preview_endpoint(
     preference_good_probability: float | None = Query(None, ge=0.0, le=1.0),
     use_stems: bool = Query(False),
     intent: str = Query("auto"),
+    output_format: Literal["wav", "opus"] = Query("wav"),
     transition_plan: str | None = Form(None),
 ) -> RenderPreviewResponse:
     temp_a: Path | None = None
@@ -192,36 +197,43 @@ async def render_preview_endpoint(
         temp_b = await _save_upload_to_temp(track_b)
         report: PreviewReport | None = None
         stem_fallback_reason: str | None = None
-        if use_stems and plan_payload is None:
-            if stems_available():
-                report, stem_fallback_reason = await run_in_threadpool(
-                    _try_render_stem_preview,
+        async with RENDER_SEMAPHORE:
+            if use_stems and plan_payload is None:
+                if stems_available():
+                    report, stem_fallback_reason = await run_in_threadpool(
+                        _try_render_stem_preview,
+                        temp_a,
+                        temp_b,
+                        output_path,
+                        bars,
+                        max_stretch,
+                        intent,
+                    )
+                else:
+                    stem_fallback_reason = "Environnement stems indisponible"
+            if report is None:
+                report = await run_in_threadpool(
+                    render_preview,
                     temp_a,
                     temp_b,
                     output_path,
                     bars,
+                    settings.render_sample_rate,
                     max_stretch,
-                    intent,
+                    preference_good_probability=preference_good_probability,
+                    transition_plan=(
+                        plan_payload.model_dump(by_alias=True)
+                        if plan_payload is not None
+                        else None
+                    ),
                 )
-            else:
-                stem_fallback_reason = "Environnement stems indisponible"
-        if report is None:
-            report = await run_in_threadpool(
-                render_preview,
-                temp_a,
-                temp_b,
-                output_path,
-                bars,
-                settings.render_sample_rate,
-                max_stretch,
-                preference_good_probability=preference_good_probability,
-                transition_plan=(
-                    plan_payload.model_dump(by_alias=True)
-                    if plan_payload is not None
-                    else None
-                ),
-            )
-            _prune_old_previews(output_path.parent)
+        if output_format == "opus":
+            opus_path = settings.previews_dir / f"{preview_id}.webm"
+            encoded = await run_in_threadpool(_transcode_to_opus, output_path, opus_path)
+            if encoded:
+                output_path.unlink(missing_ok=True)
+                output_path = opus_path
+        _prune_old_previews(output_path.parent)
     except (AudioDecodeError, OSError, RenderError, ValueError) as error:
         output_path.unlink(missing_ok=True)
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -233,7 +245,7 @@ async def render_preview_endpoint(
     return RenderPreviewResponse(
         preview_id=preview_id,
         preview_url=f"/v1/previews/{preview_id}",
-        output_path=report.output_path,
+        output_path=str(output_path),
         bpm_a=report.bpm_a,
         bpm_b=report.bpm_b,
         stretch_rate_b=report.stretch_rate_b,
@@ -333,6 +345,9 @@ def predict_transition_feedback(
 def get_preview(preview_id: str) -> FileResponse:
     if not preview_id.isalnum():
         raise HTTPException(status_code=404, detail="Preview introuvable")
+    opus_path = settings.previews_dir / f"{preview_id}.webm"
+    if opus_path.is_file():
+        return FileResponse(opus_path, media_type="audio/webm", filename=f"{preview_id}.webm")
     path = settings.previews_dir / f"{preview_id}.wav"
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Preview introuvable")
@@ -394,9 +409,45 @@ def predict_preferences(payload: PreferencePredictRequest) -> PreferencePredictR
     )
 
 
+def _transcode_to_opus(wav_path: Path, opus_path: Path) -> bool:
+    """Encode un pont WAV en WebM/Opus (128 kbps) pour réduire la bande passante PWA."""
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None or not wav_path.is_file():
+        return False
+    completed = subprocess.run(
+        [
+            ffmpeg,
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(wav_path),
+            "-c:a",
+            "libopus",
+            "-b:a",
+            "128k",
+            "-vbr",
+            "on",
+            "-f",
+            "webm",
+            str(opus_path),
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if completed.returncode != 0 or not opus_path.is_file() or opus_path.stat().st_size == 0:
+        opus_path.unlink(missing_ok=True)
+        return False
+    return True
+
+
 def _prune_old_previews(directory: Path, max_files: int = 40) -> None:
-    wavs = sorted(directory.glob("*.wav"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for old in wavs[max_files:]:
+    files = sorted(
+        [*directory.glob("*.wav"), *directory.glob("*.webm")],
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    for old in files[max_files:]:
         old.unlink(missing_ok=True)
 
 

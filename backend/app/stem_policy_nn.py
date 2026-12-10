@@ -13,6 +13,7 @@ en inférence en quelques millisecondes (CPU ou export ONNX).
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Sequence
 
 import numpy as np
@@ -200,3 +201,21 @@ def load_state_dict_json(payload: dict[str, object]) -> StemPolicyNet:
     net.load_state_dict(restored)
     net.eval()
     return net
+
+
+def export_policy_onnx(net: StemPolicyNet, output_path: Path) -> Path:
+    """Exporte `StemPolicyNet` en graphe ONNX pour l'inférence CPU rapide en production."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    net.eval()
+    dummy_scalars = torch.zeros((1, PAIR_SCALAR_DIM), dtype=torch.float32)
+    dummy_env = torch.zeros((1, TEMPORAL_CHANNELS, TEMPORAL_STEPS), dtype=torch.float32)
+    dummy_look = torch.zeros((1, LOOKAHEAD_DIM), dtype=torch.float32)
+    torch.onnx.export(
+        net,
+        (dummy_scalars, dummy_env, dummy_look),
+        str(output_path),
+        input_names=["scalars", "envelopes", "lookahead"],
+        output_names=["stem_action"],
+        opset_version=17,
+    )
+    return output_path

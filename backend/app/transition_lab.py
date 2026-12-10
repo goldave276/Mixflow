@@ -771,9 +771,17 @@ def shift(audio: np.ndarray, samples: int) -> np.ndarray:
 
 
 def finalize(mix: np.ndarray, ceiling: float = 0.98) -> np.ndarray:
-    """Réduit seulement si ça dépasse (jamais d'augmentation) : les écarts de volume restent audibles."""
-    peak = float(np.max(np.abs(mix)))
-    return (mix * (ceiling / peak)).astype(np.float32) if peak > ceiling else mix.astype(np.float32)
+    """Limiteur doux au-dessus de 0.88 + plafond strict pour éviter tout clipping."""
+    out = mix.astype(np.float32, copy=True)
+    knee = 0.88
+    peak = float(np.max(np.abs(out)))
+    if peak > knee:
+        headroom = max(1e-4, ceiling - knee)
+        above = np.abs(out) > knee
+        excess = (np.abs(out[above]) - knee) / headroom
+        out[above] = np.sign(out[above]) * (knee + headroom * np.tanh(excess))
+    peak_after = float(np.max(np.abs(out)))
+    return (out * (ceiling / peak_after)).astype(np.float32) if peak_after > ceiling else out
 
 
 def mix_baseline(

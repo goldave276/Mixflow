@@ -19,6 +19,7 @@ from app.transition_lab import (
     PairWindows,
     _find_groove_bar_entry,
     _resolve_adaptive_bars,
+    finalize,
     select_structural_exit_a,
 )
 
@@ -235,6 +236,12 @@ class StemMixTests(unittest.TestCase):
         self.assertIn(chosen, (70.0, 80.0, 90.0))
         self.assertNotEqual(chosen, 60.0)
         self.assertNotEqual(chosen, 100.0)
+
+    def test_finalize_soft_limiter_prevents_clipping_while_preserving_dynamics(self) -> None:
+        hot = np.array([[0.5, 1.3, -1.6], [0.4, -0.92, 1.1]], dtype=np.float32)
+        limited = finalize(hot, ceiling=0.98)
+        self.assertLessEqual(float(np.max(np.abs(limited))), 0.98)
+        self.assertAlmostEqual(float(limited[0, 0]), 0.5, places=5)
 
 
 if __name__ == "__main__":

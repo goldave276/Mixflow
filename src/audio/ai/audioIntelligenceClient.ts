@@ -79,6 +79,7 @@ export interface AudioIntelligencePreviewOptions {
   readonly transitionPlan?: TransitionPlanContract;
   readonly useStems?: boolean;
   readonly intent?: string;
+  readonly outputFormat?: 'wav' | 'opus';
 }
 
 export interface DuelStatus {
@@ -534,6 +535,9 @@ export class AudioIntelligenceClient {
     }
     if (options.intent && options.intent !== 'auto') {
       query.set('intent', options.intent);
+    }
+    if (options.outputFormat) {
+      query.set('output_format', options.outputFormat);
     }
     const request = async (
       sourceA: Blob,
