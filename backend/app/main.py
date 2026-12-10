@@ -171,6 +171,7 @@ async def render_preview_endpoint(
     max_stretch: float = Query(0.08, ge=0.0, le=0.2),
     preference_good_probability: float | None = Query(None, ge=0.0, le=1.0),
     use_stems: bool = Query(False),
+    intent: str = Query("auto"),
     transition_plan: str | None = Form(None),
 ) -> RenderPreviewResponse:
     temp_a: Path | None = None
@@ -200,6 +201,7 @@ async def render_preview_endpoint(
                     output_path,
                     bars,
                     max_stretch,
+                    intent,
                 )
             else:
                 stem_fallback_reason = "Environnement stems indisponible"
@@ -411,6 +413,7 @@ def _try_render_stem_preview(
     output_path: Path,
     bars: int,
     max_stretch: float = 0.08,
+    intent: str = "auto",
 ) -> tuple[PreviewReport | None, str | None]:
     del max_stretch
     try:
@@ -442,6 +445,7 @@ def _try_render_stem_preview(
         originality=0.35,
         recent_signatures=stem_history_tracker.recent(),
         max_repeats=2,
+        intent=intent,
     )
     stem_history_tracker.record(transition_signature(pair, best.action))
     clean = [

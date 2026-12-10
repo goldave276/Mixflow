@@ -15,6 +15,7 @@ import {
 import {
   AUTONOMOUS_DJ_PROMPT,
   RiotCopilotClient,
+  normalizeRiotIntent,
   parseDjBridgeEvent,
   type RiotDjStatus,
   type RiotPairDirective,
@@ -387,12 +388,17 @@ export function App() {
       if (!blobA || !blobB) {
         throw new Error('Audio local indisponible pour le plan IA.');
       }
+      const pairDirective = riotDirectives.find(
+        (d) => d.fromItemId === fromEntry.itemId && d.toItemId === toEntry.itemId
+      );
+      const intent = normalizeRiotIntent(pairDirective);
       const preview = await audioIntelligenceClient.renderPreview(blobA, blobB, {
         fileNameA: fromEntry.asset.fileName,
         fileNameB: toEntry.asset.fileName,
         bars: 20,
         maxStretch: 0.08,
         useStems: true,
+        intent,
         signal,
       });
       const hasStemsBridge =
@@ -413,7 +419,7 @@ export function App() {
           : null,
       };
     },
-    [audioIntelligenceClient]
+    [audioIntelligenceClient, riotDirectives]
   );
 
   useEffect(() => {

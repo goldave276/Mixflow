@@ -165,8 +165,29 @@ export function parseRiotCurateResponse(
 
 type FetchFunction = typeof fetch;
 
+export type RiotTransitionIntent =
+  | 'auto'
+  | 'keep_momentum'
+  | 'build_peak'
+  | 'breathe_contrast'
+  | 'surprise_switch';
+
+/** Traduit une directive RIOT en intention artistique sans brider l'exécution PyTorch. */
+export function normalizeRiotIntent(
+  directive: Pick<RiotPairDirective, 'mood' | 'forceSafe'> | undefined
+): RiotTransitionIntent {
+  if (!directive) return 'auto';
+  if (directive.forceSafe) return 'breathe_contrast';
+  const mood = directive.mood.trim().toLowerCase();
+  if (/peak|lift|club|hype|energy|drop|mont/.test(mood)) return 'build_peak';
+  if (/chill|breath|safe|soft|calme|respir|down/.test(mood)) return 'breathe_contrast';
+  if (/surprise|switch|break|rupture|bold|innov/.test(mood)) return 'surprise_switch';
+  if (/flow|momentum|blend|smooth|continu/.test(mood)) return 'keep_momentum';
+  return 'auto';
+}
+
 export const AUTONOMOUS_DJ_PROMPT =
-  'Organise ce set automatiquement comme un vrai DJ pro : continuité BPM, compatibilité harmonique Camelot, montée d’énergie naturelle et zéro clash vocal.';
+  'Organise ce set en vagues d’énergie comme un directeur artistique : continuité BPM, compatibilité Camelot, contraste entre moments forts et respirations, et indique une intention (mood) par paire sans imposer de technique rigide.';
 
 export interface RiotCurateOptions {
   readonly keepOrder?: boolean;

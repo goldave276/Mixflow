@@ -298,6 +298,22 @@ class SelfPlayTests(unittest.TestCase):
         )
         self.assertEqual(bars, 48)
 
+    def test_search_accepts_riot_intent_without_bypassing_critic(self) -> None:
+        pair = _pair()
+        stems_a, stems_b = _stems(pair, 13)
+        critic = TransitionCritic()
+        best, ranked = search_best_transition(
+            pair,
+            stems_a,
+            stems_b,
+            critic,
+            n_candidates=8,
+            seed=4,
+            intent="build_peak",
+        )
+        self.assertEqual(len(ranked), 8)
+        self.assertEqual(best.action, best.action.clamped())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   RiotCopilotClient,
+  normalizeRiotIntent,
   parseDjBridgeEvent,
   parseRiotCurateResponse,
 } from '../ai/riotClient';
@@ -86,5 +87,15 @@ describe('riotClient', () => {
     );
     const secondCallInit = fetchMock.mock.calls[1]?.[1] as RequestInit | undefined;
     expect(JSON.parse(String(secondCallInit?.body))).toMatchObject({ keepOrder: true });
+  });
+
+  it('normalise les directives RIOT en intention artistique sans verrouiller la technique', () => {
+    expect(normalizeRiotIntent(undefined)).toBe('auto');
+    expect(normalizeRiotIntent({ mood: 'club', forceSafe: true })).toBe('breathe_contrast');
+    expect(normalizeRiotIntent({ mood: 'club montée peak', forceSafe: false })).toBe('build_peak');
+    expect(normalizeRiotIntent({ mood: 'rupture surprise', forceSafe: false })).toBe(
+      'surprise_switch'
+    );
+    expect(normalizeRiotIntent({ mood: 'smooth flow', forceSafe: false })).toBe('keep_momentum');
   });
 });

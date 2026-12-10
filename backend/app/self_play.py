@@ -440,6 +440,7 @@ def search_best_transition(
     recent_signatures: Sequence[str] | None = None,
     max_repeats: int = 2,
     lookahead_c: Sequence[float] | None = None,
+    intent: str = "auto",
 ) -> tuple[CandidateResult, list[CandidateResult]]:
     """Explore des variations autour de la Policy et garde le meilleur résultat."""
     pair_features = extract_pair_features(pair, stems_a, stems_b)
@@ -465,7 +466,10 @@ def search_best_transition(
         anchor_vec[7] = max(anchor_vec[7], 6.5)
 
     noise_scales = np.asarray([0.15, 1.5, 0.15, 1.2, 0.25, 0.25, 0.25, 1.6], dtype=np.float64)
-    explore_mult = 1.0 + max(0.0, float(originality)) * 0.6
+    effective_originality = float(originality)
+    if intent in ("build_peak", "surprise_switch"):
+        effective_originality = max(effective_originality, 0.55)
+    explore_mult = 1.0 + max(0.0, effective_originality) * 0.6
     low_bounds = np.asarray([0.25, 4.0, 0.25, 2.0, 0.25, 0.125, 0.0, 2.0], dtype=np.float64)
     high_bounds = np.asarray([0.75, 8.0, 0.75, 6.0, 1.0, 1.0, 0.875, 10.0], dtype=np.float64)
 
@@ -493,7 +497,7 @@ def search_best_transition(
         )
         actions.append(StemAction.from_vector(ref_vec))
     for idx in range(max(0, n_candidates - len(actions))):
-        if originality > 0.0 and idx % 3 == 2:
+        if effective_originality > 0.0 and idx % 3 == 2:
             # Exploration créative en gardant les échanges drums/basse groupés (sans trou rythmique).
             sample = rng.uniform(low_bounds, high_bounds)
             sample[0] = float(np.clip(sample[0], 0.35, 0.68))
@@ -515,7 +519,7 @@ def search_best_transition(
                 scale = noise_scales * explore_mult
             sample = base + rng.normal(0.0, scale)
         act = StemAction.from_vector(sample)
-        if originality > 0.0 and idx % 2 == 1:
+        if effective_originality > 0.0 and idx % 2 == 1:
             fx_mode = idx % 4
             act = StemAction(
                 drums_swap_pos=act.drums_swap_pos,
@@ -538,27 +542,36 @@ def search_best_transition(
         evaluate_candidate(pair, stems_a, stems_b, act, critic, taste_model, harmony_score=harmony_score)
         for act in actions
     ]
+    def _intent_bonus(item: CandidateResult) -> float:
+        # Bonus léger d'intention RIOT ; ne contourne jamais les pénalités du Critic.
+        if intent == "breathe_contrast":
+            breathing = item.action.b_vocal_in_pos - item.action.a_vocal_out_pos
+            return 0.025 if (breathing >= 0.18 or item.action.a_echo_throw >= 0.35) else 0.0
+        if intent == "build_peak":
+            return 0.020 if (item.action.a_hpf_sweep >= 0.35 or item.action.b_lpf_intro >= 0.35) else 0.0
+        if intent == "surprise_switch":
+            return 0.025 if (item.action.loop_a_beats >= 2.0 or item.action.a_echo_throw >= 0.35) else 0.0
+        return 0.0
+
     history = list(recent_signatures or ())
-    if history:
-        counts: dict[str, int] = {}
-        for sig in history:
-            counts[sig] = counts.get(sig, 0) + 1
-        unblocked = [
-            item for item in evaluated
-            if counts.get(transition_signature(pair, item.action), 0) < max_repeats
-        ]
-        pool = unblocked if unblocked else evaluated
-        pool.sort(
-            key=lambda item: (
-                item.total_score
-                + (0.035 if counts.get(transition_signature(pair, item.action), 0) == 0 else 0.0)
-            ),
-            reverse=True,
-        )
-        evaluated.sort(key=lambda item: item.total_score, reverse=True)
-        return pool[0], evaluated
+    counts: dict[str, int] = {}
+    for sig in history:
+        counts[sig] = counts.get(sig, 0) + 1
+    unblocked = [
+        item for item in evaluated
+        if counts.get(transition_signature(pair, item.action), 0) < max_repeats
+    ]
+    pool = unblocked if unblocked else evaluated
+    pool.sort(
+        key=lambda item: (
+            item.total_score
+            + _intent_bonus(item)
+            + (0.035 if history and counts.get(transition_signature(pair, item.action), 0) == 0 else 0.0)
+        ),
+        reverse=True,
+    )
     evaluated.sort(key=lambda item: item.total_score, reverse=True)
-    return evaluated[0], evaluated
+    return pool[0], evaluated
 
 
 def append_jsonl(path: Path, record: dict[str, Any]) -> None:

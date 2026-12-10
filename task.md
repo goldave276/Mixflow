@@ -108,7 +108,7 @@ Ce fichier est le contrat de travail du projet. Toute nouvelle modification doit
   - *Étage 1 (Radar de points de cue)* : analyse structurelle complète de `A` et `B` (+ lookahead `C`) pour choisir librement `(t_sortie_A, t_entrée_B)` là où le rythme et le climax l’exigent.
   - *Étage 2 (Chorégraphe temporel sur stems)* : réseau temporel sur les enveloppes de stems, durée libre (de 4 temps jusqu’à 128+ temps / 40–60 s+) et export **ONNX** pour inférence CPU rapide en production.
 - [x] **12A — Innovation & Anti-répétition stricte** : enrichir `StemAction` (`stem_mix.py`) avec des primitives créatives (`loop_beats`, `filter_sweep`, `echo_throw`, `tempo_ramp`), activer le masquage dur empêchant de rejouer plus de **2 fois** la même signature de transition dans une session, et aligner le modèle de goût via Self-Play + Duels A/B.
-- [ ] **12A — Répartition propre RIOT ↔ PyTorch** : cantonner RIOT (`riotClient.ts`) au rôle de Directeur Artistique asynchrone (Auto-Queue en vagues d’énergie + intention/mood par paire), avec droit de veto technique et exécution 100 % autonome côté PyTorch/DSP (sans blocage si RIOT est hors-ligne).
+- [x] **12A — Répartition propre RIOT ↔ PyTorch** : cantonner RIOT (`riotClient.ts`) au rôle de Directeur Artistique asynchrone (Auto-Queue en vagues d’énergie + intention/mood par paire), avec droit de veto technique et exécution 100 % autonome côté PyTorch/DSP (sans blocage si RIOT est hors-ligne).
 - [ ] **12B — Rapidité & Déploiement en ligne (PWA → Serveur)** :
   - Découpage côté client des seules fenêtres utiles avant upload au lieu des morceaux complets.
   - Encodage des ponts pré-rendus en **Opus / AAC** (au lieu de `.wav` brut) + normalisation LUFS / limiteur master doux.

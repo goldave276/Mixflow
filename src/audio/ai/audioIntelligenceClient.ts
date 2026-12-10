@@ -78,6 +78,7 @@ export interface AudioIntelligencePreviewOptions {
   readonly preferenceGoodProbability?: number;
   readonly transitionPlan?: TransitionPlanContract;
   readonly useStems?: boolean;
+  readonly intent?: string;
 }
 
 export interface DuelStatus {
@@ -530,6 +531,9 @@ export class AudioIntelligenceClient {
     }
     if (options.useStems) {
       query.set('use_stems', 'true');
+    }
+    if (options.intent && options.intent !== 'auto') {
+      query.set('intent', options.intent);
     }
     const request = async (
       sourceA: Blob,
