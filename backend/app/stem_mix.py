@@ -77,6 +77,18 @@ class StemAction:
             dtype=np.float64,
         )
 
+    def to_full_vector(self) -> np.ndarray:
+        return np.asarray(
+            [
+                *self.to_vector().tolist(),
+                self.a_hpf_sweep,
+                self.a_echo_throw,
+                self.b_lpf_intro,
+                self.loop_a_beats,
+            ],
+            dtype=np.float64,
+        )
+
     @staticmethod
     def from_vector(values: np.ndarray | list[float]) -> "StemAction":
         arr = np.asarray(values, dtype=np.float64).reshape(-1)

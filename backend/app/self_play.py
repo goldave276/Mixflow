@@ -302,7 +302,13 @@ class StemPolicyModel:
             self.net = None
             return False
         x = np.asarray([e["pair_features"] for e in experiences], dtype=np.float32)
-        y = np.asarray([e["action"] for e in experiences], dtype=np.float32)
+        action_rows: list[list[float]] = []
+        for e in experiences:
+            act_row = [float(v) for v in e["action"]]
+            if len(act_row) == 8:
+                act_row.extend([0.0, 0.0, 0.0, 0.0])
+            action_rows.append(act_row[:12])
+        y = np.asarray(action_rows, dtype=np.float32)
         weights = np.asarray(
             [max(0.1, float(e.get("score", 0.5))) for e in experiences],
             dtype=np.float32,
@@ -555,7 +561,7 @@ def search_best_transition(
             sample = base + rng.normal(0.0, scale)
         act = StemAction.from_vector(sample)
         if effective_originality > 0.0 and idx % 2 == 1:
-            fx_mode = idx % 4
+            # Exploration libre sur les 4 outils FX (sweep, echo, LPF, loop) + relais rythmique tôt/tard.
             act = StemAction(
                 drums_swap_pos=act.drums_swap_pos,
                 drums_swap_width=act.drums_swap_width,
@@ -565,10 +571,10 @@ def search_best_transition(
                 a_vocal_out_pos=act.a_vocal_out_pos,
                 b_vocal_in_pos=act.b_vocal_in_pos,
                 vocal_ramp_beats=act.vocal_ramp_beats,
-                a_hpf_sweep=float(rng.uniform(0.45, 0.85)) if fx_mode == 1 else 0.0,
-                a_echo_throw=float(rng.uniform(0.40, 0.75)) if fx_mode == 3 else 0.0,
-                b_lpf_intro=float(rng.uniform(0.45, 0.85)) if fx_mode == 1 else 0.0,
-                loop_a_beats=2.0 if (fx_mode == 3 and pair.trans_beats >= 32) else 0.0,
+                a_hpf_sweep=float(rng.uniform(0.55, 0.95)) if rng.random() < 0.6 else 0.0,
+                a_echo_throw=float(rng.uniform(0.55, 0.95)) if rng.random() < 0.6 else 0.0,
+                b_lpf_intro=float(rng.uniform(0.55, 0.95)) if rng.random() < 0.55 else 0.0,
+                loop_a_beats=float(rng.choice((0.0, 2.0, 4.0))) if pair.trans_beats >= 24 else 0.0,
             ).clamped()
         actions.append(act)
     actions = actions[: max(1, n_candidates)]
@@ -670,7 +676,7 @@ def record_experience(
         "recorded_at": datetime.now(timezone.utc).isoformat(),
         "pair": pair_label,
         "pair_features": pair_features,
-        "action": [round(float(v), 5) for v in best.action.to_vector()],
+        "action": [round(float(v), 5) for v in best.action.to_full_vector()],
         "score": round(best.total_score, 5),
         "vocal_overlap": round(best.plan.vocal_overlap, 5),
         "critic_overall": round(best.report.overall, 5),

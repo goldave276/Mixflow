@@ -661,3 +661,8 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 
 - **Protection contre la dérive rythmique ([self_play.py](file:///F:/projet/music/backend/app/self_play.py), [main.py](file:///F:/projet/music/backend/app/main.py))** : renforcement de la pénalité quand `rhythm < 0.30`, ajout systématique d’un candidat « relais batterie serré » (`drums_swap_width=2.0`, `bass_swap_width=2.0`) dans `search_best_transition`, et repli automatique vers `8` mesures propres dans `_try_render_stem_preview` et `_generate_duel_sync` si une fenêtre longue (`>= 48` temps) garde `rhythm < 0.45`.
 - **Vérification** : [test_self_play.py](file:///F:/projet/music/backend/tests/test_self_play.py) (+1 test) et backend `unittest` (**46 tests OK**).
+
+### 10/12/2026 (Suite 52) — Cerveau PyTorch à 12 outils complets (stems + FX libres)
+
+- **12 sorties directement pilotées par PyTorch ([stem_policy_nn.py](file:///F:/projet/music/backend/app/stem_policy_nn.py), [stem_mix.py](file:///F:/projet/music/backend/app/stem_mix.py), [self_play.py](file:///F:/projet/music/backend/app/self_play.py))** : passage de `ACTION_DIM=8` à `ACTION_DIM=12` intégrant les 4 primitives FX (`a_hpf_sweep`, `a_echo_throw`, `b_lpf_intro`, `loop_a_beats`) dans la sortie de `StemPolicyNet`, `to_full_vector()`, et `record_experience` (avec rétro-compatibilité 8→12 dans `fit`), ainsi qu’une exploration large et libre sur tout le spectre des 12 outils dans `search_best_transition`.
+- **Vérification** : [test_self_play.py](file:///F:/projet/music/backend/tests/test_self_play.py) (+1 test) et backend `unittest` (**47 tests OK**).

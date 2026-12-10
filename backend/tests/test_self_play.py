@@ -341,6 +341,18 @@ class SelfPlayTests(unittest.TestCase):
         self.assertEqual(len(ranked), 6)
         self.assertEqual(best.action, best.action.clamped())
 
+    def test_stem_action_full_vector_roundtrips_all_12_tools(self) -> None:
+        raw = StemAction(
+            drums_swap_pos=0.42,
+            a_hpf_sweep=0.85,
+            a_echo_throw=0.72,
+            b_lpf_intro=0.65,
+            loop_a_beats=4.0,
+        ).clamped()
+        vec12 = raw.to_full_vector()
+        self.assertEqual(vec12.size, 12)
+        self.assertEqual(StemAction.from_vector(vec12), raw)
+
 
 if __name__ == "__main__":
     unittest.main()

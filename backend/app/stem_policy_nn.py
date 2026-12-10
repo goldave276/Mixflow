@@ -26,11 +26,17 @@ TEMPORAL_STEPS = 32
 TEMPORAL_CHANNELS = 8  # 4 stems A + 4 stems B
 PAIR_SCALAR_DIM = 10
 LOOKAHEAD_DIM = 4
-ACTION_DIM = 8
+ACTION_DIM = 12
 
-# Bornes exactes alignées sur `StemAction.clamped()`.
-ACTION_LOW = np.asarray([0.25, 4.0, 0.25, 2.0, 0.25, 0.125, 0.0, 2.0], dtype=np.float32)
-ACTION_HIGH = np.asarray([0.75, 8.0, 0.75, 6.0, 1.0, 1.0, 0.875, 10.0], dtype=np.float32)
+# Bornes exactes alignées sur `StemAction.clamped()` (8 base + 4 outils FX créatifs).
+ACTION_LOW = np.asarray(
+    [0.25, 4.0, 0.25, 2.0, 0.25, 0.125, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0],
+    dtype=np.float32,
+)
+ACTION_HIGH = np.asarray(
+    [0.75, 8.0, 0.75, 6.0, 1.0, 1.0, 0.875, 10.0, 1.0, 1.0, 1.0, 4.0],
+    dtype=np.float32,
+)
 
 
 def extract_temporal_envelopes(
