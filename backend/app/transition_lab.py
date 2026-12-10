@@ -496,6 +496,42 @@ def _probe_duration(path: Path) -> float | None:
         return None
 
 
+def select_structural_exit_a(
+    candidates_a: list[tuple[float, float, float, float]],
+    peak_a: float,
+) -> float:
+    """Radar Étage 1 : choisit la sortie de A la plus judicieuse sans couper avant un climax."""
+    if not candidates_a:
+        raise LabError("Aucune sortie valide trouvée dans A")
+    best_pos = candidates_a[-1][0]
+    best_score = -1e9
+    total = len(candidates_a)
+    for idx, (cand_pos, rms_early, rms_late, rms_end) in enumerate(candidates_a):
+        if rms_early < 0.45 * peak_a:
+            continue
+        future_peaks = [c[1] for c in candidates_a[idx + 1 : idx + 4]]
+        upcoming_climax = max(future_peaks) if future_peaks else 0.0
+        # Pénaliser si un gros climax arrive juste après la coupe.
+        climax_penalty = max(0.0, (upcoming_climax - rms_early * 1.15) / max(peak_a, 1e-6)) * 0.85
+        # Favoriser les zones avec corps et clarté dans le dernier tiers utile sans outro morte.
+        progress_bonus = 0.18 * (idx / max(1, total - 1))
+        energetic = (
+            rms_early >= 0.58 * peak_a
+            and rms_late >= max(0.38 * peak_a, 0.65 * rms_early)
+            and rms_end >= max(0.35 * peak_a, 0.55 * rms_early)
+        )
+        score = (
+            (rms_early + 0.7 * rms_late + 0.5 * rms_end) / max(peak_a, 1e-6)
+            + (0.35 if energetic else 0.0)
+            + progress_bonus
+            - climax_penalty
+        )
+        if score > best_score:
+            best_score = score
+            best_pos = cand_pos
+    return best_pos
+
+
 def prepare_pair(
     path_a: Path,
     path_b: Path,
@@ -593,40 +629,7 @@ def prepare_pair(
     if not candidates_a:
         raise LabError("Aucune sortie valide trouvée dans A")
     peak_a = max(early for _, early, _, _ in candidates_a)
-    exit_sec = candidates_a[-1][0]
-    found_energetic = False
-    for cand_pos, rms_early, rms_late, rms_end in reversed(candidates_a):
-        if (
-            rms_early >= 0.58 * peak_a
-            and rms_late >= max(0.38 * peak_a, 0.65 * rms_early)
-            and rms_end >= max(0.35 * peak_a, 0.55 * rms_early)
-        ):
-            exit_sec = cand_pos
-            found_energetic = True
-            break
-    if not found_energetic:
-        for cand_pos, rms_early, rms_late, rms_end in reversed(candidates_a):
-            if rms_early >= 0.58 * peak_a and rms_late >= 0.38 * peak_a and rms_end >= 0.35 * peak_a:
-                exit_sec = cand_pos
-                found_energetic = True
-                break
-    if not found_energetic:
-        for cand_pos, rms_early, rms_late, _ in reversed(candidates_a):
-            if rms_early >= 0.62 * peak_a and rms_late >= 0.42 * peak_a:
-                exit_sec = cand_pos
-                found_energetic = True
-                break
-    if not found_energetic:
-        for cand_pos, rms_early, _, _ in reversed(candidates_a):
-            if rms_early >= 0.62 * peak_a:
-                exit_sec = cand_pos
-                found_energetic = True
-                break
-    if not found_energetic:
-        for cand_pos, rms_early, _, _ in reversed(candidates_a):
-            if rms_early >= 0.45 * peak_a:
-                exit_sec = cand_pos
-                break
+    exit_sec = select_structural_exit_a(candidates_a, peak_a)
     period_a, exit_sec = _relock_local_grid(
         mono_a_tail,
         exit_sec,

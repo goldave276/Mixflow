@@ -391,7 +391,18 @@ def transition_signature(pair: PairWindows, action: StemAction) -> str:
         vocal_style = "vocal_carry"
     else:
         vocal_style = "call_response"
-    return f"{dur_bucket}:{rhythm_lead}:{vocal_style}"
+
+    if action.loop_a_beats >= 2.0:
+        fx_style = f"loop{int(action.loop_a_beats)}"
+    elif action.a_echo_throw >= 0.35:
+        fx_style = "echo_throw"
+    elif action.a_hpf_sweep >= 0.35:
+        fx_style = "hpf_sweep"
+    elif action.b_lpf_intro >= 0.35:
+        fx_style = "lpf_intro"
+    else:
+        fx_style = "clean"
+    return f"{dur_bucket}:{rhythm_lead}:{vocal_style}:{fx_style}"
 
 
 class TransitionHistoryTracker:
@@ -503,7 +514,24 @@ def search_best_transition(
                 base = center_vec
                 scale = noise_scales * explore_mult
             sample = base + rng.normal(0.0, scale)
-        actions.append(StemAction.from_vector(sample))
+        act = StemAction.from_vector(sample)
+        if originality > 0.0 and idx % 2 == 1:
+            fx_mode = idx % 4
+            act = StemAction(
+                drums_swap_pos=act.drums_swap_pos,
+                drums_swap_width=act.drums_swap_width,
+                bass_swap_pos=act.bass_swap_pos,
+                bass_swap_width=act.bass_swap_width,
+                other_overlap=act.other_overlap,
+                a_vocal_out_pos=act.a_vocal_out_pos,
+                b_vocal_in_pos=act.b_vocal_in_pos,
+                vocal_ramp_beats=act.vocal_ramp_beats,
+                a_hpf_sweep=float(rng.uniform(0.45, 0.85)) if fx_mode == 1 else 0.0,
+                a_echo_throw=float(rng.uniform(0.40, 0.75)) if fx_mode == 3 else 0.0,
+                b_lpf_intro=float(rng.uniform(0.45, 0.85)) if fx_mode == 1 else 0.0,
+                loop_a_beats=2.0 if (fx_mode == 3 and pair.trans_beats >= 32) else 0.0,
+            ).clamped()
+        actions.append(act)
     actions = actions[: max(1, n_candidates)]
 
     evaluated = [

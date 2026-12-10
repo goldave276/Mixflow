@@ -14,7 +14,13 @@ from app.stem_mix import (
     vocal_boundary_cost,
 )
 from app.stems import STEM_NAMES
-from app.transition_lab import BEAT_TRACK_SR, PairWindows, _find_groove_bar_entry, _resolve_adaptive_bars
+from app.transition_lab import (
+    BEAT_TRACK_SR,
+    PairWindows,
+    _find_groove_bar_entry,
+    _resolve_adaptive_bars,
+    select_structural_exit_a,
+)
 
 SR = 8000
 
@@ -196,6 +202,39 @@ class StemMixTests(unittest.TestCase):
         bass_overlap = float(np.mean(plan.gains_a["bass"][sl] * plan.gains_b["bass"][sl]))
         self.assertLess(drums_overlap, 0.01)
         self.assertLess(bass_overlap, 0.01)
+
+    def test_creative_fx_primitives_preserve_headroom_and_modify_mix(self) -> None:
+        pair = _pair()
+        stems_a, stems_b = _stems(pair, 23)
+        clean_plan = build_stem_plan(pair, stems_a, stems_b, StemAction())
+        fx_action = StemAction(
+            a_hpf_sweep=0.8,
+            a_echo_throw=0.7,
+            b_lpf_intro=0.75,
+            loop_a_beats=2.0,
+        ).clamped()
+        self.assertEqual(fx_action.loop_a_beats, 2.0)
+        fx_plan = build_stem_plan(pair, stems_a, stems_b, fx_action)
+        clean_mix = mix_stems(stems_a, stems_b, clean_plan)
+        fx_mix = mix_stems(stems_a, stems_b, fx_plan)
+        self.assertTrue(np.all(np.isfinite(fx_mix)))
+        self.assertLessEqual(float(np.max(np.abs(fx_mix))), 0.99)
+        self.assertGreater(float(np.mean(np.abs(fx_mix - clean_mix))), 1e-4)
+
+    def test_structural_exit_radar_avoids_cutting_before_upcoming_climax(self) -> None:
+        # Fenêtre 1 (pos 60) : énergie moyenne juste avant un gros climax (pos 70..80).
+        # Fenêtre 2 (pos 90) : sortie après climax, avant une outro morte (pos 100).
+        candidates = [
+            (60.0, 0.55, 0.55, 0.50),
+            (70.0, 1.00, 0.95, 0.85),
+            (80.0, 0.92, 0.88, 0.78),
+            (90.0, 0.82, 0.75, 0.68),
+            (100.0, 0.25, 0.20, 0.15),
+        ]
+        chosen = select_structural_exit_a(candidates, peak_a=1.0)
+        self.assertIn(chosen, (70.0, 80.0, 90.0))
+        self.assertNotEqual(chosen, 60.0)
+        self.assertNotEqual(chosen, 100.0)
 
 
 if __name__ == "__main__":

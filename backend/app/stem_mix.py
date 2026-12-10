@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.signal import butter, sosfilt
 
 from .stems import STEM_NAMES
 from .transition_lab import PairWindows, finalize, ramp
@@ -33,8 +34,19 @@ class StemAction:
     a_vocal_out_pos: float = 0.625
     b_vocal_in_pos: float = 0.375
     vocal_ramp_beats: float = VOCAL_RAMP_BEATS
+    a_hpf_sweep: float = 0.0
+    a_echo_throw: float = 0.0
+    b_lpf_intro: float = 0.0
+    loop_a_beats: float = 0.0
 
     def clamped(self) -> "StemAction":
+        raw_loop = float(self.loop_a_beats)
+        if raw_loop >= 3.0:
+            snapped_loop = 4.0
+        elif raw_loop >= 1.0:
+            snapped_loop = 2.0
+        else:
+            snapped_loop = 0.0
         return StemAction(
             drums_swap_pos=float(np.clip(self.drums_swap_pos, 0.25, 0.75)),
             drums_swap_width=float(np.clip(self.drums_swap_width, 4.0, 8.0)),
@@ -44,6 +56,10 @@ class StemAction:
             a_vocal_out_pos=float(np.clip(self.a_vocal_out_pos, 0.125, 1.0)),
             b_vocal_in_pos=float(np.clip(self.b_vocal_in_pos, 0.0, 0.875)),
             vocal_ramp_beats=float(np.clip(self.vocal_ramp_beats, 2.0, 10.0)),
+            a_hpf_sweep=float(np.clip(self.a_hpf_sweep, 0.0, 1.0)),
+            a_echo_throw=float(np.clip(self.a_echo_throw, 0.0, 1.0)),
+            b_lpf_intro=float(np.clip(self.b_lpf_intro, 0.0, 1.0)),
+            loop_a_beats=snapped_loop,
         )
 
     def to_vector(self) -> np.ndarray:
@@ -64,8 +80,8 @@ class StemAction:
     @staticmethod
     def from_vector(values: np.ndarray | list[float]) -> "StemAction":
         arr = np.asarray(values, dtype=np.float64).reshape(-1)
-        if arr.size != 8:
-            raise ValueError(f"StemAction attend 8 valeurs, reçu {arr.size}")
+        if arr.size not in (8, 12):
+            raise ValueError(f"StemAction attend 8 ou 12 valeurs, reçu {arr.size}")
         return StemAction(*[float(v) for v in arr]).clamped()
 
 
@@ -77,6 +93,14 @@ class StemPlan:
     b_vocal_in_beat: float
     vocal_overlap: float
     vocal_boundary_cost: float = 0.0
+    a_hpf_sweep: float = 0.0
+    a_echo_throw: float = 0.0
+    b_lpf_intro: float = 0.0
+    loop_a_beats: float = 0.0
+    sr: int = 44100
+    period_a: float = 0.5
+    lead_n: int = 0
+    trans_n: int = 0
 
 
 def _beats_to_ramp(pair: PairWindows, start_beat: float, end_beat: float) -> np.ndarray:
@@ -305,6 +329,14 @@ def build_stem_plan(
         b_vocal_in_beat=b_in,
         vocal_overlap=overlap,
         vocal_boundary_cost=boundary_cost,
+        a_hpf_sweep=act.a_hpf_sweep,
+        a_echo_throw=act.a_echo_throw,
+        b_lpf_intro=act.b_lpf_intro,
+        loop_a_beats=act.loop_a_beats,
+        sr=pair.sr,
+        period_a=pair.period_a,
+        lead_n=pair.lead_n,
+        trans_n=pair.trans_n,
     )
 
 
@@ -353,14 +385,118 @@ def plan_stem_transition(
     return build_stem_plan(pair, stems_a, stems_b, action)
 
 
+def _apply_progressive_filter(
+    signal: np.ndarray,
+    sr: int,
+    cutoff_hz: float,
+    btype: str,
+    blend_curve: np.ndarray,
+) -> np.ndarray:
+    """Fait glisser progressivement un signal brut vers sa version filtrée (HPF/LPF)."""
+    nyquist = 0.5 * sr
+    safe_cutoff = float(np.clip(cutoff_hz, 40.0, nyquist * 0.85))
+    sos = butter(2, safe_cutoff, btype=btype, fs=sr, output="sos")
+    filtered = sosfilt(sos, signal, axis=1).astype(np.float32)
+    wet = np.clip(blend_curve, 0.0, 1.0).astype(np.float32)
+    return signal * (1.0 - wet) + filtered * wet
+
+
+def _apply_echo_throw(
+    vocals: np.ndarray,
+    gain_curve: np.ndarray,
+    sr: int,
+    period_sec: float,
+    trigger_sample: int,
+    amount: float,
+) -> np.ndarray:
+    """Ajoute une queue d'écho synchronisée au tempo (1/2 temps) sur la sortie vocale."""
+    if amount <= 0.05 or trigger_sample <= 0 or trigger_sample >= vocals.shape[1]:
+        return vocals * gain_curve
+    delay_n = max(1, int(round(0.5 * period_sec * sr)))
+    win_n = min(trigger_sample, max(1, int(round(2.0 * period_sec * sr))))
+    slice_start = max(0, trigger_sample - win_n)
+    dry_source = vocals[:, slice_start:trigger_sample] * gain_curve[slice_start:trigger_sample]
+    out = vocals * gain_curve
+    total_n = out.shape[1]
+    for tap, decay in enumerate((0.45, 0.24, 0.12), start=1):
+        dst_start = slice_start + tap * delay_n
+        if dst_start >= total_n:
+            break
+        dst_end = min(total_n, dst_start + dry_source.shape[1])
+        copy_n = dst_end - dst_start
+        out[:, dst_start:dst_end] += dry_source[:, :copy_n] * (amount * decay)
+    return out
+
+
+def _apply_tail_loop(
+    signal: np.ndarray,
+    sr: int,
+    period_sec: float,
+    start_sample: int,
+    end_sample: int,
+    loop_beats: float,
+) -> np.ndarray:
+    """Répète proprement une boucle de `loop_beats` temps sur la queue de sortie."""
+    if loop_beats < 1.0 or start_sample <= 0:
+        return signal
+    loop_n = max(1, int(round(loop_beats * period_sec * sr)))
+    src_start = max(0, start_sample - loop_n)
+    src_end = min(signal.shape[1], src_start + loop_n)
+    motif = signal[:, src_start:src_end]
+    if motif.shape[1] < 64:
+        return signal
+    out = signal.copy()
+    cursor = start_sample
+    limit = min(signal.shape[1], end_sample)
+    while cursor < limit:
+        chunk = min(motif.shape[1], limit - cursor)
+        out[:, cursor : cursor + chunk] = motif[:, :chunk]
+        cursor += chunk
+    return out
+
+
 def mix_stems(
     stems_a: dict[str, np.ndarray],
     stems_b: dict[str, np.ndarray],
     plan: StemPlan,
 ) -> np.ndarray:
+    total_n = stems_a[STEM_NAMES[0]].shape[1]
     mix = np.zeros_like(stems_a[STEM_NAMES[0]])
-    for name in STEM_NAMES:
-        mix += stems_a[name] * plan.gains_a[name] + stems_b[name] * plan.gains_b[name]
+
+    a_other = stems_a["other"]
+    a_drums = stems_a["drums"]
+    if plan.loop_a_beats >= 1.0 and plan.trans_n > 0:
+        loop_start = min(total_n - 1, plan.lead_n + int(round(0.60 * plan.trans_n)))
+        loop_end = min(total_n, plan.lead_n + plan.trans_n)
+        a_drums = _apply_tail_loop(a_drums, plan.sr, plan.period_a, loop_start, loop_end, plan.loop_a_beats)
+        a_other = _apply_tail_loop(a_other, plan.sr, plan.period_a, loop_start, loop_end, plan.loop_a_beats)
+
+    if plan.a_hpf_sweep > 0.05 and plan.trans_n > 0:
+        sweep_a = ramp(total_n, plan.lead_n + int(0.35 * plan.trans_n), plan.lead_n + plan.trans_n) * plan.a_hpf_sweep
+        a_other = _apply_progressive_filter(a_other, plan.sr, 650.0, "high", sweep_a)
+        a_drums = _apply_progressive_filter(a_drums, plan.sr, 420.0, "high", sweep_a * 0.75)
+
+    b_other = stems_b["other"]
+    b_drums = stems_b["drums"]
+    if plan.b_lpf_intro > 0.05 and plan.trans_n > 0:
+        open_b = (1.0 - ramp(total_n, plan.lead_n, plan.lead_n + int(0.45 * plan.trans_n))) * plan.b_lpf_intro
+        b_other = _apply_progressive_filter(b_other, plan.sr, 950.0, "low", open_b)
+        b_drums = _apply_progressive_filter(b_drums, plan.sr, 1200.0, "low", open_b * 0.7)
+
+    voc_a_trigger = plan.lead_n + int(round(plan.a_vocal_out_beat * plan.period_a * plan.sr))
+    voc_a_out = _apply_echo_throw(
+        stems_a["vocals"],
+        plan.gains_a["vocals"],
+        plan.sr,
+        plan.period_a,
+        voc_a_trigger,
+        plan.a_echo_throw,
+    )
+
+    mix += a_drums * plan.gains_a["drums"] + b_drums * plan.gains_b["drums"]
+    mix += stems_a["bass"] * plan.gains_a["bass"] + stems_b["bass"] * plan.gains_b["bass"]
+    mix += a_other * plan.gains_a["other"] + b_other * plan.gains_b["other"]
+    mix += voc_a_out + stems_b["vocals"] * plan.gains_b["vocals"]
     return finalize(mix)
 
 
