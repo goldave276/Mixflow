@@ -492,7 +492,7 @@ def _try_render_stem_preview(
         critic,
         policy=policy,
         taste_model=taste,
-        n_candidates=12,
+        n_candidates=6,
         originality=0.35,
         recent_signatures=stem_history_tracker.recent(),
         max_repeats=2,

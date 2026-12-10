@@ -189,6 +189,9 @@ export function App() {
   const [riotCurating, setRiotCurating] = useState<boolean>(false);
   const [riotRationale, setRiotRationale] = useState<string | null>(null);
   const [riotDirectives, setRiotDirectives] = useState<readonly RiotPairDirective[]>([]);
+  const riotDirectivesRef = useRef<readonly RiotPairDirective[]>([]);
+  riotDirectivesRef.current = riotDirectives;
+  const lookaheadControllerRef = useRef<{ key: string; controller: AbortController } | null>(null);
   const [importingOnlineKey, setImportingOnlineKey] = useState<string | null>(null);
   const [showTutorial, setShowTutorial] = useState<boolean>(false);
   const [autoOrderEnabled, setAutoOrderEnabled] = useState<boolean>(
@@ -388,7 +391,7 @@ export function App() {
       if (!blobA || !blobB) {
         throw new Error('Audio local indisponible pour le plan IA.');
       }
-      const pairDirective = riotDirectives.find(
+      const pairDirective = riotDirectivesRef.current.find(
         (d) => d.fromItemId === fromEntry.itemId && d.toItemId === toEntry.itemId
       );
       const intent = normalizeRiotIntent(pairDirective);
@@ -424,7 +427,7 @@ export function App() {
           : null,
       };
     },
-    [audioIntelligenceClient, riotDirectives]
+    [audioIntelligenceClient]
   );
 
   useEffect(() => {
@@ -455,8 +458,16 @@ export function App() {
       ) {
         return;
       }
+      if (
+        lookaheadControllerRef.current &&
+        lookaheadControllerRef.current.key !== nextKey
+      ) {
+        lookaheadControllerRef.current.controller.abort();
+      }
+      const lookaheadController = new AbortController();
+      lookaheadControllerRef.current = { key: nextKey, controller: lookaheadController };
       autoPreviewPairsRef.current.add(nextKey);
-      void requestStemsBridgeForPair(nextEntry, followingEntry, controller.signal)
+      void requestStemsBridgeForPair(nextEntry, followingEntry, lookaheadController.signal)
         .then(({ preview, bridge }) => {
           if (bridge) {
             prewarmedBridgesRef.current.set(nextKey, {
@@ -484,7 +495,7 @@ export function App() {
       } else {
         engine.clearAuthoritativeAiPlan();
       }
-      if (!engineState.stemsBridgeReady) {
+      if (!engine.getState().stemsBridgeReady) {
         setStemsPrepState('preparing');
         setStemsPrepReason(null);
         void engine.setStemsBridge(cached.bridge).then((ok) => {
@@ -505,7 +516,7 @@ export function App() {
       };
     }
     if (autoPreviewPairsRef.current.has(pairKey)) {
-      if (engineState.stemsBridgeReady) {
+      if (engine.getState().stemsBridgeReady) {
         setStemsPrepState('ready');
         setStemsPrepReason(null);
         scheduleLookahead();
@@ -588,7 +599,6 @@ export function App() {
     engineState.currentIndex,
     engineState.followingIndex,
     engineState.nextIndex,
-    engineState.stemsBridgeReady,
     isOnline,
     queueEntries,
     requestStemsBridgeForPair,

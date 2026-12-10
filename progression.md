@@ -618,3 +618,9 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 - **Direction artistique Dark Studio ([styles.css](file:///F:/projet/music/src/styles.css))** : refonte de la palette (`#07080d` OLED, surfaces verre dépoli `backdrop-filter: blur(18px)`, accents cyan `#22d3ee` / émeraude `#10b981`) et tiroir dédié `.studio-lab-drawer`.
 - **Lecteur épuré & autonome ([DeckPlayer.tsx](file:///F:/projet/music/src/components/DeckPlayer.tsx), [App.tsx](file:///F:/projet/music/src/App.tsx))** : rangement des outils avancés (`⚔️ Duel A/B`, `🩺 Diagnostic`) dans le tiroir repliable `🧪 Studio Lab` pour garder le lecteur principal centré sur l’écoute, les transitions IA (`✨ Écouter la transition`) et la file d’attente, sans réglages techniques imposés.
 - **Vérification** : `npm run typecheck`, `npm test` (**15 fichiers / 84 tests OK**) et `npm run build` (`368.25 kB` / `112.24 kB gzip`) OK ; `12C` cochée dans [task.md](file:///F:/projet/music/task.md).
+
+### 10/12/2026 (Suite 45) — Correctif pré-calcul anticipé `B → C` & accélération stems
+
+- **Cause racine corrigée ([App.tsx](file:///F:/projet/music/src/App.tsx))** : `engineState.stemsBridgeReady` et `riotDirectives` dans les dépendances du `useEffect` provoquaient un `controller.abort()` immédiat dès que `A → B` devenait prêt, annulant le pré-calcul anticipé `B → C`. Isolation via `riotDirectivesRef`, retrait de `stemsBridgeReady` des dépendances et `lookaheadControllerRef` dédié pour `B → C`.
+- **Accélération recherche stems ([main.py](file:///F:/projet/music/backend/app/main.py))** : passage de `12` à `6` candidats évalués dans `_try_render_stem_preview` (2× plus rapide sur CPU tout en conservant `htdemucs` sur CUDA).
+- **Vérification** : `npm run typecheck`, `npm test` (**15 fichiers / 84 tests OK**) et backend `unittest` (**43 tests OK**).
