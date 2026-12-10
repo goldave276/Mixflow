@@ -641,7 +641,6 @@ export function App() {
       const duel = await audioIntelligenceClient.generateDuel(blobA, blobB, {
         fileNameA: currentEntry.asset.fileName,
         fileNameB: nextEntry.asset.fileName,
-        bars: 8,
       });
       setActiveDuel(duel);
     } catch (error) {

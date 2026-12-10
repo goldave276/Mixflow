@@ -691,7 +691,7 @@ export class AudioIntelligenceClient {
     trackB: Blob,
     options: Pick<AudioIntelligencePreviewOptions, 'bars' | 'fileNameA' | 'fileNameB' | 'signal'> = {}
   ): Promise<DuelPair> {
-    const query = new URLSearchParams({ bars: String(options.bars ?? 8) });
+    const query = new URLSearchParams({ bars: String(options.bars ?? 0) });
     const request = async (
       sourceA: Blob,
       sourceB: Blob,

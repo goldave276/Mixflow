@@ -32,14 +32,18 @@ from .online_library import (
 from .renderer import PreviewReport, RenderError, render_preview
 from .self_play import (
     BradleyTerryTasteModel,
+    CandidateResult,
     StemPolicyModel,
     TransitionHistoryTracker,
     evaluate_candidate,
+    extract_pair_features,
     record_duel,
+    record_experience,
     search_best_transition,
     transition_signature,
 )
 from .stem_mix import StemAction
+from .stem_policy_nn import extract_temporal_envelopes
 from .stems import STEM_NAMES, StemUnavailable, separate_window, stems_available
 from .transition_lab import LAB_SR, LabError, mix_baseline, prepare_pair
 from .transition_learning import TransitionPreferenceModel
@@ -90,6 +94,7 @@ preference_model = PairPreferenceModel()
 transition_preference_model = TransitionPreferenceModel(settings.transition_model_path)
 stem_history_tracker = TransitionHistoryTracker(window=8, max_repeats=2)
 RENDER_SEMAPHORE = asyncio.Semaphore(2)
+PENDING_DUEL_EXPERIENCES: dict[str, tuple[list[float], object, CandidateResult, CandidateResult]] = {}
 
 # Hydrate les métriques d'un modèle créé avant leur ajout au fichier d'état,
 # sans relancer un entraînement au démarrage du service.
@@ -557,6 +562,13 @@ def _try_render_stem_preview(
     ), None
 
 
+def _pick_free_duel_bars(duel_id: str) -> int:
+    """Laisse l'IA explorer librement des durées variées (8 à 24 mesures) quand bars=0."""
+    choices = (8, 12, 16, 20, 24)
+    idx = int(duel_id[:4], 16) % len(choices)
+    return choices[idx]
+
+
 def _generate_duel_sync(
     path_a: Path,
     path_b: Path,
@@ -569,7 +581,8 @@ def _generate_duel_sync(
     id_b: str,
     duel_id: str,
 ) -> DuelGenerateResponse:
-    pair = prepare_pair(path_a, path_b, bars=bars, allow_tempo_mismatch=True)
+    target_bars = _pick_free_duel_bars(duel_id) if bars <= 0 else bars
+    pair = prepare_pair(path_a, path_b, bars=target_bars, allow_tempo_mismatch=True)
     critic = _load_critic()
     taste = BradleyTerryTasteModel.load()
     policy = StemPolicyModel.load()
@@ -592,12 +605,20 @@ def _generate_duel_sync(
                 taste_model=taste,
                 n_candidates=8,
                 originality=0.55,
+                recent_signatures=stem_history_tracker.recent(),
+                max_repeats=2,
             )
             best_sig = transition_signature(pair, best.action)
             challenger = next(
                 (item for item in ranked[1:] if transition_signature(pair, item.action) != best_sig),
                 ranked[1] if len(ranked) > 1 else ranked[0],
             )
+            pair_label = f"{label_a} -> {label_b}"
+            pf = extract_pair_features(pair, stems_a, stems_b)
+            env = extract_temporal_envelopes(stems_a, stems_b, pair.lead_n, pair.lead_n + pair.trans_n)
+            if len(PENDING_DUEL_EXPERIENCES) >= 32:
+                PENDING_DUEL_EXPERIENCES.pop(next(iter(PENDING_DUEL_EXPERIENCES)))
+            PENDING_DUEL_EXPERIENCES[pair_label] = (pf, env, best, challenger)
             out_a.parent.mkdir(parents=True, exist_ok=True)
             sf.write(out_a, best.mix.T, LAB_SR, subtype="PCM_16")
             sf.write(out_b, challenger.mix.T, LAB_SR, subtype="PCM_16")
@@ -667,7 +688,7 @@ def duel_status() -> DuelStatusResponse:
 async def generate_duel_endpoint(
     track_a: UploadFile = File(...),
     track_b: UploadFile = File(...),
-    bars: int = Query(20, ge=4, le=36),
+    bars: int = Query(0, ge=0, le=64),
 ) -> DuelGenerateResponse:
     temp_a: Path | None = None
     temp_b: Path | None = None
@@ -706,6 +727,16 @@ async def generate_duel_endpoint(
 @app.post("/v1/duels/vote", response_model=DuelStatusResponse)
 def vote_duel_endpoint(payload: DuelVoteRequest) -> DuelStatusResponse:
     record_duel(payload.pair, payload.features_a, payload.features_b, payload.winner)
+    pending = PENDING_DUEL_EXPERIENCES.pop(payload.pair, None)
+    if pending is not None and payload.winner in ("a", "b"):
+        pf, env, cand_a, cand_b = pending
+        chosen = cand_a if payload.winner == "a" else cand_b
+        record_experience(
+            payload.pair,
+            pf,
+            chosen,
+            temporal_envelopes=env,  # type: ignore[arg-type]
+        )
     return _current_duel_status()
 
 
