@@ -56,6 +56,8 @@ interface PlaylistViewProps {
     via: 'backend' | 'audius-direct',
     playNow: boolean
   ) => void;
+  readonly activeSection?: 'library' | 'explore';
+  readonly onChangeSection?: (section: 'library' | 'explore') => void;
 }
 
 function formatTrackDuration(totalSec: number | undefined): string {
@@ -83,7 +85,6 @@ export function PlaylistView({
   onFilesSelected,
   onLoadDemoPack,
   autoOrderEnabled,
-  onToggleAutoOrder,
   riotOnline,
   riotLiveConnected,
   riotBridgeEnabled,
@@ -95,12 +96,13 @@ export function PlaylistView({
   onAutoDjMix,
   onPlayItem,
   onMoveTrack,
-  onExportPlaylist,
   onImportPlaylistFile,
   isOnline,
   importingOnlineKey,
   onSearchOnline,
   onImportOnlineTrack,
+  activeSection,
+  onChangeSection,
 }: PlaylistViewProps) {
   const filesInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -111,9 +113,17 @@ export function PlaylistView({
   const [newPlaylistAssetIds, setNewPlaylistAssetIds] = useState<ReadonlySet<string>>(
     () => new Set()
   );
-  const [showRiotCopilot, setShowRiotCopilot] = useState(false);
+  const [showRiotCopilot] = useState(false);
   const [riotPrompt, setRiotPrompt] = useState('');
   const [showOnlineCatalog, setShowOnlineCatalog] = useState(false);
+  const [showAddMenu, setShowAddMenu] = useState(false);
+  const [openRowMenuId, setOpenRowMenuId] = useState<string | null>(null);
+  const resolvedSection: 'library' | 'explore' =
+    activeSection ?? (showOnlineCatalog ? 'explore' : 'library');
+  const setSection = (sec: 'library' | 'explore') => {
+    setShowOnlineCatalog(sec === 'explore');
+    onChangeSection?.(sec);
+  };
   const [onlineQuery, setOnlineQuery] = useState('');
   const [onlineProvider, setOnlineProvider] = useState<OnlineProviderFilter>('all');
   const [isSearchingOnline, setIsSearchingOnline] = useState(false);
@@ -238,8 +248,27 @@ export function PlaylistView({
       }}
     >
       <div className="card-header">
-        <h2 className="card-title">Bibliothèque & Playlists</h2>
-        <span className="bpm-chip">{assets.length} pistes offline</span>
+        <div className="section-tabs" role="tablist" aria-label="Vues bibliothèque">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={resolvedSection === 'library'}
+            className={`playlist-tab ${resolvedSection === 'library' ? 'active' : ''}`}
+            onClick={() => setSection('library')}
+          >
+            🎵 Bibliothèque
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={resolvedSection === 'explore'}
+            className={`playlist-tab ${resolvedSection === 'explore' ? 'active' : ''}`}
+            onClick={() => setSection('explore')}
+          >
+            🌐 Explorer
+          </button>
+        </div>
+        <span className="bpm-chip">{assets.length} pistes</span>
       </div>
 
       <div className="upload-bar">
@@ -278,28 +307,6 @@ export function PlaylistView({
             }
           }}
         />
-        <button
-          type="button"
-          className="btn btn-primary btn-sm"
-          onClick={() => filesInputRef.current?.click()}
-        >
-          + Fichiers audio
-        </button>
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          onClick={() => folderInputRef.current?.click()}
-        >
-          + Dossier local
-        </button>
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          disabled={isGeneratingDemo}
-          onClick={onLoadDemoPack}
-        >
-          {isGeneratingDemo ? 'Synthèse…' : '🎧 Pack Démo'}
-        </button>
         <input
           ref={playlistImportInputRef}
           id="mixflow-import-playlist"
@@ -315,31 +322,73 @@ export function PlaylistView({
             }
           }}
         />
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          onClick={() => setShowNewPlaylist((v) => !v)}
-        >
-          + Playlist
-        </button>
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          onClick={() => playlistImportInputRef.current?.click()}
-        >
-          ↑ Importer
-        </button>
-        <button
-          type="button"
-          className={`btn btn-secondary btn-sm mode-toggle ${showOnlineCatalog ? 'active' : ''}`}
-          aria-pressed={showOnlineCatalog}
-          onClick={() => setShowOnlineCatalog((v) => !v)}
-        >
-          🌐 Sons en ligne
-        </button>
+        {resolvedSection === 'library' && (
+          <>
+            <button
+              type="button"
+              className="btn btn-success btn-sm"
+              onClick={() => setShowAddMenu((v) => !v)}
+            >
+              + Ajouter
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowNewPlaylist((v) => !v)}
+            >
+              + Playlist
+            </button>
+          </>
+        )}
       </div>
 
-      {showOnlineCatalog && (
+      {resolvedSection === 'library' && showAddMenu && (
+        <div className="add-menu-popover">
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => {
+              setShowAddMenu(false);
+              filesInputRef.current?.click();
+            }}
+          >
+            🎵 Fichiers audio
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              setShowAddMenu(false);
+              folderInputRef.current?.click();
+            }}
+          >
+            📁 Dossier local
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={isGeneratingDemo}
+            onClick={() => {
+              setShowAddMenu(false);
+              onLoadDemoPack();
+            }}
+          >
+            {isGeneratingDemo ? 'Synthèse…' : '🎧 Pack Démo'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              setShowAddMenu(false);
+              playlistImportInputRef.current?.click();
+            }}
+          >
+            ↑ Importer M3U/JSON
+          </button>
+        </div>
+      )}
+
+      {resolvedSection === 'explore' && (
         <div className="online-library-panel" role="region" aria-label="Recherche de sons en ligne">
           <div className="quick-feedback-row">
             <span className="quick-feedback-label">
@@ -550,7 +599,7 @@ export function PlaylistView({
           </div>
         )}
 
-      {activePlaylist && (
+      {resolvedSection === 'library' && activePlaylist && (
         <>
           <div className="playlist-tabs">
             {playlists.map((pl) => (
@@ -568,6 +617,16 @@ export function PlaylistView({
                 {pl.name} ({pl.tracks.length})
               </button>
             ))}
+            {activePlaylist.source !== 'local_library' && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                title="Supprimer cette playlist"
+                onClick={() => onDeletePlaylist(activePlaylist.id)}
+              >
+                🗑 Supprimer playlist
+              </button>
+            )}
           </div>
 
           <div className="card-header">
@@ -585,33 +644,12 @@ export function PlaylistView({
               {activePlaylist.tracks.length >= 2 && (
                 <button
                   type="button"
-                  className="btn btn-primary btn-sm"
+                  className={`btn btn-secondary btn-sm mode-toggle ${autoOrderEnabled ? 'active' : ''}`}
                   disabled={riotCurating}
                   onClick={() => onAutoDjMix(activePlaylist.id)}
-                  title="Organiser automatiquement la playlist pour des transitions fluides sans rien configurer"
+                  title="Organiser automatiquement la playlist pour des transitions fluides"
                 >
-                  {riotCurating ? 'Auto-DJ…' : '🤖 Auto-DJ'}
-                </button>
-              )}
-              {activePlaylist.tracks.length >= 2 && (
-                <button
-                  type="button"
-                  className={`btn btn-secondary btn-sm mode-toggle ${autoOrderEnabled ? 'active' : ''}`}
-                  aria-pressed={autoOrderEnabled}
-                  onClick={() => onToggleAutoOrder(activePlaylist.id)}
-                  title="Trier automatiquement par compatibilité BPM, Camelot et énergie tout en gardant ↑/↓ manuels possibles"
-                >
-                  {autoOrderEnabled ? '✨ Auto-ordre ON' : '✨ Auto-ordre OFF'}
-                </button>
-              )}
-              {activePlaylist.tracks.length >= 2 && (
-                <button
-                  type="button"
-                  className={`btn btn-secondary btn-sm mode-toggle ${showRiotCopilot ? 'active' : ''}`}
-                  aria-pressed={showRiotCopilot}
-                  onClick={() => setShowRiotCopilot((v) => !v)}
-                >
-                  ⚡ RIOT DJ {riotLiveConnected ? '●' : ''}
+                  {riotCurating ? '✨ Tri IA…' : '✨ Ordre IA'}
                 </button>
               )}
               {activePlaylist.tracks.length > 0 && (
@@ -627,25 +665,7 @@ export function PlaylistView({
                     }
                   }}
                 >
-                  {selectionMode ? '✕ Annuler sélection' : '☑ Sélectionner'}
-                </button>
-              )}
-              {activePlaylist.tracks.length > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => onExportPlaylist(activePlaylist.id)}
-                >
-                  ↓ Exporter
-                </button>
-              )}
-              {activePlaylist.source !== 'local_library' && (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => onDeletePlaylist(activePlaylist.id)}
-                >
-                  Supprimer
+                  {selectionMode ? '✕ Annuler' : '☑ Sélection'}
                 </button>
               )}
             </div>
@@ -863,43 +883,63 @@ export function PlaylistView({
                     </div>
 
                     <div className="upload-bar" style={{ justifyContent: 'flex-end' }}>
-                      {canReorder && filteredTracks.length > 1 && (
-                        <>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            aria-label={`Monter ${item.meta.title}`}
-                            title="Monter"
-                            disabled={rowIndex === 0}
-                            onClick={() => onMoveTrack(activePlaylist.id, item.itemId, -1)}
-                          >
-                            ↑
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            aria-label={`Descendre ${item.meta.title}`}
-                            title="Descendre"
-                            disabled={rowIndex === filteredTracks.length - 1}
-                            onClick={() => onMoveTrack(activePlaylist.id, item.itemId, 1)}
-                          >
-                            ↓
-                          </button>
-                        </>
-                      )}
-                      {customPlaylists.length > 0 &&
-                        activePlaylist.source !== 'custom' && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        aria-label={`Lire ${item.meta.title}`}
+                        onClick={() => onPlayItem(item)}
+                      >
+                        {isCurrent ? '❚❚' : '▶'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        aria-label={`Options pour ${item.meta.title}`}
+                        aria-expanded={openRowMenuId === item.itemId}
+                        onClick={() =>
+                          setOpenRowMenuId((cur) => (cur === item.itemId ? null : item.itemId))
+                        }
+                      >
+                        ⋯
+                      </button>
+                    </div>
+                    {openRowMenuId === item.itemId && (
+                      <div className="row-actions-menu">
+                        {canReorder && filteredTracks.length > 1 && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              aria-label={`Monter ${item.meta.title}`}
+                              disabled={rowIndex === 0}
+                              onClick={() => onMoveTrack(activePlaylist.id, item.itemId, -1)}
+                            >
+                              ↑ Monter
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              aria-label={`Descendre ${item.meta.title}`}
+                              disabled={rowIndex === filteredTracks.length - 1}
+                              onClick={() => onMoveTrack(activePlaylist.id, item.itemId, 1)}
+                            >
+                              ↓ Descendre
+                            </button>
+                          </>
+                        )}
+                        {customPlaylists.length > 0 && activePlaylist.source !== 'custom' && (
                           <select
                             id={`mixflow-add-${item.itemId}`}
                             name={`addToPlaylist_${item.itemId}`}
                             aria-label={`Ajouter ${item.meta.title} à une playlist`}
                             className="text-input"
-                            style={{ width: 'auto', maxWidth: 120, padding: '6px 8px' }}
+                            style={{ width: 'auto', maxWidth: 140, padding: '6px 8px' }}
                             defaultValue=""
                             onChange={(e) => {
                               if (e.target.value) {
                                 onAddTrackToPlaylist(e.target.value, item.assetId);
                                 e.target.value = '';
+                                setOpenRowMenuId(null);
                               }
                             }}
                           >
@@ -911,68 +951,32 @@ export function PlaylistView({
                             ))}
                           </select>
                         )}
-                      {customPlaylists.length > 0 && (
-                <select
-                  id="mixflow-batch-add-playlist"
-                  name="batchAddPlaylist"
-                  aria-label="Ajouter la sélection à une playlist"
-                  className="btn btn-secondary btn-sm"
-                  defaultValue=""
-                  disabled={visibleSelectedItems.length === 0}
-                  onChange={(e) => {
-                    const targetId = e.target.value;
-                    if (!targetId) return;
-                    const ids = visibleSelectedItems.map((t) => t.assetId);
-                    if (onAddTracksToPlaylist) {
-                      onAddTracksToPlaylist(targetId, ids);
-                    } else {
-                      ids.forEach((id) => onAddTrackToPlaylist(targetId, id));
-                    }
-                    e.currentTarget.value = '';
-                    exitSelectionMode();
-                  }}
-                >
-                  <option value="">
-                    + Ajouter à playlist ({visibleSelectedItems.length})…
-                  </option>
-                  {customPlaylists.map((pl) => (
-                    <option key={pl.id} value={pl.id}>
-                      {pl.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              {activePlaylist.source === 'custom' && (
+                        {activePlaylist.source === 'custom' && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            aria-label={`Retirer ${item.meta.title} de la playlist`}
+                            onClick={() => {
+                              onRemoveTracksFromPlaylist(activePlaylist.id, [item.itemId]);
+                              setOpenRowMenuId(null);
+                            }}
+                          >
+                            ✕ Retirer
+                          </button>
+                        )}
                         <button
                           type="button"
-                          className="btn btn-ghost btn-sm"
-                          aria-label={`Retirer ${item.meta.title} de la playlist`}
-                          title="Retirer de la playlist"
-                          onClick={() =>
-                            onRemoveTracksFromPlaylist(activePlaylist.id, [item.itemId])
-                          }
+                          className="btn btn-ghost btn-sm btn-danger-ghost"
+                          aria-label={`Supprimer ${item.meta.title} de la bibliothèque`}
+                          onClick={() => {
+                            onDeleteAssets([item.assetId]);
+                            setOpenRowMenuId(null);
+                          }}
                         >
-                          ✕
+                          🗑 Supprimer
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm btn-danger-ghost"
-                        aria-label={`Supprimer ${item.meta.title} de la bibliothèque`}
-                        title="Supprimer le fichier audio"
-                        onClick={() => onDeleteAssets([item.assetId])}
-                      >
-                        🗑
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        onClick={() => onPlayItem(item)}
-                      >
-                        {isCurrent ? '▶ En cours' : '▶ Mix'}
-                      </button>
-                    </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}

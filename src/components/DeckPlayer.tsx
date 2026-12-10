@@ -5,7 +5,6 @@ import type {
   DuelStatus,
 } from '../audio/ai/audioIntelligenceClient';
 import type { RepeatMode } from '../audio/queueOrder';
-import { QaDiagnosticsPanel } from './QaDiagnosticsPanel';
 
 export interface DeckPlayerProps {
   readonly engineState: EngineState;
@@ -18,11 +17,11 @@ export interface DeckPlayerProps {
   readonly onJumpToTransition: () => Promise<void> | void;
   readonly stemsPrepState: 'idle' | 'preparing' | 'ready' | 'fallback';
   readonly stemsPrepReason: string | null;
-  readonly onGenerateDuel: () => Promise<void> | void;
+  readonly onGenerateDuel?: () => Promise<void> | void;
   readonly onVoteDuel: (winner: 'a' | 'b' | 'tie' | 'neither') => Promise<void> | void;
   readonly activeDuel: DuelPair | null;
-  readonly duelStatus: DuelStatus | null;
-  readonly isGeneratingDuel: boolean;
+  readonly duelStatus?: DuelStatus | null;
+  readonly isGeneratingDuel?: boolean;
   readonly isVotingDuel: boolean;
   readonly onSeek: (timeSec: number) => void;
   readonly onVolumeChange: (volume: number) => void;
@@ -56,11 +55,9 @@ export function DeckPlayer({
   onJumpToTransition,
   stemsPrepState,
   stemsPrepReason,
-  onGenerateDuel,
   onVoteDuel,
   activeDuel,
   duelStatus,
-  isGeneratingDuel,
   isVotingDuel,
   onSeek,
   onVolumeChange,
@@ -68,7 +65,6 @@ export function DeckPlayer({
   onCycleRepeat,
   getFrequencyData,
 }: DeckPlayerProps) {
-  const [showStudioLab, setShowStudioLab] = useState(false);
   const [isJumpingToTransition, setIsJumpingToTransition] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeDeck = engineState.decks[engineState.activeDeck];
@@ -137,7 +133,7 @@ export function DeckPlayer({
   return (
     <section className="card apple-player-card" aria-label="Lecteur AutoMix">
       <div className="card-header">
-        <span className="now-playing-label">En lecture</span>
+        <span className="now-playing-label">🎧 Écoute en direct</span>
         <button
           type="button"
           className={`automix-pill ${autoMixEnabled ? 'active' : ''}`}
@@ -145,7 +141,7 @@ export function DeckPlayer({
           onClick={onToggleAutoMix}
         >
           <span className="automix-dot" />
-          AutoMix · {autoMixEnabled ? 'Activé' : 'Désactivé'}
+          {autoMixEnabled ? '✨ Mix IA actif' : 'Mix IA en pause'}
         </button>
       </div>
 
@@ -171,9 +167,9 @@ export function DeckPlayer({
           </p>
 
           <div className="up-next-line">
-            <span className={`mix-status-pill ${isMixing ? 'mixing' : ''}`}>
-              {engineState.botStatusLabel}
-            </span>
+            {isMixing && (
+              <span className="mix-status-pill mixing">✨ Transition en cours</span>
+            )}
             {nextEntry && (
               <span className="up-next-track">
                 À suivre : <strong>{nextEntry.title}</strong> — {nextEntry.artist}
@@ -188,7 +184,7 @@ export function DeckPlayer({
                 title={
                   stemsPrepState === 'fallback' && stemsPrepReason
                     ? `Mode Secours : ${stemsPrepReason}`
-                    : "Sauter 5 s avant la transition AutoMix (activé dès que l'IA Stems est prête)"
+                    : "Sauter 5 s avant la transition IA"
                 }
                 onClick={() => {
                   setIsJumpingToTransition(true);
@@ -197,15 +193,9 @@ export function DeckPlayer({
                   });
                 }}
               >
-                {isJumpingToTransition
+                {isJumpingToTransition || stemsPrepState === 'preparing'
                   ? '⏳ Préparation…'
-                  : stemsPrepState === 'preparing'
-                    ? '⏳ Préparation IA…'
-                    : stemsPrepState === 'ready'
-                      ? '✨ Écouter la transition'
-                      : stemsPrepState === 'fallback'
-                        ? '⚡ Transition secours'
-                        : '✨ Écouter la transition'}
+                  : '✨ Aperçu transition'}
               </button>
             )}
           </div>
@@ -405,41 +395,7 @@ export function DeckPlayer({
             onChange={(e) => onVolumeChange(Number(e.currentTarget.value) / 100)}
           />
         </label>
-
-        <button
-          type="button"
-          className={`btn btn-secondary btn-sm mode-toggle ${showStudioLab ? 'active' : ''}`}
-          aria-expanded={showStudioLab}
-          onClick={() => setShowStudioLab((v) => !v)}
-        >
-          🧪 Studio Lab
-        </button>
       </div>
-
-      {showStudioLab && (
-        <div className="studio-lab-drawer" role="region" aria-label="Outils Studio Lab">
-          <div className="studio-lab-actions">
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={isGeneratingDuel}
-              aria-label="Générer un duel A/B pour entraîner le goût IA"
-              title="Comparer deux transitions concurrentes (stems/Policy) et voter"
-              onClick={() => void onGenerateDuel()}
-            >
-              {isGeneratingDuel ? '⏳ Duel…' : '⚔️ Duel A/B'}
-            </button>
-          </div>
-          <QaDiagnosticsPanel
-            activeDeck={activeDeck}
-            transition={engineState.transition}
-            duelStatus={duelStatus}
-            stemsPrepState={stemsPrepState}
-            stemsPrepReason={stemsPrepReason}
-            onSkipNext={onNext}
-          />
-        </div>
-      )}
     </section>
   );
 }

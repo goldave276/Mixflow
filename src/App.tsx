@@ -34,6 +34,7 @@ import {
 } from './audio/dualDeckEngine';
 import { DeckPlayer } from './components/DeckPlayer';
 import { PlaylistView } from './components/PlaylistView';
+import { QaDiagnosticsPanel } from './components/QaDiagnosticsPanel';
 import { TutorialModal } from './components/TutorialModal';
 import {
   DEFAULT_AUTOMIX_CONFIG,
@@ -194,6 +195,8 @@ export function App() {
   const lookaheadControllerRef = useRef<{ key: string; controller: AbortController } | null>(null);
   const [importingOnlineKey, setImportingOnlineKey] = useState<string | null>(null);
   const [showTutorial, setShowTutorial] = useState<boolean>(false);
+  const [showSettingsLab, setShowSettingsLab] = useState<boolean>(false);
+  const [mobileTab, setMobileTab] = useState<'listen' | 'library' | 'explore'>('listen');
   const [autoOrderEnabled, setAutoOrderEnabled] = useState<boolean>(
     () => playbackPrefsRef.current?.autoOrder ?? false
   );
@@ -1582,32 +1585,87 @@ export function App() {
   );
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell mobile-tab-${mobileTab}`}>
       <header className="topbar">
         <div className="brand">
           <img src="/icon.svg" alt="MixFlow" className="brand-logo" />
           <div>
             <h1 className="brand-title">MixFlow</h1>
             <p className="brand-sub">
-              DJ IA Autonome · Cache {formatBytes(storageUsedBytes)}
+              DJ IA Autonome · Transitions fluides · {formatBytes(storageUsedBytes)}
             </p>
           </div>
         </div>
 
         <div className="topbar-actions">
-          <button
-            type="button"
-            className="btn-ghost btn-compact"
-            onClick={() => setShowTutorial(true)}
-            title="Ouvrir le guide et vérifier les clés / services"
-          >
-            📖 Guide
-          </button>
           <span className={`status-pill ${isOnline ? 'online' : 'offline'}`}>
             {isOnline ? 'En ligne' : 'Hors-ligne prêt'}
           </span>
+          <button
+            type="button"
+            className={`btn btn-secondary btn-sm mode-toggle ${showSettingsLab ? 'active' : ''}`}
+            aria-expanded={showSettingsLab}
+            onClick={() => setShowSettingsLab((v) => !v)}
+          >
+            ⚙️ Paramètres & Lab
+          </button>
         </div>
       </header>
+
+      {showSettingsLab && (
+        <section className="card settings-lab-panel" aria-label="Paramètres et Studio Lab">
+          <div className="card-header">
+            <h2 className="card-title">⚙️ Paramètres & Studio Lab</h2>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setShowSettingsLab(false)}
+            >
+              ✕ Fermer
+            </button>
+          </div>
+          <div className="upload-bar">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                setShowSettingsLab(false);
+                setShowTutorial(true);
+              }}
+            >
+              📖 Guide
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={isGeneratingDuel}
+              onClick={() => {
+                setShowSettingsLab(false);
+                void handleGenerateDuel();
+              }}
+            >
+              {isGeneratingDuel ? '⏳ Duel…' : '⚔️ Duel A/B'}
+            </button>
+            {activePlaylist && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => handleExportPlaylist(activePlaylist.id)}
+              >
+                ↓ Exporter playlist
+              </button>
+            )}
+          </div>
+          <QaDiagnosticsPanel
+            activeDeck={engineState.decks[engineState.activeDeck]}
+            transition={engineState.transition}
+            duelStatus={duelStatus}
+            stemsPrepState={stemsPrepState}
+            stemsPrepReason={stemsPrepReason}
+            onSkipNext={() => void engine.skipNext()}
+          />
+        </section>
+      )}
 
       {globalError && <div className="error-banner">{globalError}</div>}
 
@@ -1685,8 +1743,34 @@ export function App() {
           onImportOnlineTrack={(track, via, playNow) =>
             void handleImportOnlineTrack(track, via, playNow)
           }
+          activeSection={mobileTab === 'explore' ? 'explore' : 'library'}
+          onChangeSection={(sec) => setMobileTab(sec === 'explore' ? 'explore' : 'library')}
         />
       </main>
+
+      <nav className="mobile-bottom-nav" aria-label="Navigation principale">
+        <button
+          type="button"
+          className={`mobile-nav-btn ${mobileTab === 'listen' ? 'active' : ''}`}
+          onClick={() => setMobileTab('listen')}
+        >
+          🎧 Écoute
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${mobileTab === 'library' ? 'active' : ''}`}
+          onClick={() => setMobileTab('library')}
+        >
+          🎵 Biblio
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${mobileTab === 'explore' ? 'active' : ''}`}
+          onClick={() => setMobileTab('explore')}
+        >
+          🌐 Explorer
+        </button>
+      </nav>
 
       <TutorialModal
         open={showTutorial}

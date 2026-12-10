@@ -134,6 +134,85 @@ button:disabled {
   background: var(--surface-hover);
 }
 
+.section-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.add-menu-popover,
+.row-actions-menu {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+}
+
+.row-actions-menu {
+  width: 100%;
+  margin-top: 6px;
+}
+
+.settings-lab-panel {
+  border-color: rgba(34, 211, 238, 0.25);
+}
+
+.mobile-bottom-nav {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(10px + env(safe-area-inset-bottom));
+  z-index: 40;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding: 8px;
+  border-radius: 18px;
+  background: rgba(17, 20, 31, 0.94);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.mobile-nav-btn {
+  min-height: 44px;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--surface-elevated);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.mobile-nav-btn.active {
+  background: var(--accent-violet);
+  color: #07080d;
+}
+
+@media (max-width: 879px) {
+  .app-shell {
+    padding-bottom: calc(88px + env(safe-area-inset-bottom));
+  }
+  .mobile-tab-listen .workspace-grid > :nth-child(2) {
+    display: none;
+  }
+  .mobile-tab-library .workspace-grid > :nth-child(1),
+  .mobile-tab-explore .workspace-grid > :nth-child(1) {
+    display: none;
+  }
+}
+
+@media (min-width: 880px) {
+  .mobile-bottom-nav {
+    display: none;
+  }
+}
+
 .brand {
   display: flex;
   align-items: center;
