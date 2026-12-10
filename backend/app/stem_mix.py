@@ -318,23 +318,20 @@ def build_stem_plan(
     a_out = act.a_vocal_out_pos * total_beats
     b_in = act.b_vocal_in_pos * total_beats
     forced_echo = act.a_echo_throw
-    if a_out > b_in:
-        # Règle dure « Zéro double voix » : A finit toujours avant l'entrée de B.
+    if a_out - b_in > 8.0:
+        # Empêche un long conflit chaotique (> 8 temps), tout en autorisant un chevauchement contrôlé <= 8 temps.
         if b_in >= 4.0:
-            a_out = max(1.0, b_in - 0.5)
+            a_out = max(1.0, b_in + 4.0)
         else:
-            b_in = min(total_beats - 1.5, a_out + 0.5)
+            b_in = min(total_beats - 1.5, a_out - 4.0)
         forced_echo = max(forced_echo, 0.40)
     gain_voc_a = 1.0 - _beats_to_ramp(pair, max(0.0, a_out - act.vocal_ramp_beats), a_out)
     gain_voc_b = _beats_to_ramp(pair, b_in, min(total_beats, b_in + act.vocal_ramp_beats))
+    if a_out > b_in:
+        # Atténue légèrement la voix de A pendant le chevauchement pour que B reste lisible.
+        duck_a = 1.0 - 0.35 * _beats_to_ramp(pair, b_in, min(total_beats, b_in + 2.0))
+        gain_voc_a = gain_voc_a * duck_a
     overlap = vocal_overlap(pair, stems_a["vocals"], stems_b["vocals"], gain_voc_a, gain_voc_b)
-    if overlap > 0.035:
-        # Si les rampes se touchent encore, resserre la sortie de A et l'entrée de B.
-        tight_ramp = min(act.vocal_ramp_beats, 2.0)
-        gain_voc_a = 1.0 - _beats_to_ramp(pair, max(0.0, a_out - tight_ramp), a_out)
-        gain_voc_b = _beats_to_ramp(pair, b_in, min(total_beats, b_in + tight_ramp))
-        overlap = vocal_overlap(pair, stems_a["vocals"], stems_b["vocals"], gain_voc_a, gain_voc_b)
-        forced_echo = max(forced_echo, 0.45)
     boundary_cost = vocal_boundary_cost(
         pair, stems_a["vocals"], stems_b["vocals"], a_out, b_in, act.vocal_ramp_beats
     )
@@ -388,10 +385,8 @@ def plan_stem_transition(
             a_frac = a_out / float(pair.trans_beats)
             b_frac = b_in / float(pair.trans_beats)
             if pair.trans_beats >= 48:
-                # Préférence issue de duel_2/duel_33 : voix A coupée tôt, tapis instrumental, voix B posée.
-                breathing = b_frac - a_frac
-                breath_bonus = 0.04 if (a_frac <= 0.38 and b_frac >= 0.56 and breathing >= 0.22) else 0.0
-                cost = overlap + 0.25 * boundary - breath_bonus
+                # Sans biais fixe : le placement vocal dépend uniquement du chevauchement réel et des limites de phrases.
+                cost = overlap + 0.25 * boundary
             else:
                 # Départage : garder la voix de A le plus tard possible, faire entrer celle de B tôt.
                 cost = (

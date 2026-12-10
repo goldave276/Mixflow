@@ -120,20 +120,8 @@ class CandidateResult:
 
 
 def _duel_reference_alignment(pair: PairWindows, action: StemAction) -> float:
-    """Récompense l'enveloppe validée sur duel_2/duel_33 lors des transitions longues (>= 12 mesures)."""
-    if pair.trans_beats < 48:
-        return 0.0
-    bonus = 0.0
-    breathing = action.b_vocal_in_pos - action.a_vocal_out_pos
-    if action.a_vocal_out_pos <= 0.38 and action.b_vocal_in_pos >= 0.56 and breathing >= 0.22:
-        bonus += 0.045
-    elif breathing < 0.05:
-        bonus -= 0.030
-    if 0.28 <= action.bass_swap_pos <= 0.46 and action.bass_swap_width >= 3.5:
-        bonus += 0.030
-    if abs(action.drums_swap_pos - action.bass_swap_pos) >= 0.08:
-        bonus += 0.020
-    return bonus
+    """Neutralisé pour ne plus imposer de coupe vocale précoce ni de trou rythmique."""
+    return 0.0
 
 
 def evaluate_candidate(
@@ -550,6 +538,36 @@ def search_best_transition(
             vocal_ramp_beats=4.0,
             a_hpf_sweep=0.70,
             loop_a_beats=2.0 if pair.trans_beats >= 24 else 0.0,
+        ).clamped()
+    )
+    # Option : garder la voix/mélodie de A tardivement sur l'intro instrumentale de B (sans imposer).
+    actions.append(
+        StemAction(
+            drums_swap_pos=0.35,
+            drums_swap_width=3.0,
+            bass_swap_pos=0.48,
+            bass_swap_width=2.5,
+            other_overlap=0.92,
+            a_vocal_out_pos=max(0.78, anchor_a_out),
+            b_vocal_in_pos=max(0.82, anchor_b_in),
+            vocal_ramp_beats=4.0,
+            a_echo_throw=0.65,
+            b_lpf_intro=0.45,
+        ).clamped()
+    )
+    # Option : léger tuilage vocal contrôlé (voix B entre avant la sortie complète de A).
+    actions.append(
+        StemAction(
+            drums_swap_pos=0.40,
+            drums_swap_width=3.0,
+            bass_swap_pos=0.52,
+            bass_swap_width=2.5,
+            other_overlap=0.85,
+            a_vocal_out_pos=0.68,
+            b_vocal_in_pos=0.58,
+            vocal_ramp_beats=4.0,
+            a_hpf_sweep=0.55,
+            a_echo_throw=0.50,
         ).clamped()
     )
     for idx in range(max(0, n_candidates - len(actions))):

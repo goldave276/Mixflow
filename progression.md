@@ -666,3 +666,9 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 
 - **12 sorties directement pilotées par PyTorch ([stem_policy_nn.py](file:///F:/projet/music/backend/app/stem_policy_nn.py), [stem_mix.py](file:///F:/projet/music/backend/app/stem_mix.py), [self_play.py](file:///F:/projet/music/backend/app/self_play.py))** : passage de `ACTION_DIM=8` à `ACTION_DIM=12` intégrant les 4 primitives FX (`a_hpf_sweep`, `a_echo_throw`, `b_lpf_intro`, `loop_a_beats`) dans la sortie de `StemPolicyNet`, `to_full_vector()`, et `record_experience` (avec rétro-compatibilité 8→12 dans `fit`), ainsi qu’une exploration large et libre sur tout le spectre des 12 outils dans `search_best_transition`.
 - **Vérification** : [test_self_play.py](file:///F:/projet/music/backend/tests/test_self_play.py) (+1 test) et backend `unittest` (**47 tests OK**).
+
+### 10/12/2026 (Suite 53) — Liberté vocale sans biais & propositions de maintien tardif / tuilage
+
+- **Suppression du biais de coupe précoce ([self_play.py](file:///F:/projet/music/backend/app/self_play.py), [stem_mix.py](file:///F:/projet/music/backend/app/stem_mix.py))** : neutralisation de `_duel_reference_alignment` et suppression de `breath_bonus` pour ne plus forcer la coupure précoce de A ni créer de trou instrumental avant l'entrée vocale de B ; déblocage du tuilage vocal contrôlé (`<= 8` temps) dans `mix_stems`.
+- **Propositions libres dans l'espace des 12 outils ([self_play.py](file:///F:/projet/music/backend/app/self_play.py))** : ajout dans `search_best_transition` de propositions non imposées pour maintenir A tardivement sur l'intro de B (`a_vocal_out_pos >= 0.78`, `b_vocal_in_pos >= 0.82`) ou tenter un léger tuilage vocal contrôlé (`a_vocal_out_pos=0.68`, `b_vocal_in_pos=0.58`).
+- **Vérification** : backend `unittest discover -s tests -v` (**47 tests OK**).
