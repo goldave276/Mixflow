@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.signal import butter, sosfilt
+from scipy.signal import butter, sosfilt, sosfiltfilt
 
 from .stems import STEM_NAMES
 from .transition_lab import PairWindows, finalize, ramp
@@ -389,7 +389,12 @@ def _apply_progressive_filter(
     nyquist = 0.5 * sr
     safe_cutoff = float(np.clip(cutoff_hz, 40.0, nyquist * 0.85))
     sos = butter(2, safe_cutoff, btype=btype, fs=sr, output="sos")
-    filtered = sosfilt(sos, signal, axis=1).astype(np.float32)
+    # Filtrage à phase nulle (sosfiltfilt) pour éviter le filtrage en peigne lors du mélange sec/filtré.
+    filtered = (
+        sosfiltfilt(sos, signal, axis=1).astype(np.float32)
+        if signal.shape[1] > 24
+        else sosfilt(sos, signal, axis=1).astype(np.float32)
+    )
     wet = np.clip(blend_curve, 0.0, 1.0).astype(np.float32)
     return signal * (1.0 - wet) + filtered * wet
 
@@ -412,7 +417,7 @@ def _apply_echo_throw(
     out = vocals * gain_curve
     total_n = out.shape[1]
     for tap, decay in enumerate((0.45, 0.24, 0.12), start=1):
-        dst_start = slice_start + tap * delay_n
+        dst_start = trigger_sample + (tap - 1) * delay_n
         if dst_start >= total_n:
             break
         dst_end = min(total_n, dst_start + dry_source.shape[1])
@@ -441,9 +446,16 @@ def _apply_tail_loop(
     out = signal.copy()
     cursor = start_sample
     limit = min(signal.shape[1], end_sample)
+    xfade = min(max(16, int(round(0.005 * sr))), motif.shape[1] // 4)
+    fade_in = np.linspace(0.0, 1.0, xfade, dtype=np.float32)[None, :]
+    fade_out = 1.0 - fade_in
     while cursor < limit:
         chunk = min(motif.shape[1], limit - cursor)
-        out[:, cursor : cursor + chunk] = motif[:, :chunk]
+        if chunk > xfade and cursor >= xfade:
+            out[:, cursor : cursor + xfade] = out[:, cursor : cursor + xfade] * fade_out + motif[:, :xfade] * fade_in
+            out[:, cursor + xfade : cursor + chunk] = motif[:, xfade:chunk]
+        else:
+            out[:, cursor : cursor + chunk] = motif[:, :chunk]
         cursor += chunk
     return out
 
@@ -459,7 +471,9 @@ def mix_stems(
     a_other = stems_a["other"]
     a_drums = stems_a["drums"]
     if plan.loop_a_beats >= 1.0 and plan.trans_n > 0:
-        loop_start = min(total_n - 1, plan.lead_n + int(round(0.60 * plan.trans_n)))
+        beat_n = max(1, int(round(plan.period_a * plan.sr)))
+        loop_beat = max(1, int(round(0.60 * (plan.trans_n / float(beat_n)))))
+        loop_start = min(total_n - 1, plan.lead_n + loop_beat * beat_n)
         loop_end = min(total_n, plan.lead_n + plan.trans_n)
         a_drums = _apply_tail_loop(a_drums, plan.sr, plan.period_a, loop_start, loop_end, plan.loop_a_beats)
         a_other = _apply_tail_loop(a_other, plan.sr, plan.period_a, loop_start, loop_end, plan.loop_a_beats)

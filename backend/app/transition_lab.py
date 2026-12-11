@@ -279,22 +279,24 @@ def _resolve_adaptive_bars(
     lead_beats: int,
     tail_beats: int,
 ) -> int:
-    """Adapte le nombre de mesures demandé aux longueurs réelles de A et B (jusqu'à 64 mesures)."""
-    target = max(4, min(64, int(requested_bars)))
+    """Adapte le nombre de mesures demandé aux longueurs réelles de A et B (2 à 64 mesures)."""
+    target = max(2, min(64, int(requested_bars)))
     # Ne descend jamais sous le demandé si la paire dispose d'assez de matière utile.
-    for cand in range(target, 3, -4):
+    for cand in range(target, 1, -2):
+        if cand > 4 and cand % 4 != 0:
+            continue
         trans_beats = cand * 4
         need_a = (lead_beats + trans_beats + 2) * period_a
         need_b = (trans_beats + tail_beats + 4) * period_b
         if need_a <= duration_a * 0.78 and need_b <= duration_b * 0.82:
             return cand
     # Dernier repli si les titres sont très courts (ex. extraits de test).
-    for cand in (8, 4):
+    for cand in (8, 4, 2):
         if cand <= target:
             trans_beats = cand * 4
             if (lead_beats + trans_beats + 2) * period_a < duration_a and (trans_beats + tail_beats) * period_b < duration_b:
                 return cand
-    return max(4, min(target, 4))
+    return max(2, min(target, 2))
 
 
 def _relock_local_grid(
@@ -687,26 +689,26 @@ def prepare_pair(
         win_end_sec=b_start + (trans_beats + tail_beats) * period_b,
         offset_sec=0.0,
     )
-    b_start = _align_b_phase_to_a(
-        mono_a_tail,
-        exit_sec,
-        mono_a_offset,
-        period_a,
-        mono_b,
-        b_start,
-        period_b,
-        trans_beats,
-    )
     ratio = period_b / period_a
     tempo_matched = True
     if abs(ratio - 1.0) > MAX_RATE_DEVIATION:
         if not allow_tempo_mismatch:
             raise LabError(f"Tempos incompatibles (rate {ratio:.3f})")
-        # Au-delà de ±12 %, on garde le tempo natif (1.0) et on bascule en relais Open-Format court (<= 4 mesures).
-        if abs(ratio - 1.0) > 0.12:
-            ratio = 1.0
-            tempo_matched = False
-            trans_beats = min(trans_beats, 16)
+        # Au-delà de ±8 %, on garde le tempo natif (1.0) et on bascule en relais Open-Format court (<= 4 mesures).
+        ratio = 1.0
+        tempo_matched = False
+        trans_beats = min(trans_beats, 16)
+    else:
+        b_start = _align_b_phase_to_a(
+            mono_a_tail,
+            exit_sec,
+            mono_a_offset,
+            period_a,
+            mono_b,
+            b_start,
+            period_b,
+            trans_beats,
+        )
 
     a_full = decode_stereo_window(path_a, sr, a_start, (lead_beats + trans_beats) * period_a)
     a_sliced = _slice_or_pad(a_full, 0.0, (lead_beats + trans_beats) * period_a, sr)
@@ -730,9 +732,10 @@ def prepare_pair(
                         ratio = win_ratio
                         b_native_sec = (trans_beats + tail_beats) * period_a * ratio
                         b_raw = decode_stereo_window(path_b, sr, b_start, b_native_sec + 0.05)
-    b_start, b_raw = _refine_b_start_after_stretch(
-        path_b, sr, a_sliced, b_raw, lead_beats, trans_beats, period_a, ratio, b_start, b_native_sec
-    )
+    if tempo_matched:
+        b_start, b_raw = _refine_b_start_after_stretch(
+            path_b, sr, a_sliced, b_raw, lead_beats, trans_beats, period_a, ratio, b_start, b_native_sec
+        )
 
     # Équilibrage DJ bidirectionnel sur les zones actives (évite qu'un morceau A trop compressé écrase B).
     trans_samples = min(b_raw.shape[1], max(1, int(round(trans_beats * period_a * ratio * sr))))
