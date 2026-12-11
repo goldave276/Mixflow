@@ -473,26 +473,25 @@ def _refine_b_start_after_stretch(
     best_lag, best_corr = max(lag_scores.items(), key=lambda item: item[1])
     corr_zero = lag_scores.get(0, 0.0)
     shift_sec: float | None = None
-    if abs(best_lag) >= 1 and best_corr >= 0.22 and best_corr >= corr_zero + 0.02:
-        refined_lag = float(best_lag)
-        if (best_lag - 1) in lag_scores and (best_lag + 1) in lag_scores:
-            sl = lag_scores[best_lag - 1]
-            sm = best_corr
-            sr_val = lag_scores[best_lag + 1]
-            denom = sl - 2.0 * sm + sr_val
-            if denom < -1e-8:
-                refined_lag += float(np.clip(0.5 * (sl - sr_val) / denom, -0.5, 0.5))
-        shift_sec = -refined_lag * (hop / float(sr)) * ratio
-    else:
-        _, ba = librosa.beat.beat_track(y=ma, sr=sr, start_bpm=60.0 / period_a, units="time")
-        _, bb = librosa.beat.beat_track(y=mb, sr=sr, start_bpm=60.0 / period_a, units="time")
-        if ba.size >= 4 and bb.size >= 4:
-            # Différence de phase circulaire (mod period_a) entre la grille réelle de B et celle de A.
-            signed_diffs = [((b - a + 0.5 * period_a) % period_a) - 0.5 * period_a for b in bb[:12] for a in ba[:12] if abs(b - a) < 0.55 * period_a]
-            if signed_diffs:
-                med_phase = float(np.median(signed_diffs))
-                if 0.025 <= abs(med_phase) <= 0.48 * period_a:
-                    shift_sec = med_phase * ratio
+    _, ba = librosa.beat.beat_track(y=ma, sr=sr, start_bpm=60.0 / period_a, units="time")
+    _, bb = librosa.beat.beat_track(y=mb, sr=sr, start_bpm=60.0 / period_a, units="time")
+    if ba.size >= 4 and bb.size >= 4:
+        # Verrouillage de phase circulaire (mod period_a) sur la grille réelle de A (évite de coller sur un contretemps).
+        signed_diffs = [
+            ((b - a + 0.5 * period_a) % period_a) - 0.5 * period_a
+            for b in bb[:16]
+            for a in ba[:16]
+            if abs(b - a) < 0.55 * period_a
+        ]
+        if signed_diffs:
+            med_phase = float(np.median(signed_diffs))
+            if 0.012 <= abs(med_phase) <= 0.48 * period_a:
+                shift_sec = med_phase * ratio
+    if shift_sec is None and abs(best_lag) >= 1 and best_corr >= 0.25 and best_corr >= corr_zero + 0.04:
+        # Micro-calage fin borné à ±30 ms si la grille beat_track est déjà alignée.
+        cand_shift = -float(best_lag) * (hop / float(sr)) * ratio
+        if abs(cand_shift) <= 0.035:
+            shift_sec = cand_shift
 
     if shift_sec is None or abs(shift_sec) < 0.008:
         return b_start, b_raw
@@ -713,6 +712,24 @@ def prepare_pair(
     a_sliced = _slice_or_pad(a_full, 0.0, (lead_beats + trans_beats) * period_a, sr)
     b_native_sec = (trans_beats + tail_beats) * period_a * ratio
     b_raw = decode_stereo_window(path_b, sr, b_start, b_native_sec + 0.05)
+    if tempo_matched and trans_beats >= 16:
+        # Vérifie le tempo réel sur la fenêtre de transition pour éviter toute dérive BPM en sortie.
+        lead_n_chk = int(round(lead_beats * period_a * sr))
+        trans_n_chk = int(round(trans_beats * period_a * sr))
+        ma_chk = np.mean(a_sliced[:, lead_n_chk : lead_n_chk + trans_n_chk], axis=0).astype(np.float32)
+        mb_chk = np.mean(b_raw[:, : min(b_raw.shape[1], int(round(trans_n_chk * ratio)))], axis=0).astype(np.float32)
+        if ma_chk.size >= 4 * sr and mb_chk.size >= 4 * sr:
+            _, ba_chk = librosa.beat.beat_track(y=ma_chk, sr=sr, start_bpm=60.0 / period_a, units="time")
+            _, bb_chk = librosa.beat.beat_track(y=mb_chk, sr=sr, start_bpm=60.0 / (period_a * ratio), units="time")
+            if ba_chk.size >= 8 and bb_chk.size >= 8:
+                p_a_win = float(np.median(np.diff(ba_chk)))
+                p_b_win = float(np.median(np.diff(bb_chk)))
+                if p_a_win > 0.25 and p_b_win > 0.25:
+                    win_ratio = p_b_win / p_a_win
+                    if abs(win_ratio - ratio) >= 0.004 and abs(win_ratio - 1.0) <= MAX_RATE_DEVIATION + 0.02:
+                        ratio = win_ratio
+                        b_native_sec = (trans_beats + tail_beats) * period_a * ratio
+                        b_raw = decode_stereo_window(path_b, sr, b_start, b_native_sec + 0.05)
     b_start, b_raw = _refine_b_start_after_stretch(
         path_b, sr, a_sliced, b_raw, lead_beats, trans_beats, period_a, ratio, b_start, b_native_sec
     )
