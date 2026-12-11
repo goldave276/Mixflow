@@ -597,9 +597,15 @@ def _try_render_stem_preview(
     ), None
 
 
-def _pick_free_duel_bars(duel_id: str) -> int:
-    """Laisse l'IA explorer librement des durées variées (8 à 24 mesures) quand bars=0."""
-    choices = (8, 12, 16, 20, 24)
+def _choose_brain_duel_bars(duel_id: str, pair: PairWindows) -> int:
+    """Choisit la durée libre (2 à 24 mesures) selon l'écart réel de BPM détecté sur la paire."""
+    if not pair.tempo_matched:
+        # Écart > 12 % (sans stretch) : coupe Open-Format courte de 2 mesures (8 temps).
+        return 2 if abs(pair.rate - 1.0) < 1e-4 else 4
+    if abs(pair.rate - 1.0) > 0.04:
+        choices = (8, 12)
+    else:
+        choices = (8, 12, 16, 20, 24)
     idx = int(duel_id[:4], 16) % len(choices)
     return choices[idx]
 
@@ -616,8 +622,12 @@ def _generate_duel_sync(
     id_b: str,
     duel_id: str,
 ) -> DuelGenerateResponse:
-    target_bars = _pick_free_duel_bars(duel_id) if bars <= 0 else bars
-    pair = prepare_pair(path_a, path_b, bars=target_bars, allow_tempo_mismatch=True)
+    probe_bars = 16 if bars <= 0 else bars
+    pair = prepare_pair(path_a, path_b, bars=probe_bars, allow_tempo_mismatch=True)
+    if bars <= 0:
+        brain_bars = _choose_brain_duel_bars(duel_id, pair)
+        if brain_bars != probe_bars:
+            pair = prepare_pair(path_a, path_b, bars=brain_bars, allow_tempo_mismatch=True)
     critic = _load_critic()
     taste = BradleyTerryTasteModel.load()
     policy = StemPolicyModel.load()

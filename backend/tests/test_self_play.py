@@ -17,6 +17,7 @@ from app.self_play import (
     BradleyTerryTasteModel,
     StemPolicyModel,
     TransitionHistoryTracker,
+    evaluate_candidate,
     extract_pair_features,
     record_duel,
     record_experience,
@@ -352,6 +353,38 @@ class SelfPlayTests(unittest.TestCase):
         vec12 = raw.to_full_vector()
         self.assertEqual(vec12.size, 12)
         self.assertEqual(StemAction.from_vector(vec12), raw)
+
+    def test_mismatched_bpm_penalizes_long_drum_overlap(self) -> None:
+        mismatch_pair = PairWindows(
+            sr=SR,
+            period_a=0.48,
+            rate=1.0,
+            lead_beats=4,
+            trans_beats=16,
+            tail_beats=4,
+            a_raw=np.zeros((2, 1), dtype=np.float32),
+            b_raw=np.zeros((2, 1), dtype=np.float32),
+            a_start_sec=0.0,
+            b_start_sec=0.0,
+            tempo_matched=False,
+        )
+        stems_a, stems_b = _stems(mismatch_pair, 23)
+        critic = TransitionCritic()
+        tight = evaluate_candidate(
+            mismatch_pair,
+            stems_a,
+            stems_b,
+            StemAction(drums_swap_width=0.5, other_overlap=0.25, a_echo_throw=0.70),
+            critic,
+        )
+        muddy = evaluate_candidate(
+            mismatch_pair,
+            stems_a,
+            stems_b,
+            StemAction(drums_swap_width=4.0, other_overlap=1.0),
+            critic,
+        )
+        self.assertGreater(tight.total_score, muddy.total_score)
 
 
 if __name__ == "__main__":

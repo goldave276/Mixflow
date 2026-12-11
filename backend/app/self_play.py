@@ -150,6 +150,12 @@ def evaluate_candidate(
         safety_penalty += 0.35
     if pair.tempo_matched and report.scores["rhythm"] < 0.30:
         safety_penalty += 0.25
+    if not pair.tempo_matched:
+        # Sans verrouillage BPM, pénaliser le chevauchement prolongé des batteries et mélodies.
+        safety_penalty += 0.16 * float(np.clip((clamped.drums_swap_width - 1.0) / 3.0, 0.0, 1.0))
+        safety_penalty += 0.14 * float(np.clip((clamped.other_overlap - 0.40) / 0.60, 0.0, 1.0))
+        if pair.trans_beats > 16:
+            safety_penalty += 0.25
     if report.scores["loudness"] < 0.5:
         safety_penalty += 0.20
     if report.scores["bass"] < 0.35:
@@ -570,6 +576,22 @@ def search_best_transition(
             a_echo_throw=0.50,
         ).clamped()
     )
+    if not pair.tempo_matched:
+        # Option Open-Format courte : relais net batterie/basse avec écho + HPF quand les BPM diffèrent (> 8 %).
+        actions.append(
+            StemAction(
+                drums_swap_pos=0.50,
+                drums_swap_width=0.5,
+                bass_swap_pos=0.50,
+                bass_swap_width=0.5,
+                other_overlap=0.25,
+                a_vocal_out_pos=0.42,
+                b_vocal_in_pos=0.56,
+                vocal_ramp_beats=2.0,
+                a_hpf_sweep=0.65,
+                a_echo_throw=0.70,
+            ).clamped()
+        )
     for idx in range(max(0, n_candidates - len(actions))):
         if effective_originality > 0.0 and idx % 3 == 2:
             # Exploration créative en gardant les échanges drums/basse groupés (sans trou rythmique).
