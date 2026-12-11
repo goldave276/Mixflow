@@ -74,7 +74,7 @@ class SelfPlayTests(unittest.TestCase):
         restored = StemAction.from_vector(raw.to_vector())
         self.assertEqual(raw, restored)
         self.assertLessEqual(raw.drums_swap_pos, 0.80)
-        self.assertGreaterEqual(raw.drums_swap_width, 1.0)
+        self.assertGreaterEqual(raw.drums_swap_width, 0.5)
 
     def test_bradley_terry_learns_pairwise_taste_and_persists(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

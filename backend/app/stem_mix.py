@@ -49,9 +49,9 @@ class StemAction:
             snapped_loop = 0.0
         return StemAction(
             drums_swap_pos=float(np.clip(self.drums_swap_pos, 0.25, 0.75)),
-            drums_swap_width=float(np.clip(self.drums_swap_width, 4.0, 8.0)),
+            drums_swap_width=float(np.clip(self.drums_swap_width, 0.5, 8.0)),
             bass_swap_pos=float(np.clip(self.bass_swap_pos, 0.25, 0.75)),
-            bass_swap_width=float(np.clip(self.bass_swap_width, 2.0, 6.0)),
+            bass_swap_width=float(np.clip(self.bass_swap_width, 0.5, 6.0)),
             other_overlap=float(np.clip(self.other_overlap, 0.25, 1.0)),
             a_vocal_out_pos=float(np.clip(self.a_vocal_out_pos, 0.125, 1.0)),
             b_vocal_in_pos=float(np.clip(self.b_vocal_in_pos, 0.0, 0.875)),
@@ -223,55 +223,20 @@ def build_stem_plan(
     """Construit un `StemPlan` complet à partir d'un `StemAction` borné."""
     act = action.clamped()
     total_beats = float(pair.trans_beats)
-    if not pair.tempo_matched:
-        # Tempos incompatibles (> 12 % d'écart) : relais séquentiel Open-Format sans superposition rythmique.
-        cut_end = 0.48 * total_beats
-        entry_start = 0.50 * total_beats
-        drums_a = 1.0 - _beats_to_ramp(pair, max(0.0, cut_end - 1.5), cut_end)
-        bass_a = 1.0 - _beats_to_ramp(pair, max(0.0, cut_end - 1.5), cut_end)
-        swap_in = _beats_to_ramp(pair, entry_start, min(total_beats, entry_start + 1.0))
-        swap_bass = _beats_to_ramp(pair, entry_start, min(total_beats, entry_start + 1.0))
-        other_out = _beats_to_ramp(pair, 0.25 * total_beats, 0.58 * total_beats)
-        other_in = _beats_to_ramp(pair, 0.42 * total_beats, 0.72 * total_beats)
-        a_out = 0.42 * total_beats
-        b_in = 0.52 * total_beats
-        gain_voc_a = 1.0 - _beats_to_ramp(pair, max(0.0, a_out - 2.0), a_out)
-        gain_voc_b = _beats_to_ramp(pair, b_in, min(total_beats, b_in + 2.0))
-        overlap = vocal_overlap(pair, stems_a["vocals"], stems_b["vocals"], gain_voc_a, gain_voc_b)
-        boundary_cost = vocal_boundary_cost(
-            pair, stems_a["vocals"], stems_b["vocals"], a_out, b_in, 2.0
-        )
-        return StemPlan(
-            gains_a={
-                "drums": drums_a,
-                "bass": bass_a,
-                "other": np.sqrt(1.0 - other_out),
-                "vocals": gain_voc_a,
-            },
-            gains_b={
-                "drums": swap_in,
-                "bass": swap_bass,
-                "other": np.sqrt(other_in),
-                "vocals": gain_voc_b,
-            },
-            a_vocal_out_beat=a_out,
-            b_vocal_in_beat=b_in,
-            vocal_overlap=overlap,
-            vocal_boundary_cost=boundary_cost,
-        )
-
     drums_mid = act.drums_swap_pos * total_beats
     bass_mid = act.bass_swap_pos * total_beats
-    drums_width = min(act.drums_swap_width, 4.0) if total_beats >= 32.0 else act.drums_swap_width
-    bass_width = min(act.bass_swap_width, 3.0) if total_beats >= 32.0 else act.bass_swap_width
-    if total_beats >= 64.0:
-        # Transitions longues (>= 16 mesures) : caler les relais sur des frontières de 1 ou 2 mesures.
-        phrase_step = 8.0 if total_beats >= 80.0 else 4.0
-        drums_mid = float(np.clip(round(drums_mid / phrase_step) * phrase_step, 4.0, total_beats - 4.0))
-        bass_mid = float(np.clip(round(bass_mid / 4.0) * 4.0, 4.0, total_beats - 4.0))
-        drums_width = max(drums_width, 4.0)
-        if total_beats >= 80.0:
-            bass_width = max(bass_width, 4.0)
+    if not pair.tempo_matched:
+        # Tempos incompatibles : respecte l'action de l'IA et les 4 FX tout en bornant la largeur de chevauchement.
+        drums_width = min(act.drums_swap_width, 2.0)
+        bass_width = min(act.bass_swap_width, 2.0)
+    else:
+        drums_width = act.drums_swap_width
+        bass_width = act.bass_swap_width
+        if total_beats >= 64.0:
+            # Transitions longues (>= 16 mesures) : caler les relais sur des frontières de 1 ou 2 mesures.
+            phrase_step = 8.0 if total_beats >= 80.0 else 4.0
+            drums_mid = float(np.clip(round(drums_mid / phrase_step) * phrase_step, 4.0, total_beats - 4.0))
+            bass_mid = float(np.clip(round(bass_mid / 4.0) * 4.0, 4.0, total_beats - 4.0))
     if tension_cut_beats > 0.0 and total_beats >= 12.0:
         cut = float(np.clip(tension_cut_beats, 0.5, 2.0))
         drop_beat = float(np.clip(round(drums_mid / 4.0) * 4.0, 4.0, total_beats - 4.0))
@@ -290,6 +255,12 @@ def build_stem_plan(
             max(0.0, bass_mid - bass_width * 0.5),
             min(total_beats, bass_mid + bass_width * 0.5),
         )
+    elif not pair.tempo_matched:
+        # Tempos incompatibles : relais séquentiel strict autour de drums_mid / bass_mid (zéro superposition).
+        drums_a = 1.0 - _beats_to_ramp(pair, max(0.0, drums_mid - drums_width), drums_mid)
+        swap_in = _beats_to_ramp(pair, drums_mid, min(total_beats, drums_mid + drums_width))
+        bass_a = 1.0 - _beats_to_ramp(pair, max(0.0, bass_mid - bass_width), bass_mid)
+        swap_bass = _beats_to_ramp(pair, bass_mid, min(total_beats, bass_mid + bass_width))
     else:
         swap_in = _beats_to_ramp(
             pair,

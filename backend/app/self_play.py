@@ -96,7 +96,7 @@ def extract_outcome_features(
     report: CriticReport,
     action: StemAction,
 ) -> list[float]:
-    """14 descripteurs scalaires d'une transition rendue (pour le modèle de goût)."""
+    """18 descripteurs scalaires d'une transition rendue (6 métriques + 12 outils stems/FX)."""
     return [
         round(float(plan.vocal_overlap), 5),
         round(float(report.scores["rhythm"]), 5),
@@ -104,7 +104,7 @@ def extract_outcome_features(
         round(float(report.scores["loudness"]), 5),
         round(float(report.scores["headroom"]), 5),
         round(float(report.scores["stereo"]), 5),
-        *[round(float(v), 5) for v in action.to_vector()],
+        *[round(float(v), 5) for v in action.to_full_vector()],
     ]
 
 
@@ -193,17 +193,24 @@ class BradleyTerryTasteModel:
     def ready(self) -> bool:
         return self.coef is not None and self.duel_count >= MIN_DUELS_FOR_TASTE
 
+    @staticmethod
+    def _pad_outcome(features: list[float] | np.ndarray, target_dim: int = 18) -> np.ndarray:
+        arr = np.asarray(features, dtype=np.float64).ravel()
+        if arr.size >= target_dim:
+            return arr[:target_dim]
+        return np.pad(arr, (0, target_dim - arr.size), constant_values=0.0)
+
     def fit(self, duels: list[dict[str, Any]]) -> bool:
-        usable = [d for d in duels if d.get("winner") in ("a", "b", "neither")]
+        usable = [d for d in duels if d.get("winner") in ("a", "b", "neither", "tie")]
         self.duel_count = len(usable)
         if len(usable) < MIN_DUELS_FOR_TASTE:
             self.coef = None
             return False
 
-        all_fa = [np.asarray(d["features_a"], dtype=np.float64) for d in usable]
-        all_fb = [np.asarray(d["features_b"], dtype=np.float64) for d in usable]
+        all_fa = [self._pad_outcome(d["features_a"]) for d in usable]
+        all_fb = [self._pad_outcome(d["features_b"]) for d in usable]
         ref_clean = np.asarray(
-            [0.0, 0.92, 0.92, 0.92, 1.0, 0.92, 0.5, 4.0, 0.5, 2.0, 0.625, 0.35, 0.60, 4.0],
+            [0.0, 0.92, 0.92, 0.92, 1.0, 0.92, 0.5, 4.0, 0.5, 2.0, 0.625, 0.35, 0.60, 4.0, 0.0, 0.0, 0.0, 0.0],
             dtype=np.float64,
         )
         scaler = StandardScaler(with_mean=True, with_std=True)
@@ -213,27 +220,35 @@ class BradleyTerryTasteModel:
         z_ref = (ref_clean - scaler.mean_) / scale
         x_rows: list[np.ndarray] = []
         y_rows: list[int] = []
+        weights: list[float] = []
         for duel, fa, fb in zip(usable, all_fa, all_fb):
             za = (fa - scaler.mean_) / scale
             zb = (fb - scaler.mean_) / scale
-            if duel["winner"] == "neither":
+            winner = duel["winner"]
+            if winner == "neither":
                 for bad_z in (za, zb):
                     diff = z_ref - bad_z
-                    x_rows.append(diff)
-                    y_rows.append(1)
-                    x_rows.append(-diff)
-                    y_rows.append(0)
+                    x_rows.extend((diff, -diff))
+                    y_rows.extend((1, 0))
+                    weights.extend((1.0, 1.0))
                 continue
-            diff = (za - zb) if duel["winner"] == "a" else (zb - za)
-            x_rows.append(diff)
-            y_rows.append(1)
-            x_rows.append(-diff)
-            y_rows.append(0)
+            if winner == "tie":
+                # Égalité : A et B ont une qualité proche, on attire les deux vers un équilibre neutre sans biais A/B.
+                for good_z in (za, zb):
+                    diff = good_z - z_ref
+                    x_rows.extend((diff, -diff))
+                    y_rows.extend((1, 0))
+                    weights.extend((0.25, 0.25))
+                continue
+            diff = (za - zb) if winner == "a" else (zb - za)
+            x_rows.extend((diff, -diff))
+            y_rows.extend((1, 0))
+            weights.extend((1.0, 1.0))
 
         x = np.vstack(x_rows)
         y = np.asarray(y_rows, dtype=np.int64)
         clf = LogisticRegression(C=0.5, max_iter=500, fit_intercept=False)
-        clf.fit(x, y)
+        clf.fit(x, y, sample_weight=np.asarray(weights, dtype=np.float64))
         self.mean = scaler.mean_
         self.scale = scale
         self.coef = clf.coef_[0]
@@ -247,7 +262,7 @@ class BradleyTerryTasteModel:
         # une collision vocale (indice 0) ni pénaliser la stabilité rythmique/technique (1..5).
         coef[0] = min(0.0, coef[0])
         coef[1:6] = np.maximum(0.0, coef[1:6])
-        x = (np.asarray(outcome_features, dtype=np.float64) - self.mean) / self.scale
+        x = (self._pad_outcome(outcome_features, self.mean.size) - self.mean) / self.scale
         logit = float(np.clip(np.dot(coef, x), -12.0, 12.0))
         return float(1.0 / (1.0 + np.exp(-logit)))
 
@@ -479,20 +494,20 @@ def search_best_transition(
     vocal_plan = plan_stem_transition(pair, stems_a, stems_b)
     anchor_a_out = float(np.clip(vocal_plan.a_vocal_out_beat / float(max(1, pair.trans_beats)), 0.125, 1.0))
     anchor_b_in = float(np.clip(vocal_plan.b_vocal_in_beat / float(max(1, pair.trans_beats)), 0.0, 0.875))
-    center_vec = center.to_vector()
+    center_vec = center.to_full_vector()
     anchor_vec = center_vec.copy()
     anchor_vec[5] = anchor_a_out
     anchor_vec[6] = anchor_b_in
     if pair.trans_beats >= 40:
         anchor_vec[7] = max(anchor_vec[7], 6.5)
 
-    noise_scales = np.asarray([0.15, 1.5, 0.15, 1.2, 0.25, 0.25, 0.25, 1.6], dtype=np.float64)
+    noise_scales = np.asarray([0.15, 1.5, 0.15, 1.2, 0.25, 0.25, 0.25, 1.6, 0.28, 0.28, 0.28, 1.2], dtype=np.float64)
     effective_originality = float(originality)
     if intent in ("build_peak", "surprise_switch"):
         effective_originality = max(effective_originality, 0.55)
     explore_mult = 1.0 + max(0.0, effective_originality) * 0.6
-    low_bounds = np.asarray([0.25, 4.0, 0.25, 2.0, 0.25, 0.125, 0.0, 2.0], dtype=np.float64)
-    high_bounds = np.asarray([0.75, 8.0, 0.75, 6.0, 1.0, 1.0, 0.875, 10.0], dtype=np.float64)
+    low_bounds = np.asarray([0.25, 0.5, 0.25, 0.5, 0.25, 0.125, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    high_bounds = np.asarray([0.75, 8.0, 0.75, 6.0, 1.0, 1.0, 0.875, 10.0, 1.0, 1.0, 1.0, 4.0], dtype=np.float64)
 
     rng = np.random.default_rng(seed)
     harmony_score = None
@@ -605,18 +620,18 @@ def search_best_transition(
         else:
             if idx % 5 == 4:
                 # Redémarrage diversifié pour éviter de s'enfermer dans un optimum local.
-                base = StemAction().to_vector()
+                base = StemAction().to_full_vector()
                 scale = noise_scales * 1.4 * explore_mult
             elif idx % 2 == 0:
                 base = anchor_vec
-                scale = noise_scales * np.asarray([1.0, 1.0, 1.0, 1.0, 1.0, 0.3, 0.3, 0.8]) * explore_mult
+                scale = noise_scales * np.asarray([1.0, 1.0, 1.0, 1.0, 1.0, 0.3, 0.3, 0.8, 1.0, 1.0, 1.0, 1.0]) * explore_mult
             else:
                 base = center_vec
                 scale = noise_scales * explore_mult
             sample = base + rng.normal(0.0, scale)
         act = StemAction.from_vector(sample)
-        if effective_originality > 0.0 and idx % 2 == 1:
-            # Exploration libre sur les 4 outils FX (sweep, echo, LPF, loop) + relais rythmique tôt/tard.
+        if effective_originality > 0.0 and idx % 2 == 1 and (act.a_hpf_sweep + act.a_echo_throw + act.b_lpf_intro) < 0.15:
+            # Exploration libre sur les 4 outils FX quand le centre n'en propose aucun.
             act = StemAction(
                 drums_swap_pos=act.drums_swap_pos,
                 drums_swap_width=act.drums_swap_width,

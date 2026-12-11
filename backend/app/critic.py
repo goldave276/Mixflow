@@ -363,12 +363,16 @@ class TransitionCritic:
 
     def score_raw(self, raw: dict[str, float]) -> CriticReport:
         limits = self.profile.limits
+        rhythm_score = min(
+            _score(raw["pulse_spread"], limits["pulse_spread"]),
+            _score(raw["grid_shift"], limits["grid_shift"]),
+            _score(raw["tempo_gap_pct"], limits["tempo_gap_pct"]),
+        )
+        if raw.get("grid_evaluated", 1.0) == 0.0:
+            # Si la grille est illisible (fenêtre trop courte ou dérive > 6 %), ne pas accorder 1.0 aveuglément.
+            rhythm_score = min(rhythm_score, 0.65)
         scores = {
-            "rhythm": min(
-                _score(raw["pulse_spread"], limits["pulse_spread"]),
-                _score(raw["grid_shift"], limits["grid_shift"]),
-                _score(raw["tempo_gap_pct"], limits["tempo_gap_pct"]),
-            ),
+            "rhythm": rhythm_score,
             "bass": _score(raw["bass_spike_db"], limits["bass_spike_db"]),
             "loudness": _score(raw["loudness_dev_db"], limits["loudness_dev_db"]),
             "headroom": _score(raw["clip_fraction"], limits["clip_fraction"]),
