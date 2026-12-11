@@ -538,7 +538,6 @@ def _try_render_stem_preview(
                 best = short_best
         except (LabError, StemUnavailable, OSError, ValueError):
             pass
-    stem_history_tracker.record(transition_signature(pair, best.action))
     clean = [
         cand for cand in ranked
         if (not pair.tempo_matched or cand.report.scores["rhythm"] >= 0.65)
@@ -548,12 +547,13 @@ def _try_render_stem_preview(
     ]
     if clean:
         best = clean[0]
+    stem_history_tracker.record(transition_signature(pair, best.action))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     sf.write(output_path, best.mix.T, LAB_SR, subtype="PCM_16")
     _prune_old_previews(output_path.parent)
     transition_sec = round(pair.trans_beats * pair.period_a, 3)
     outgoing_start = round(pair.a_start_sec + pair.lead_beats * pair.period_a, 3)
-    actual_bars = max(4, pair.trans_beats // 4)
+    actual_bars = max(2, pair.trans_beats // 4)
     plan = {
         "schema": "mixflow.transition-plan.v1",
         "from_deck": "A",
