@@ -598,10 +598,10 @@ def _try_render_stem_preview(
 
 
 def _choose_brain_duel_bars(duel_id: str, pair: PairWindows) -> int:
-    """Choisit la durée libre (2 à 24 mesures) selon l'écart réel de BPM détecté sur la paire."""
+    """Choisit la durée libre (4 à 24 mesures) selon l'écart réel de BPM détecté sur la paire."""
     if not pair.tempo_matched:
-        # Écart > 12 % (sans stretch) : coupe Open-Format courte de 2 mesures (8 temps).
-        return 2 if abs(pair.rate - 1.0) < 1e-4 else 4
+        # Minimum 4 mesures (16 temps) pour laisser l'air de calibrer proprement sans précipitation.
+        return 4
     if abs(pair.rate - 1.0) > 0.04:
         choices = (8, 12)
     else:

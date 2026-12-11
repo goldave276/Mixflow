@@ -206,8 +206,8 @@ class DuelGenerateResponse(BaseModel):
 
 class DuelVoteRequest(BaseModel):
     pair: str = Field(min_length=1)
-    features_a: list[float] = Field(min_length=14, max_length=14)
-    features_b: list[float] = Field(min_length=14, max_length=14)
+    features_a: list[float] = Field(min_length=14, max_length=18)
+    features_b: list[float] = Field(min_length=14, max_length=18)
     winner: Literal["a", "b", "tie", "neither"]
 
 
