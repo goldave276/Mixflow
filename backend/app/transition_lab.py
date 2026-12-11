@@ -435,7 +435,7 @@ def _refine_b_start_after_stretch(
     b_start: float,
     b_native_sec: float,
 ) -> tuple[float, np.ndarray]:
-    """Micro-calage post-stretch sur l'audio réel décodé (corrige la latence résiduelle < 15 ms)."""
+    """Calage fin post-stretch sur les transitoires basses (kick/basse) et la phase des temps."""
     lead_n = int(round(lead_beats * period_a * sr))
     trans_n = int(round(trans_beats * period_a * sr))
     a_win = a_sliced[:, lead_n : lead_n + trans_n]
@@ -445,36 +445,59 @@ def _refine_b_start_after_stretch(
         return b_start, b_raw
     ma = np.mean(a_win[:, :n], axis=0).astype(np.float32)
     mb = np.mean(b_stretched[:, :n], axis=0).astype(np.float32)
+    sos_low = butter(4, 180.0, btype="low", fs=sr, output="sos")
+    ma_low = sosfilt(sos_low, ma).astype(np.float32)
+    mb_low = sosfilt(sos_low, mb).astype(np.float32)
     hop = 512
-    oa = librosa.onset.onset_strength(y=ma, sr=sr, hop_length=hop, n_fft=2048)
-    ob = librosa.onset.onset_strength(y=mb, sr=sr, hop_length=hop, n_fft=2048)
-    m = min(oa.size, ob.size)
+    oa_low = librosa.onset.onset_strength(y=ma_low, sr=sr, hop_length=hop, n_fft=2048)
+    ob_low = librosa.onset.onset_strength(y=mb_low, sr=sr, hop_length=hop, n_fft=2048)
+    oa_full = librosa.onset.onset_strength(y=ma, sr=sr, hop_length=hop, n_fft=2048)
+    ob_full = librosa.onset.onset_strength(y=mb, sr=sr, hop_length=hop, n_fft=2048)
+    m = min(oa_low.size, ob_low.size, oa_full.size, ob_full.size)
     max_lag = max(1, int(round(0.50 * period_a * sr / hop)))
     if m <= max_lag + 8:
         return b_start, b_raw
 
     lag_scores: dict[int, float] = {}
     for lag in range(-max_lag, max_lag + 1):
-        u = oa[lag:m] if lag >= 0 else oa[: m + lag]
-        v = ob[: m - lag] if lag >= 0 else ob[-lag:m]
-        denom = float(np.linalg.norm(u) * np.linalg.norm(v))
-        lag_scores[lag] = float(np.dot(u, v) / denom) if denom > 1e-8 else 0.0
+        ul = oa_low[lag:m] if lag >= 0 else oa_low[: m + lag]
+        vl = ob_low[: m - lag] if lag >= 0 else ob_low[-lag:m]
+        uf = oa_full[lag:m] if lag >= 0 else oa_full[: m + lag]
+        vf = ob_full[: m - lag] if lag >= 0 else ob_full[-lag:m]
+        dl = float(np.linalg.norm(ul) * np.linalg.norm(vl))
+        df = float(np.linalg.norm(uf) * np.linalg.norm(vf))
+        cl = float(np.dot(ul, vl) / dl) if dl > 1e-8 else 0.0
+        cf = float(np.dot(uf, vf) / df) if df > 1e-8 else 0.0
+        lag_scores[lag] = 0.65 * cl + 0.35 * cf
 
     best_lag, best_corr = max(lag_scores.items(), key=lambda item: item[1])
     corr_zero = lag_scores.get(0, 0.0)
-    if abs(best_lag) < 2 or best_corr < 0.35 or best_corr < corr_zero + 0.08:
+    shift_sec: float | None = None
+    if abs(best_lag) >= 1 and best_corr >= 0.22 and best_corr >= corr_zero + 0.02:
+        refined_lag = float(best_lag)
+        if (best_lag - 1) in lag_scores and (best_lag + 1) in lag_scores:
+            sl = lag_scores[best_lag - 1]
+            sm = best_corr
+            sr_val = lag_scores[best_lag + 1]
+            denom = sl - 2.0 * sm + sr_val
+            if denom < -1e-8:
+                refined_lag += float(np.clip(0.5 * (sl - sr_val) / denom, -0.5, 0.5))
+        shift_sec = -refined_lag * (hop / float(sr)) * ratio
+    else:
+        _, ba = librosa.beat.beat_track(y=ma, sr=sr, start_bpm=60.0 / period_a, units="time")
+        _, bb = librosa.beat.beat_track(y=mb, sr=sr, start_bpm=60.0 / period_a, units="time")
+        if ba.size >= 4 and bb.size >= 4:
+            # Différence de phase circulaire (mod period_a) entre la grille réelle de B et celle de A.
+            signed_diffs = [((b - a + 0.5 * period_a) % period_a) - 0.5 * period_a for b in bb[:12] for a in ba[:12] if abs(b - a) < 0.55 * period_a]
+            if signed_diffs:
+                med_phase = float(np.median(signed_diffs))
+                if 0.025 <= abs(med_phase) <= 0.48 * period_a:
+                    shift_sec = med_phase * ratio
+
+    if shift_sec is None or abs(shift_sec) < 0.008:
         return b_start, b_raw
 
-    refined_lag = float(best_lag)
-    if (best_lag - 1) in lag_scores and (best_lag + 1) in lag_scores:
-        sl = lag_scores[best_lag - 1]
-        sm = best_corr
-        sr_val = lag_scores[best_lag + 1]
-        denom = sl - 2.0 * sm + sr_val
-        if denom < -1e-8:
-            refined_lag += float(np.clip(0.5 * (sl - sr_val) / denom, -0.5, 0.5))
-
-    new_b_start = max(0.0, b_start - refined_lag * (hop / float(sr)) * ratio)
+    new_b_start = max(0.0, b_start + shift_sec)
     new_b_raw = decode_stereo_window(path_b, sr, new_b_start, b_native_sec + 0.05)
     return new_b_start, new_b_raw
 
