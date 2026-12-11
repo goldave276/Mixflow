@@ -324,7 +324,7 @@ def measure(audio: np.ndarray, sample_rate: int) -> dict[str, float]:
         smooth = np.convolve(bass_db, np.ones(3) / 3.0, mode="valid")
         q = max(2, smooth.size // 4)
         solo_ref = float(max(np.median(smooth[:q]), np.median(smooth[-q:])))
-        bass_spike = float(max(0.0, np.max(smooth[q:-q]) - solo_ref))
+        bass_spike = float(max(0.0, np.percentile(smooth[q:-q], 90) - solo_ref))
     else:
         bass_spike = 0.0
 

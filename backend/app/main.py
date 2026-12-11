@@ -95,6 +95,89 @@ transition_preference_model = TransitionPreferenceModel(settings.transition_mode
 stem_history_tracker = TransitionHistoryTracker(window=8, max_repeats=2)
 RENDER_SEMAPHORE = asyncio.Semaphore(2)
 PENDING_DUEL_EXPERIENCES: dict[str, tuple[list[float], object, CandidateResult, CandidateResult]] = {}
+PENDING_DUEL_ALIASES: dict[str, str] = {}
+PENDING_DUELS_PATH = Path(__file__).resolve().parent.parent / "data" / "models" / "pending_duels.json"
+
+
+def _slice_or_separate_short_pair(
+    pair: PairWindows,
+    raw_a: dict[str, np.ndarray],
+    raw_b: dict[str, np.ndarray],
+    short_pair: PairWindows,
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Réutilise les stems déjà séparés si la fenêtre courte est incluse dans la grande (évite un 2e Demucs)."""
+    off_a = int(round((short_pair.a_start_sec - pair.a_start_sec) * pair.sr))
+    off_b = int(round((short_pair.b_start_sec - pair.b_start_sec) * pair.sr))
+    need_a = short_pair.a_raw.shape[1]
+    need_b = short_pair.b_raw.shape[1]
+    len_a = raw_a[STEM_NAMES[0]].shape[1]
+    len_b = raw_b[STEM_NAMES[0]].shape[1]
+    if 0 <= off_a and off_a + need_a <= len_a and 0 <= off_b and off_b + need_b <= len_b:
+        return (
+            {name: raw_a[name][:, off_a : off_a + need_a] for name in STEM_NAMES},
+            {name: raw_b[name][:, off_b : off_b + need_b] for name in STEM_NAMES},
+        )
+    return separate_window(short_pair.a_raw, short_pair.sr), separate_window(short_pair.b_raw, short_pair.sr)
+
+
+def _save_pending_duels_disk() -> None:
+    try:
+        PENDING_DUELS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        serializable: dict[str, Any] = {}
+        for key, (pf, env, cand_a, cand_b) in list(PENDING_DUEL_EXPERIENCES.items())[-32:]:
+            serializable[key] = {
+                "pf": pf,
+                "env": np.round(np.asarray(env), 4).tolist() if env is not None else None,
+                "a": {
+                    "action": cand_a.action.to_full_vector().tolist(),
+                    "score": cand_a.total_score,
+                    "overlap": cand_a.plan.vocal_overlap,
+                    "critic": cand_a.report.overall,
+                },
+                "b": {
+                    "action": cand_b.action.to_full_vector().tolist(),
+                    "score": cand_b.total_score,
+                    "overlap": cand_b.plan.vocal_overlap,
+                    "critic": cand_b.report.overall,
+                },
+            }
+        PENDING_DUELS_PATH.write_text(
+            json.dumps({"duels": serializable, "aliases": PENDING_DUEL_ALIASES}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def _pop_pending_duel(duel_id: str | None, pair_label: str) -> tuple[list[float], object, CandidateResult, CandidateResult] | None:
+    key = duel_id or PENDING_DUEL_ALIASES.pop(pair_label, None)
+    if key and key in PENDING_DUEL_EXPERIENCES:
+        return PENDING_DUEL_EXPERIENCES.pop(key)
+    if PENDING_DUELS_PATH.is_file():
+        try:
+            data = json.loads(PENDING_DUELS_PATH.read_text(encoding="utf-8"))
+            aliases = data.get("aliases", {})
+            lookup_key = key or aliases.get(pair_label)
+            entry = data.get("duels", {}).pop(lookup_key, None) if lookup_key else None
+            if entry is not None:
+                from .critic import CriticReport
+                from .stem_mix import StemAction, StemPlan
+                PENDING_DUELS_PATH.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+                def _rebuild(item: dict[str, Any]) -> CandidateResult:
+                    return CandidateResult(
+                        action=StemAction.from_vector(item["action"]),
+                        plan=StemPlan({}, {}, 0.0, 0.0, float(item["overlap"]), 0.0),
+                        report=CriticReport(float(item["critic"]), {}, {}, "disk"),
+                        taste_score=0.5,
+                        total_score=float(item["score"]),
+                        outcome_features=[],
+                        mix=np.zeros((2, 1), dtype=np.float32),
+                    )
+                env_arr = np.asarray(entry["env"], dtype=np.float32) if entry.get("env") is not None else None
+                return entry["pf"], env_arr, _rebuild(entry["a"]), _rebuild(entry["b"])
+        except (OSError, ValueError, KeyError):
+            pass
+    return None
 
 # Hydrate les métriques d'un modèle créé avant leur ajout au fichier d'état,
 # sans relancer un entraînement au démarrage du service.
@@ -512,15 +595,14 @@ def _try_render_stem_preview(
                 bars=8,
                 allow_tempo_mismatch=True,
             )
-            short_raw_a = separate_window(short_pair.a_raw, short_pair.sr)
-            short_raw_b = separate_window(short_pair.b_raw, short_pair.sr)
+            short_raw_a, short_raw_b = _slice_or_separate_short_pair(pair, raw_a, raw_b, short_pair)
             short_stems_a = {}
             short_stems_b = {}
             for name in STEM_NAMES:
                 short_stems_a[name], short_stems_b[name] = short_pair.place(
                     short_raw_a[name], short_pair.stretch_b(short_raw_b[name])
                 )
-            short_best, _ = search_best_transition(
+            short_best, short_ranked = search_best_transition(
                 short_pair,
                 short_stems_a,
                 short_stems_b,
@@ -536,6 +618,7 @@ def _try_render_stem_preview(
             if short_best.report.scores["rhythm"] > best.report.scores["rhythm"] + 0.10:
                 pair = short_pair
                 best = short_best
+                ranked = short_ranked
         except (LabError, StemUnavailable, OSError, ValueError):
             pass
     clean = [
@@ -655,8 +738,7 @@ def _generate_duel_sync(
             )
             if bars <= 0 and pair.trans_beats >= 48 and pair.tempo_matched and best.report.scores["rhythm"] < 0.45:
                 short_pair = prepare_pair(path_a, path_b, bars=8, allow_tempo_mismatch=True)
-                short_raw_a = separate_window(short_pair.a_raw, short_pair.sr)
-                short_raw_b = separate_window(short_pair.b_raw, short_pair.sr)
+                short_raw_a, short_raw_b = _slice_or_separate_short_pair(pair, raw_a, raw_b, short_pair)
                 short_sa, short_sb = {}, {}
                 for name in STEM_NAMES:
                     short_sa[name], short_sb[name] = short_pair.place(
@@ -696,7 +778,9 @@ def _generate_duel_sync(
             env = extract_temporal_envelopes(stems_a, stems_b, pair.lead_n, pair.lead_n + pair.trans_n)
             if len(PENDING_DUEL_EXPERIENCES) >= 32:
                 PENDING_DUEL_EXPERIENCES.pop(next(iter(PENDING_DUEL_EXPERIENCES)))
-            PENDING_DUEL_EXPERIENCES[pair_label] = (pf, env, best, challenger)
+            PENDING_DUEL_EXPERIENCES[duel_id] = (pf, env, best, challenger)
+            PENDING_DUEL_ALIASES[pair_label] = duel_id
+            _save_pending_duels_disk()
             out_a.parent.mkdir(parents=True, exist_ok=True)
             sf.write(out_a, best.mix.T, LAB_SR, subtype="PCM_16")
             sf.write(out_b, challenger.mix.T, LAB_SR, subtype="PCM_16")
@@ -805,7 +889,7 @@ async def generate_duel_endpoint(
 @app.post("/v1/duels/vote", response_model=DuelStatusResponse)
 def vote_duel_endpoint(payload: DuelVoteRequest) -> DuelStatusResponse:
     record_duel(payload.pair, payload.features_a, payload.features_b, payload.winner)
-    pending = PENDING_DUEL_EXPERIENCES.pop(payload.pair, None)
+    pending = _pop_pending_duel(payload.duel_id, payload.pair)
     if pending is not None and payload.winner in ("a", "b"):
         pf, env, cand_a, cand_b = pending
         chosen = cand_a if payload.winner == "a" else cand_b

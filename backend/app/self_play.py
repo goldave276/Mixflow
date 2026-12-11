@@ -486,6 +486,14 @@ def search_best_transition(
         pair.lead_n,
         pair.lead_n + pair.trans_n,
     )
+    if lookahead_c is None:
+        tail_start = pair.lead_n + pair.trans_n
+        lookahead_c = [
+            float(np.clip(np.sqrt(np.mean(stems_b[name][:, tail_start:] ** 2)) * 4.0, 0.0, 1.0))
+            if stems_b[name].shape[1] > tail_start + 16
+            else 0.0
+            for name in ("drums", "bass", "other", "vocals")
+        ]
     center = (
         policy.predict(pair_features, envelopes=envelopes, lookahead=lookahead_c)
         if policy is not None
