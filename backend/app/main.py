@@ -10,6 +10,7 @@ from pathlib import Path
 
 from typing import Literal
 
+import numpy as np
 import soundfile as sf
 from fastapi import FastAPI, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
