@@ -6,7 +6,9 @@ import numpy as np
 
 from app.harmony import harmonic_compatibility
 from app.stem_mix import (
+    CreativeTool,
     StemAction,
+    calibrate_stem_levels,
     baseline_vocal_overlap,
     build_stem_plan,
     mix_stems,
@@ -73,6 +75,63 @@ class StemMixTests(unittest.TestCase):
         self.assertLess(drums_a[end - 1], 0.01)
         self.assertLess(drums_b[start + 1], 0.01)
         self.assertGreater(drums_b[end - 1], 0.99)
+
+    def test_short_tempo_matched_transition_uses_sequential_drum_relay(self) -> None:
+        action = StemAction(drums_swap_pos=0.53, drums_swap_width=1.8, bass_swap_pos=0.53)
+        plan = build_stem_plan(self.pair, self.stems_a, self.stems_b, action)
+        sl = slice(self.pair.lead_n, self.pair.lead_n + self.pair.trans_n)
+        overlap = float(np.mean(plan.gains_a["drums"][sl] * plan.gains_b["drums"][sl]))
+        self.assertLess(overlap, 0.01)
+
+    def test_creative_mode_does_not_override_the_mix_geometry(self) -> None:
+        action = StemAction(
+            drums_swap_pos=0.36,
+            bass_swap_pos=0.60,
+            other_overlap=0.82,
+            a_vocal_out_pos=0.70,
+            b_vocal_in_pos=0.46,
+        )
+        relay = build_stem_plan(
+            self.pair,
+            self.stems_a,
+            self.stems_b,
+            action,
+            transition_mode="relay_cut",
+        )
+        creative = build_stem_plan(
+            self.pair,
+            self.stems_a,
+            self.stems_b,
+            action,
+            transition_mode="echo_freeze",
+        )
+        for stem in STEM_NAMES:
+            np.testing.assert_allclose(relay.gains_a[stem], creative.gains_a[stem])
+            np.testing.assert_allclose(relay.gains_b[stem], creative.gains_b[stem])
+        self.assertEqual(relay.a_vocal_out_beat, creative.a_vocal_out_beat)
+        self.assertEqual(relay.b_vocal_in_beat, creative.b_vocal_in_beat)
+        self.assertEqual(relay.a_echo_throw, creative.a_echo_throw)
+
+    def test_audio_guided_handoff_moves_a_stale_drum_action(self) -> None:
+        stems_a = {name: np.zeros_like(self.stems_a[name]) for name in STEM_NAMES}
+        stems_b = {name: np.zeros_like(self.stems_b[name]) for name in STEM_NAMES}
+        start = self.pair.lead_n
+        handoff = start + self.pair.beat(24)
+        end = start + self.pair.trans_n
+        stems_a["drums"][:, start:handoff] = 0.25
+        stems_b["drums"][:, handoff:end] = 0.25
+        plan = build_stem_plan(
+            self.pair,
+            stems_a,
+            stems_b,
+            StemAction(drums_swap_pos=0.35),
+            transition_mode="relay_cut",
+        )
+        early = start + self.pair.beat(12)
+        late = start + self.pair.beat(24)
+        self.assertLess(float(plan.gains_b["drums"][early]), 0.15)
+        self.assertGreater(float(plan.gains_b["drums"][late]), 0.35)
+        self.assertGreater(float(plan.gains_b["drums"][late + self.pair.beat(4)]), 0.90)
 
     def test_gains_are_bounded_and_cover_the_timeline(self) -> None:
         for gains in (self.plan.gains_a, self.plan.gains_b):
@@ -222,6 +281,50 @@ class StemMixTests(unittest.TestCase):
         self.assertTrue(np.all(np.isfinite(fx_mix)))
         self.assertLessEqual(float(np.max(np.abs(fx_mix))), 0.99)
         self.assertGreater(float(np.mean(np.abs(fx_mix - clean_mix))), 1e-4)
+
+    def test_creative_tool_chain_is_bounded_and_empty_chain_is_backward_compatible(self) -> None:
+        pair = _pair()
+        stems_a, stems_b = _stems(pair, 29)
+        plan = build_stem_plan(pair, stems_a, stems_b, StemAction())
+        clean = mix_stems(stems_a, stems_b, plan)
+        tools = (
+            CreativeTool("stutter", "a_drums", 8.0, 2.0, 0.75),
+            CreativeTool("silence_cut", "b_other", 18.0, 1.0, 0.65),
+            CreativeTool("reverse_throw", "a_vocals", 24.0, 2.0, 0.8),
+        )
+        creative = mix_stems(stems_a, stems_b, plan, tool_chain=tools)
+        self.assertTrue(np.all(np.isfinite(creative)))
+        self.assertLessEqual(float(np.max(np.abs(creative))), 0.99)
+        self.assertGreater(float(np.mean(np.abs(creative - clean))), 1e-5)
+        self.assertTrue(np.allclose(clean, mix_stems(stems_a, stems_b, plan, tool_chain=())))
+        self.assertEqual(CreativeTool.from_json(tools[0].to_json(), pair.trans_beats), tools[0].clamped(pair.trans_beats))
+
+    def test_stem_level_calibration_reduces_drum_and_other_mismatch(self) -> None:
+        pair = _pair()
+        stems_a, stems_b = _stems(pair, 37)
+        stems_b["drums"] *= 3.0
+        stems_b["other"] *= 0.25
+        calibrated_a, calibrated_b = calibrate_stem_levels(stems_a, stems_b, pair)
+        start, end = pair.lead_n, pair.lead_n + pair.trans_n
+        for name in ("drums", "other"):
+            rms_a = float(np.sqrt(np.mean(calibrated_a[name][:, start:end] ** 2)))
+            rms_b = float(np.sqrt(np.mean(calibrated_b[name][:, start:end] ** 2)))
+            self.assertLess(abs(rms_a - rms_b), max(0.02, 0.35 * max(rms_a, rms_b)))
+
+    def test_low_other_overlap_does_not_start_b_at_transition_zero(self) -> None:
+        pair = _pair()
+        stems_a, stems_b = _stems(pair, 43)
+        plan = build_stem_plan(
+            pair,
+            stems_a,
+            stems_b,
+            StemAction(other_overlap=0.30),
+            harmony_score=0.9,
+        )
+        early_b = plan.gains_b["other"][pair.lead_n : pair.lead_n + pair.beat(8)]
+        self.assertLess(float(np.max(early_b)), 1e-5)
+        handoff_b = plan.gains_b["other"][pair.lead_n + pair.beat(14) : pair.lead_n + pair.beat(24)]
+        self.assertGreater(float(np.max(handoff_b)), 0.2)
 
     def test_structural_exit_radar_avoids_cutting_before_upcoming_climax(self) -> None:
         # Fenêtre 1 (pos 60) : énergie moyenne juste avant un gros climax (pos 70..80).

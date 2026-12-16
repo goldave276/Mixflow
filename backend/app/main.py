@@ -2,19 +2,24 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
+import os
 import shutil
 import subprocess
 import tempfile
+import threading
+from collections.abc import Mapping
 from uuid import uuid4
 from pathlib import Path
 
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 import soundfile as sf
-from fastapi import FastAPI, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from .audio import AudioDecodeError, analyze_audio_file
@@ -34,19 +39,31 @@ from .renderer import PreviewReport, RenderError, render_preview
 from .self_play import (
     BradleyTerryTasteModel,
     CandidateResult,
+    DuelGestureMemory,
     StemPolicyModel,
     TransitionHistoryTracker,
     evaluate_candidate,
+    extract_outcome_features,
     extract_pair_features,
     record_duel,
     record_experience,
     search_best_transition,
     transition_signature,
 )
-from .stem_mix import StemAction
+from .stem_mix import CreativeTool, StemAction, StemPlan, calibrate_stem_levels
 from .stem_policy_nn import extract_temporal_envelopes
 from .stems import STEM_NAMES, StemUnavailable, separate_window, stems_available
-from .transition_lab import LAB_SR, LabError, mix_baseline, prepare_pair
+from .transition_lab import (
+    LAB_SR,
+    LabError,
+    PairGridProbe,
+    PairWindows,
+    analyze_pair_grid,
+    apply_cross_gain_to_pair,
+    apply_cross_gain_to_stems,
+    build_pair_windows,
+    mix_baseline,
+)
 from .transition_learning import TransitionPreferenceModel
 from .schemas import (
     AnalyzeResponse,
@@ -94,10 +111,33 @@ feedback_store = TransitionFeedbackStore(settings.transition_dataset_path)
 preference_model = PairPreferenceModel()
 transition_preference_model = TransitionPreferenceModel(settings.transition_model_path)
 stem_history_tracker = TransitionHistoryTracker(window=8, max_repeats=2)
-RENDER_SEMAPHORE = asyncio.Semaphore(2)
+ENGINE_SEMAPHORE = asyncio.Semaphore(max(1, int(os.getenv("MIXFLOW_MAX_CONCURRENT_JOBS", "1"))))
+PENDING_DUELS_LOCK = threading.Lock()
 PENDING_DUEL_EXPERIENCES: dict[str, tuple[list[float], object, CandidateResult, CandidateResult]] = {}
 PENDING_DUEL_ALIASES: dict[str, str] = {}
 PENDING_DUELS_PATH = Path(__file__).resolve().parent.parent / "data" / "models" / "pending_duels.json"
+
+
+def _sanitize_validation_value(value: object) -> object:
+    """Convertit récursivement les flottants non finis et objets non JSON en chaînes sûres."""
+    if isinstance(value, float):
+        return str(value) if not math.isfinite(value) else value
+    if isinstance(value, dict):
+        return {str(k): _sanitize_validation_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_validation_value(v) for v in value]
+    if isinstance(value, (str, int, bool)) or value is None:
+        return value
+    return str(value)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Retourne un HTTP 422 JSON valide même si la requête contient des flottants NaN/Infinity."""
+    return JSONResponse(
+        status_code=422,
+        content={"detail": _sanitize_validation_value(exc.errors())},
+    )
 
 
 def _slice_or_separate_short_pair(
@@ -121,64 +161,160 @@ def _slice_or_separate_short_pair(
     return separate_window(short_pair.a_raw, short_pair.sr), separate_window(short_pair.b_raw, short_pair.sr)
 
 
-def _save_pending_duels_disk() -> None:
+def _prepare_calibrated_stems(
+    raw_a: Mapping[str, np.ndarray],
+    raw_b: Mapping[str, np.ndarray],
+    pair: PairWindows,
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Applique le pré-gain croisé sans muter les stems bruts, aligne et calibre les niveaux."""
+    gained_a, gained_b = apply_cross_gain_to_stems(raw_a, raw_b, pair)
+    stems_a: dict[str, np.ndarray] = {}
+    stems_b: dict[str, np.ndarray] = {}
+    for name in STEM_NAMES:
+        stems_a[name], stems_b[name] = pair.place(gained_a[name], pair.stretch_b(gained_b[name]))
+    return calibrate_stem_levels(stems_a, stems_b, pair)
+
+
+def _write_pending_duels_atomic(payload: dict[str, object]) -> None:
+    """Écrit atomiquement le registre des duels en attente sur le même répertoire via `os.replace`."""
+    PENDING_DUELS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
     try:
-        PENDING_DUELS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        serializable: dict[str, Any] = {}
-        for key, (pf, env, cand_a, cand_b) in list(PENDING_DUEL_EXPERIENCES.items())[-32:]:
-            serializable[key] = {
-                "pf": pf,
-                "env": np.round(np.asarray(env), 4).tolist() if env is not None else None,
-                "a": {
-                    "action": cand_a.action.to_full_vector().tolist(),
-                    "score": cand_a.total_score,
-                    "overlap": cand_a.plan.vocal_overlap,
-                    "critic": cand_a.report.overall,
-                },
-                "b": {
-                    "action": cand_b.action.to_full_vector().tolist(),
-                    "score": cand_b.total_score,
-                    "overlap": cand_b.plan.vocal_overlap,
-                    "critic": cand_b.report.overall,
-                },
-            }
-        PENDING_DUELS_PATH.write_text(
-            json.dumps({"duels": serializable, "aliases": PENDING_DUEL_ALIASES}, ensure_ascii=False),
+        with tempfile.NamedTemporaryFile(
+            mode="w",
             encoding="utf-8",
-        )
+            dir=PENDING_DUELS_PATH.parent,
+            prefix=".pending_duels_",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(json.dumps(payload, ensure_ascii=False))
+        os.replace(tmp_path, PENDING_DUELS_PATH)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _snapshot_pending_duels_locked() -> dict[str, object]:
+    """Construit une copie sérialisable sous `PENDING_DUELS_LOCK` et purge les alias orphelins."""
+    serializable: dict[str, object] = {}
+    for key, (pf, env, cand_a, cand_b) in list(PENDING_DUEL_EXPERIENCES.items())[-32:]:
+        serializable[key] = {
+            "pf": pf,
+            "env": np.round(np.asarray(env), 4).tolist() if env is not None else None,
+            "a": {
+                "action": cand_a.action.to_full_vector().tolist(),
+                "score": cand_a.total_score,
+                "overlap": cand_a.plan.vocal_overlap,
+                "critic": cand_a.report.overall,
+                "creative_tools": [tool.to_json() for tool in cand_a.tool_chain],
+                "tension_cut_beats": cand_a.tension_cut_beats,
+                "transition_mode": cand_a.transition_mode,
+                "transition_beats": cand_a.transition_beats,
+            },
+            "b": {
+                "action": cand_b.action.to_full_vector().tolist(),
+                "score": cand_b.total_score,
+                "overlap": cand_b.plan.vocal_overlap,
+                "critic": cand_b.report.overall,
+                "creative_tools": [tool.to_json() for tool in cand_b.tool_chain],
+                "tension_cut_beats": cand_b.tension_cut_beats,
+                "transition_mode": cand_b.transition_mode,
+                "transition_beats": cand_b.transition_beats,
+            },
+        }
+    valid_ids = set(serializable)
+    for alias, alias_key in list(PENDING_DUEL_ALIASES.items()):
+        if alias_key not in valid_ids:
+            PENDING_DUEL_ALIASES.pop(alias, None)
+    return {"duels": serializable, "aliases": dict(PENDING_DUEL_ALIASES)}
+
+
+def _save_pending_duels_disk_locked() -> None:
+    """Persiste les duels en attente en supposant `PENDING_DUELS_LOCK` déjà acquis."""
+    try:
+        _write_pending_duels_atomic(_snapshot_pending_duels_locked())
+    except OSError:
+        pass
+
+
+def _save_pending_duels_disk() -> None:
+    """Copie les duels en attente sous verrou puis écrit atomiquement sur disque."""
+    try:
+        with PENDING_DUELS_LOCK:
+            snapshot = _snapshot_pending_duels_locked()
+        _write_pending_duels_atomic(snapshot)
     except OSError:
         pass
 
 
 def _pop_pending_duel(duel_id: str | None, pair_label: str) -> tuple[list[float], object, CandidateResult, CandidateResult] | None:
-    key = duel_id or PENDING_DUEL_ALIASES.pop(pair_label, None)
-    if key and key in PENDING_DUEL_EXPERIENCES:
-        return PENDING_DUEL_EXPERIENCES.pop(key)
-    if PENDING_DUELS_PATH.is_file():
-        try:
-            data = json.loads(PENDING_DUELS_PATH.read_text(encoding="utf-8"))
-            aliases = data.get("aliases", {})
-            lookup_key = key or aliases.get(pair_label)
-            entry = data.get("duels", {}).pop(lookup_key, None) if lookup_key else None
-            if entry is not None:
-                from .critic import CriticReport
-                from .stem_mix import StemAction, StemPlan
-                PENDING_DUELS_PATH.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-                def _rebuild(item: dict[str, Any]) -> CandidateResult:
-                    return CandidateResult(
-                        action=StemAction.from_vector(item["action"]),
-                        plan=StemPlan({}, {}, 0.0, 0.0, float(item["overlap"]), 0.0),
-                        report=CriticReport(float(item["critic"]), {}, {}, "disk"),
-                        taste_score=0.5,
-                        total_score=float(item["score"]),
-                        outcome_features=[],
-                        mix=np.zeros((2, 1), dtype=np.float32),
-                    )
-                env_arr = np.asarray(entry["env"], dtype=np.float32) if entry.get("env") is not None else None
-                return entry["pf"], env_arr, _rebuild(entry["a"]), _rebuild(entry["b"])
-        except (OSError, ValueError, KeyError):
-            pass
+    """Récupère et retire un duel en attente (mémoire ou disque) de manière thread-safe."""
+    with PENDING_DUELS_LOCK:
+        key = duel_id or PENDING_DUEL_ALIASES.pop(pair_label, None)
+        if key and key in PENDING_DUEL_EXPERIENCES:
+            pending = PENDING_DUEL_EXPERIENCES.pop(key)
+            for alias, alias_key in list(PENDING_DUEL_ALIASES.items()):
+                if alias_key == key:
+                    PENDING_DUEL_ALIASES.pop(alias, None)
+            _save_pending_duels_disk_locked()
+            return pending
+        if PENDING_DUELS_PATH.is_file():
+            try:
+                data = json.loads(PENDING_DUELS_PATH.read_text(encoding="utf-8"))
+                aliases = data.get("aliases") if isinstance(data.get("aliases"), dict) else {}
+                duels = data.get("duels") if isinstance(data.get("duels"), dict) else {}
+                lookup_key = key or aliases.get(pair_label)
+                entry = duels.pop(lookup_key, None) if lookup_key else None
+                if entry is not None:
+                    from .critic import CriticReport
+                    from .stem_mix import StemAction, StemPlan
+                    for alias, alias_key in list(aliases.items()):
+                        if alias_key == lookup_key:
+                            aliases.pop(alias, None)
+
+                    def _rebuild(item: dict[str, Any]) -> CandidateResult:
+                        raw_cut = float(item.get("tension_cut_beats") or 0.0)
+                        raw_beats = float(item.get("transition_beats") or 0.0)
+                        persisted_beats = raw_beats if raw_beats > 0.0 else 64.0
+                        tools = tuple(
+                            CreativeTool.from_json(raw_tool, persisted_beats)
+                            for raw_tool in (item.get("creative_tools") or [])
+                        )
+                        return CandidateResult(
+                            action=StemAction.from_vector(item["action"]),
+                            plan=StemPlan({}, {}, 0.0, 0.0, float(item["overlap"]), 0.0),
+                            report=CriticReport(float(item["critic"]), {}, {}, "disk"),
+                            taste_score=0.5,
+                            total_score=float(item["score"]),
+                            outcome_features=[],
+                            mix=np.zeros((2, 1), dtype=np.float32),
+                            tool_chain=tools,
+                            tension_cut_beats=raw_cut,
+                            transition_mode=str(item.get("transition_mode") or "relay_cut"),
+                            transition_beats=raw_beats,
+                        )
+
+                    env_arr = np.asarray(entry["env"], dtype=np.float32) if entry.get("env") is not None else None
+                    rebuilt = (entry["pf"], env_arr, _rebuild(entry["a"]), _rebuild(entry["b"]))
+                    _write_pending_duels_atomic({"duels": duels, "aliases": aliases})
+                    return rebuilt
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
     return None
+
+
+def _candidate_transition_record(candidate: CandidateResult) -> dict[str, Any]:
+    """Sérialise le geste réellement rendu pour l'apprentissage des duels."""
+    return {
+        "action": [round(float(value), 5) for value in candidate.action.to_full_vector()],
+        "transition_mode": candidate.transition_mode,
+        "tension_cut_beats": round(float(candidate.tension_cut_beats), 4),
+        "transition_beats": round(float(candidate.transition_beats), 4),
+        "creative_tools": [tool.to_json() for tool in candidate.tool_chain],
+    }
 
 # Hydrate les métriques d'un modèle créé avant leur ajout au fichier d'état,
 # sans relancer un entraînement au démarrage du service.
@@ -226,7 +362,7 @@ async def _save_upload_to_temp(file: UploadFile) -> Path:
             temp.write(chunk)
         temp.close()
         return Path(temp.name)
-    except Exception:
+    except BaseException:
         temp.close()
         Path(temp.name).unlink(missing_ok=True)
         raise
@@ -260,14 +396,19 @@ async def analyze(
 async def render_preview_endpoint(
     track_a: UploadFile = File(...),
     track_b: UploadFile = File(...),
-    bars: int = Query(20, ge=2, le=64),
+    bars: int = Query(0, ge=0, le=64),
+    min_bars: int = Query(2, ge=2, le=64),
+    max_bars: int = Query(64, ge=2, le=64),
     max_stretch: float = Query(0.08, ge=0.0, le=0.2),
     preference_good_probability: float | None = Query(None, ge=0.0, le=1.0),
     use_stems: bool = Query(False),
     intent: str = Query("auto"),
+    risk: int = Query(50, ge=0, le=100),
     output_format: Literal["wav", "opus"] = Query("wav"),
     transition_plan: str | None = Form(None),
 ) -> RenderPreviewResponse:
+    if max_bars < min_bars:
+        raise HTTPException(status_code=422, detail="max_bars doit être supérieur ou égal à min_bars")
     temp_a: Path | None = None
     temp_b: Path | None = None
     preview_id = uuid4().hex
@@ -286,7 +427,7 @@ async def render_preview_endpoint(
         temp_b = await _save_upload_to_temp(track_b)
         report: PreviewReport | None = None
         stem_fallback_reason: str | None = None
-        async with RENDER_SEMAPHORE:
+        async with ENGINE_SEMAPHORE:
             if use_stems and plan_payload is None:
                 if stems_available():
                     report, stem_fallback_reason = await run_in_threadpool(
@@ -297,6 +438,9 @@ async def render_preview_endpoint(
                         bars,
                         max_stretch,
                         intent,
+                        min_bars,
+                        max_bars,
+                        risk,
                     )
                 else:
                     stem_fallback_reason = "Environnement stems indisponible"
@@ -306,7 +450,7 @@ async def render_preview_endpoint(
                     temp_a,
                     temp_b,
                     output_path,
-                    bars,
+                    bars if bars >= 2 else max(2, min(64, min_bars)),
                     settings.render_sample_rate,
                     max_stretch,
                     preference_good_probability=preference_good_probability,
@@ -547,6 +691,96 @@ def _load_critic() -> TransitionCritic:
     return TransitionCritic()
 
 
+def _stem_candidate_plan_actions(pair: Any, candidate: CandidateResult, outgoing_start: float) -> list[dict[str, Any]]:
+    """Expose les effets compatibles avec le moteur live sans prétendre émuler le DSP stem.
+
+    Le fichier bridge reste la source audio exacte. Ces actions servent au moteur live
+    et à l'audit : filtres, écho et boucle sont supportés nativement;
+    le reverse/stutter est déjà imprimé dans le bridge et n'est pas faussement traduit
+    en une action différente.
+    """
+    action = candidate.action
+    transition_sec = max(0.5, float(pair.trans_beats) * float(pair.period_a))
+    actions: list[dict[str, Any]] = []
+
+    def add_filter(deck: str, mode: str, start: float, end: float, start_hz: float, end_hz: float, q: float = 0.7) -> None:
+        actions.extend(
+            [
+                {"type": "set-filter", "deck": deck, "mode": mode, "hz": start_hz, "q": q, "atSec": max(0.0, start)},
+                {"type": "set-filter", "deck": deck, "mode": mode, "hz": end_hz, "q": q, "atSec": max(0.0, end)},
+            ]
+        )
+
+    if action.a_hpf_sweep > 0.05:
+        add_filter(
+            "A",
+            "highpass",
+            outgoing_start + transition_sec * 0.30,
+            outgoing_start + transition_sec,
+            80.0,
+            260.0 + 2200.0 * float(action.a_hpf_sweep),
+        )
+    if action.b_lpf_intro > 0.05:
+        add_filter(
+            "B",
+            "lowpass",
+            float(pair.b_start_sec),
+            float(pair.b_start_sec) + transition_sec * 0.45,
+            520.0 + 900.0 * float(action.b_lpf_intro),
+            18000.0,
+        )
+    if action.a_echo_throw > 0.05:
+        echo_at = outgoing_start + transition_sec * float(np.clip(action.a_vocal_out_pos, 0.2, 0.95))
+        actions.extend(
+            [
+                {
+                    "type": "set-echo",
+                    "deck": "A",
+                    "send": float(np.clip(action.a_echo_throw, 0.0, 1.0)),
+                    "delaySec": float(np.clip(pair.period_a * 0.5, 0.05, 2.0)),
+                    "atSec": max(0.0, echo_at),
+                },
+                {"type": "set-echo", "deck": "A", "send": 0.0, "delaySec": float(np.clip(pair.period_a * 0.5, 0.05, 2.0)), "atSec": max(0.0, outgoing_start + transition_sec)},
+            ]
+        )
+    if action.loop_a_beats >= 1.0:
+        loop_len = float(action.loop_a_beats) * float(pair.period_a)
+        loop_end = max(0.0, outgoing_start + transition_sec * 0.55)
+        loop_start = max(0.0, loop_end - loop_len)
+        if loop_end > loop_start + 0.05:
+            actions.append(
+                {
+                    "type": "start-loop",
+                    "deck": "A",
+                    "startSec": loop_start,
+                    "endSec": loop_end,
+                    "atSec": loop_end,
+                }
+            )
+
+    if candidate.tension_cut_beats >= 0.5:
+        # Le moteur live reçoit le même relais discret que le bridge Stems :
+        # initialisation explicite, puis handoff sur une frontière de beat.
+        cut_at = max(
+            outgoing_start,
+            outgoing_start
+            + transition_sec * float(np.clip(action.drums_swap_pos, 0.25, 0.75)),
+        )
+        actions.extend(
+            [
+                {"type": "set-gain", "deck": "A", "value": 1.0, "atSec": max(0.0, outgoing_start)},
+                {"type": "set-gain", "deck": "B", "value": 0.0, "atSec": max(0.0, outgoing_start)},
+                {"type": "set-gain", "deck": "A", "value": 0.0, "atSec": round(cut_at, 3)},
+                {"type": "set-gain", "deck": "B", "value": 1.0, "atSec": round(cut_at, 3)},
+            ]
+        )
+
+    # Le bridge contient le stutter/cut/reverse exact. On ne traduit pas
+    # artificiellement ces effets en `set-gain`, car cette action désactive le
+    # crossfade de secours du moteur live.
+    return actions
+
+
 def _try_render_stem_preview(
     path_a: Path,
     path_b: Path,
@@ -554,25 +788,49 @@ def _try_render_stem_preview(
     bars: int,
     max_stretch: float = 0.08,
     intent: str = "auto",
+    min_bars: int = 2,
+    max_bars: int = 64,
+    risk: int = 50,
 ) -> tuple[PreviewReport | None, str | None]:
     del max_stretch
+    selection_id = uuid4().hex[:12]
     try:
-        pair = prepare_pair(
+        probe_grid = analyze_pair_grid(
             path_a,
             path_b,
-            bars=min(bars, 64),
+            max_bars=min(bars, 64) if bars >= 2 else max_bars,
             allow_tempo_mismatch=True,
+        )
+        available_bars = probe_grid.available_bars
+        selected_bars = (
+            max(2, min(64, bars))
+            if bars >= 2
+            else (
+                available_bars
+                if available_bars < 16
+                else _choose_brain_duel_bars(
+                    selection_id,
+                    probe_grid,
+                    min_bars=min_bars,
+                    max_bars=min(max_bars, available_bars),
+                    risk=risk,
+                )
+            )
+        )
+        pair = build_pair_windows(
+            probe_grid,
+            bars=selected_bars,
+            allow_tempo_mismatch=True,
+            apply_cross_gain=False,
         )
         raw_a = separate_window(pair.a_raw, pair.sr)
         raw_b = separate_window(pair.b_raw, pair.sr)
     except (LabError, StemUnavailable, OSError, ValueError) as error:
         return None, str(error)
-    stems_a = {}
-    stems_b = {}
-    for name in STEM_NAMES:
-        stems_a[name], stems_b[name] = pair.place(raw_a[name], pair.stretch_b(raw_b[name]))
+    stems_a, stems_b = _prepare_calibrated_stems(raw_a, raw_b, pair)
     policy = StemPolicyModel.load()
     taste = BradleyTerryTasteModel.load()
+    gesture_memory = DuelGestureMemory.load()
     critic = _load_critic()
     best, ranked = search_best_transition(
         pair,
@@ -581,8 +839,11 @@ def _try_render_stem_preview(
         critic,
         policy=policy,
         taste_model=taste,
-        n_candidates=6,
-        originality=0.35,
+        gesture_memory=gesture_memory,
+        n_candidates=6 + round(10 * max(0.0, min(1.0, risk / 100.0))),
+        seed=int(selection_id[:8], 16),
+        originality=0.15 + 0.85 * max(0.0, min(1.0, risk / 100.0)),
+        risk=risk,
         recent_signatures=stem_history_tracker.recent(),
         max_repeats=2,
         intent=intent,
@@ -590,19 +851,14 @@ def _try_render_stem_preview(
     # Garde-fou rythmique : si la fenêtre longue dérive (rhythm < 0.45), bascule automatiquement en 8 mesures propres.
     if pair.trans_beats >= 48 and pair.tempo_matched and best.report.scores["rhythm"] < 0.45:
         try:
-            short_pair = prepare_pair(
-                path_a,
-                path_b,
+            short_pair = build_pair_windows(
+                probe_grid,
                 bars=8,
                 allow_tempo_mismatch=True,
+                apply_cross_gain=False,
             )
             short_raw_a, short_raw_b = _slice_or_separate_short_pair(pair, raw_a, raw_b, short_pair)
-            short_stems_a = {}
-            short_stems_b = {}
-            for name in STEM_NAMES:
-                short_stems_a[name], short_stems_b[name] = short_pair.place(
-                    short_raw_a[name], short_pair.stretch_b(short_raw_b[name])
-                )
+            short_stems_a, short_stems_b = _prepare_calibrated_stems(short_raw_a, short_raw_b, short_pair)
             short_best, short_ranked = search_best_transition(
                 short_pair,
                 short_stems_a,
@@ -610,8 +866,11 @@ def _try_render_stem_preview(
                 critic,
                 policy=policy,
                 taste_model=taste,
-                n_candidates=6,
-                originality=0.35,
+                gesture_memory=gesture_memory,
+                n_candidates=6 + round(10 * max(0.0, min(1.0, risk / 100.0))),
+                seed=int(selection_id[4:12], 16),
+                originality=0.15 + 0.85 * max(0.0, min(1.0, risk / 100.0)),
+                risk=risk,
                 recent_signatures=stem_history_tracker.recent(),
                 max_repeats=2,
                 intent=intent,
@@ -622,27 +881,50 @@ def _try_render_stem_preview(
                 ranked = short_ranked
         except (LabError, StemUnavailable, OSError, ValueError):
             pass
+
+    def _passes_rhythm_guard(cand: CandidateResult) -> bool:
+        if not pair.tempo_matched:
+            return True
+        grid_ok = cand.report.raw.get("grid_evaluated", 1.0) == 1.0
+        if pair.trans_beats >= 16:
+            return grid_ok and cand.report.scores["rhythm"] >= 0.65
+        return (not grid_ok) or cand.report.scores["rhythm"] >= 0.65
+
     clean = [
         cand for cand in ranked
-        if (not pair.tempo_matched or cand.report.scores["rhythm"] >= 0.65)
+        if _passes_rhythm_guard(cand)
         and cand.report.scores["bass"] >= 0.65
         and cand.report.scores["loudness"] >= 0.65
         and cand.plan.vocal_overlap <= 0.02
     ]
-    if clean:
-        best = clean[0]
-    stem_history_tracker.record(transition_signature(pair, best.action))
+    if not clean:
+        return None, "Aucun candidat Stems ne respecte les garde-fous de rythme, basse, niveau et voix."
+    best = clean[0]
+    stem_history_tracker.record(
+        transition_signature(
+            pair,
+            best.action,
+            best.tool_chain,
+            best.tension_cut_beats,
+            best.transition_mode,
+        )
+    )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     sf.write(output_path, best.mix.T, LAB_SR, subtype="PCM_16")
     _prune_old_previews(output_path.parent)
     transition_sec = round(pair.trans_beats * pair.period_a, 3)
     outgoing_start = round(pair.a_start_sec + pair.lead_beats * pair.period_a, 3)
-    actual_bars = max(2, pair.trans_beats // 4)
+    actual_bars = min(64, max(2, pair.trans_beats // 4))
     plan = {
         "schema": "mixflow.transition-plan.v1",
         "from_deck": "A",
         "to_deck": "B",
-        "strategy": "beatmatch_blend" if pair.tempo_matched else "echo_out",
+        "strategy": {
+            "relay_cut": "instant_cut",
+            "stutter_drop": "stutter_drop",
+            "echo_freeze": "echo_freeze_throw",
+            "rhythmic_gate": "rhythmic_gate",
+        }.get(best.transition_mode, "beatmatch_blend" if pair.tempo_matched else "echo_out"),
         "bars": actual_bars,
         "duration_sec": max(0.5, transition_sec),
         "outgoing_start_sec": max(0.0, outgoing_start),
@@ -653,9 +935,9 @@ def _try_render_stem_preview(
         "vocal_collision_probability": round(float(max(0.0, min(1.0, best.plan.vocal_overlap))), 3),
         "reason": (
             f"IA unifiée (stems + Policy {policy.experience_count} exp. "
-            f"+ Goût {taste.duel_count} duels)"
+            f"+ Goût {taste.duel_count} duels + {len(best.tool_chain)} outil(s) créatif(s))"
         ),
-        "actions": [],
+        "actions": _stem_candidate_plan_actions(pair, best, outgoing_start),
     }
     return PreviewReport(
         output_path=str(output_path),
@@ -681,17 +963,35 @@ def _try_render_stem_preview(
     ), None
 
 
-def _choose_brain_duel_bars(duel_id: str, pair: PairWindows) -> int:
-    """Choisit la durée libre (4 à 24 mesures) selon l'écart réel de BPM détecté sur la paire."""
-    if not pair.tempo_matched:
-        # Minimum 4 mesures (16 temps) pour laisser l'air de calibrer proprement sans précipitation.
-        return 4
-    if abs(pair.rate - 1.0) > 0.04:
-        choices = (8, 12)
-    else:
-        choices = (8, 12, 16, 20, 24)
-    idx = int(duel_id[:4], 16) % len(choices)
-    return choices[idx]
+def _choose_brain_duel_bars(
+    duel_id: str,
+    pair: PairWindows | PairGridProbe,
+    *,
+    min_bars: int = 2,
+    max_bars: int = 64,
+    risk: int = 50,
+) -> int:
+    """Choisit une durée musicale continue par paliers de 4 mesures.
+
+    La durée n'est plus limitée à quelques templates courts : la compatibilité
+    de tempo pousse vers une transition longue, tandis que le risque ajoute de
+    la variation. ``build_pair_windows`` reste l'autorité finale si les fichiers
+    sont trop courts pour tenir la fenêtre demandée.
+    """
+    lo = max(2, min(64, int(min_bars)))
+    hi = max(lo, min(64, int(max_bars)))
+    compatibility = 1.0 - min(1.0, abs(pair.rate - 1.0) / 0.08)
+    risk_ratio = max(0.0, min(1.0, int(risk) / 100.0))
+    # Priorité aux transitions courtes et lisibles : une compatibilité BPM ne
+    # justifie pas à elle seule 40+ mesures. Les longues formes restent
+    # accessibles à risque élevé, mais seulement comme expérimentation rare.
+    base_ratio = 0.12 + 0.20 * compatibility + 0.12 * risk_ratio
+    duel_hash = int(duel_id[:8], 16)
+    if risk_ratio >= 0.85 and duel_hash % 5 == 0:
+        base_ratio += 0.42
+    jitter = ((duel_hash % 9) - 4) / 40.0
+    target = lo + (hi - lo) * max(0.0, min(1.0, base_ratio + jitter))
+    return int(max(lo, min(hi, round(target / 4.0) * 4)))
 
 
 def _generate_duel_sync(
@@ -705,26 +1005,48 @@ def _generate_duel_sync(
     id_a: str,
     id_b: str,
     duel_id: str,
+    min_bars: int = 2,
+    max_bars: int = 64,
+    risk: int = 50,
 ) -> DuelGenerateResponse:
-    probe_bars = 16 if bars <= 0 else bars
-    pair = prepare_pair(path_a, path_b, bars=probe_bars, allow_tempo_mismatch=True)
+    probe_grid = analyze_pair_grid(
+        path_a,
+        path_b,
+        max_bars=min(bars, 64) if bars >= 2 else max_bars,
+        allow_tempo_mismatch=True,
+    )
     if bars <= 0:
-        brain_bars = _choose_brain_duel_bars(duel_id, pair)
-        if brain_bars != probe_bars:
-            pair = prepare_pair(path_a, path_b, bars=brain_bars, allow_tempo_mismatch=True)
+        available_bars = probe_grid.available_bars
+        probe_bars = (
+            available_bars
+            if available_bars < 16
+            else _choose_brain_duel_bars(
+                duel_id,
+                probe_grid,
+                min_bars=min_bars,
+                max_bars=min(max_bars, available_bars),
+                risk=risk,
+            )
+        )
+    else:
+        probe_bars = max(2, min(64, bars))
+    pair = build_pair_windows(
+        probe_grid,
+        bars=probe_bars,
+        allow_tempo_mismatch=True,
+        apply_cross_gain=False,
+    )
     critic = _load_critic()
     taste = BradleyTerryTasteModel.load()
     policy = StemPolicyModel.load()
+    gesture_memory = DuelGestureMemory.load()
     mode: str = "stereo"
 
     if stems_available():
         try:
             raw_a = separate_window(pair.a_raw, pair.sr)
             raw_b = separate_window(pair.b_raw, pair.sr)
-            stems_a = {}
-            stems_b = {}
-            for name in STEM_NAMES:
-                stems_a[name], stems_b[name] = pair.place(raw_a[name], pair.stretch_b(raw_b[name]))
+            stems_a, stems_b = _prepare_calibrated_stems(raw_a, raw_b, pair)
             best, ranked = search_best_transition(
                 pair,
                 stems_a,
@@ -732,56 +1054,71 @@ def _generate_duel_sync(
                 critic,
                 policy=policy,
                 taste_model=taste,
-                n_candidates=8,
-                originality=0.55,
+                gesture_memory=gesture_memory,
+                n_candidates=8 + round(16 * max(0.0, min(1.0, risk / 100.0))),
+                seed=int(duel_id[:8], 16),
+                originality=0.15 + 0.85 * max(0.0, min(1.0, risk / 100.0)),
+                risk=risk,
                 recent_signatures=stem_history_tracker.recent(),
                 max_repeats=2,
             )
             if bars <= 0 and pair.trans_beats >= 48 and pair.tempo_matched and best.report.scores["rhythm"] < 0.45:
-                short_pair = prepare_pair(path_a, path_b, bars=8, allow_tempo_mismatch=True)
-                short_raw_a, short_raw_b = _slice_or_separate_short_pair(pair, raw_a, raw_b, short_pair)
-                short_sa, short_sb = {}, {}
-                for name in STEM_NAMES:
-                    short_sa[name], short_sb[name] = short_pair.place(
-                        short_raw_a[name], short_pair.stretch_b(short_raw_b[name])
+                try:
+                    short_pair = build_pair_windows(
+                        probe_grid,
+                        bars=8,
+                        allow_tempo_mismatch=True,
+                        apply_cross_gain=False,
                     )
-                short_best, short_ranked = search_best_transition(
-                    short_pair,
-                    short_sa,
-                    short_sb,
-                    critic,
-                    policy=policy,
-                    taste_model=taste,
-                    n_candidates=8,
-                    originality=0.55,
-                    recent_signatures=stem_history_tracker.recent(),
-                    max_repeats=2,
-                )
-                if short_best.report.scores["rhythm"] > best.report.scores["rhythm"] + 0.10:
-                    pair, stems_a, stems_b, best, ranked = short_pair, short_sa, short_sb, short_best, short_ranked
-            best_sig = transition_signature(pair, best.action)
-            stem_history_tracker.record(best_sig)
+                    short_raw_a, short_raw_b = _slice_or_separate_short_pair(pair, raw_a, raw_b, short_pair)
+                    short_sa, short_sb = _prepare_calibrated_stems(short_raw_a, short_raw_b, short_pair)
+                    short_best, short_ranked = search_best_transition(
+                        short_pair,
+                        short_sa,
+                        short_sb,
+                        critic,
+                        policy=policy,
+                        taste_model=taste,
+                        gesture_memory=gesture_memory,
+                        n_candidates=8 + round(16 * max(0.0, min(1.0, risk / 100.0))),
+                        seed=int(duel_id[4:12], 16),
+                        originality=0.15 + 0.85 * max(0.0, min(1.0, risk / 100.0)),
+                        risk=risk,
+                        recent_signatures=stem_history_tracker.recent(),
+                        max_repeats=2,
+                    )
+                    if short_best.report.scores["rhythm"] > best.report.scores["rhythm"] + 0.10:
+                        pair, stems_a, stems_b, best, ranked = short_pair, short_sa, short_sb, short_best, short_ranked
+                except (LabError, StemUnavailable, OSError, ValueError):
+                    pass
+            best_sig = transition_signature(
+                pair,
+                best.action,
+                best.tool_chain,
+                best.tension_cut_beats,
+                best.transition_mode,
+            )
             challenger = next(
                 (
                     item
                     for item in ranked[1:]
                     if item.report.scores["rhythm"] >= 0.50
-                    and transition_signature(pair, item.action) != best_sig
+                    and item.transition_mode != best.transition_mode
                 ),
                 next(
                     (item for item in ranked[1:] if item.report.scores["rhythm"] >= 0.50),
                     ranked[1] if len(ranked) > 1 else ranked[0],
                 ),
             )
-            stem_history_tracker.record(transition_signature(pair, challenger.action))
             pair_label = f"{label_a} -> {label_b}"
             pf = extract_pair_features(pair, stems_a, stems_b)
             env = extract_temporal_envelopes(stems_a, stems_b, pair.lead_n, pair.lead_n + pair.trans_n)
-            if len(PENDING_DUEL_EXPERIENCES) >= 32:
-                PENDING_DUEL_EXPERIENCES.pop(next(iter(PENDING_DUEL_EXPERIENCES)))
-            PENDING_DUEL_EXPERIENCES[duel_id] = (pf, env, best, challenger)
-            PENDING_DUEL_ALIASES[pair_label] = duel_id
-            _save_pending_duels_disk()
+            with PENDING_DUELS_LOCK:
+                if len(PENDING_DUEL_EXPERIENCES) >= 32:
+                    PENDING_DUEL_EXPERIENCES.pop(next(iter(PENDING_DUEL_EXPERIENCES)))
+                PENDING_DUEL_EXPERIENCES[duel_id] = (pf, env, best, challenger)
+                PENDING_DUEL_ALIASES[pair_label] = duel_id
+                _save_pending_duels_disk_locked()
             out_a.parent.mkdir(parents=True, exist_ok=True)
             sf.write(out_a, best.mix.T, LAB_SR, subtype="PCM_16")
             sf.write(out_b, challenger.mix.T, LAB_SR, subtype="PCM_16")
@@ -791,6 +1128,9 @@ def _generate_duel_sync(
                 duel_id=duel_id,
                 pair=f"{label_a} -> {label_b}",
                 mode="stems",
+                bars=round(pair.trans_beats / 4),
+                duration_sec=round(pair.total_n / pair.sr, 3),
+                risk=risk,
                 preview_a_url=f"/v1/previews/{id_a}",
                 preview_b_url=f"/v1/previews/{id_b}",
                 score_a=round(best.total_score, 4),
@@ -804,13 +1144,15 @@ def _generate_duel_sync(
             pass
 
     # Fallback stéréo si Demucs n'est pas installé.
-    mix_a = mix_baseline(pair, bass_swap=True)
-    mix_b = mix_baseline(pair, bass_swap=False)
+    stereo_pair = apply_cross_gain_to_pair(pair)
+    mix_a = mix_baseline(stereo_pair, bass_swap=True)
+    mix_b = mix_baseline(stereo_pair, bass_swap=False)
     rep_a = critic.score(mix_a, LAB_SR)
     rep_b = critic.score(mix_b, LAB_SR)
     act = StemAction()
-    feat_a = [0.0, rep_a.scores["rhythm"], rep_a.scores["bass"], rep_a.scores["loudness"], rep_a.scores["headroom"], rep_a.scores["stereo"], *[round(float(v), 5) for v in act.to_vector()]]
-    feat_b = [0.0, rep_b.scores["rhythm"], rep_b.scores["bass"], rep_b.scores["loudness"], rep_b.scores["headroom"], rep_b.scores["stereo"], *[round(float(v), 5) for v in act.to_vector()]]
+    empty_plan = StemPlan({}, {}, 0.0, 0.0, 0.0)
+    feat_a = extract_outcome_features(empty_plan, rep_a, act)
+    feat_b = extract_outcome_features(empty_plan, rep_b, act)
     out_a.parent.mkdir(parents=True, exist_ok=True)
     sf.write(out_a, mix_a.T, LAB_SR, subtype="PCM_16")
     sf.write(out_b, mix_b.T, LAB_SR, subtype="PCM_16")
@@ -819,6 +1161,9 @@ def _generate_duel_sync(
         duel_id=duel_id,
         pair=f"{label_a} -> {label_b}",
         mode=mode,  # type: ignore[arg-type]
+        bars=round(pair.trans_beats / 4),
+        duration_sec=round(pair.total_n / pair.sr, 3),
+        risk=risk,
         preview_a_url=f"/v1/previews/{id_a}",
         preview_b_url=f"/v1/previews/{id_b}",
         score_a=round(rep_a.overall, 4),
@@ -852,7 +1197,12 @@ async def generate_duel_endpoint(
     track_a: UploadFile = File(...),
     track_b: UploadFile = File(...),
     bars: int = Query(0, ge=0, le=64),
+    min_bars: int = Query(2, ge=2, le=64),
+    max_bars: int = Query(64, ge=2, le=64),
+    risk: int = Query(50, ge=0, le=100),
 ) -> DuelGenerateResponse:
+    if max_bars < min_bars:
+        raise HTTPException(status_code=422, detail="max_bars doit être supérieur ou égal à min_bars")
     temp_a: Path | None = None
     temp_b: Path | None = None
     duel_id = uuid4().hex[:12]
@@ -863,19 +1213,23 @@ async def generate_duel_endpoint(
     try:
         temp_a = await _save_upload_to_temp(track_a)
         temp_b = await _save_upload_to_temp(track_b)
-        return await run_in_threadpool(
-            _generate_duel_sync,
-            temp_a,
-            temp_b,
-            Path(track_a.filename or "track_a").stem,
-            Path(track_b.filename or "track_b").stem,
-            bars,
-            out_a,
-            out_b,
-            id_a,
-            id_b,
-            duel_id,
-        )
+        async with ENGINE_SEMAPHORE:
+            return await run_in_threadpool(
+                _generate_duel_sync,
+                temp_a,
+                temp_b,
+                Path(track_a.filename or "track_a").stem,
+                Path(track_b.filename or "track_b").stem,
+                bars,
+                out_a,
+                out_b,
+                id_a,
+                id_b,
+                duel_id,
+                min_bars,
+                max_bars,
+                risk,
+            )
     except (AudioDecodeError, LabError, OSError, RenderError, ValueError) as error:
         out_a.unlink(missing_ok=True)
         out_b.unlink(missing_ok=True)
@@ -888,13 +1242,46 @@ async def generate_duel_endpoint(
 
 
 @app.post("/v1/duels/vote", response_model=DuelStatusResponse)
-def vote_duel_endpoint(payload: DuelVoteRequest) -> DuelStatusResponse:
-    record_duel(payload.pair, payload.features_a, payload.features_b, payload.winner)
+async def vote_duel_endpoint(payload: DuelVoteRequest) -> DuelStatusResponse:
+    # Récupérer le duel avant l'écriture permet d'attacher au vote le geste
+    # réellement entendu (mode, outils, stems et positions), sans demander au
+    # frontend de reconstruire cette information.
     pending = _pop_pending_duel(payload.duel_id, payload.pair)
+    transition_kwargs: dict[str, Any] = {}
+    if pending is not None:
+        _, _, cand_a, cand_b = pending
+        transition_kwargs = {
+            "transition_a": _candidate_transition_record(cand_a),
+            "transition_b": _candidate_transition_record(cand_b),
+        }
+
+    if payload.rating is None and not payload.comment and not transition_kwargs:
+        # Compatibilité avec les intégrations/test doubles de l'ancien contrat.
+        await run_in_threadpool(
+            record_duel,
+            payload.pair,
+            payload.features_a,
+            payload.features_b,
+            payload.winner,
+        )
+    else:
+        transition_kwargs.update(
+            rating=payload.rating,
+            comment=payload.comment,
+        )
+        await run_in_threadpool(
+            record_duel,
+            payload.pair,
+            payload.features_a,
+            payload.features_b,
+            payload.winner,
+            **transition_kwargs,
+        )
     if pending is not None and payload.winner in ("a", "b"):
         pf, env, cand_a, cand_b = pending
         chosen = cand_a if payload.winner == "a" else cand_b
-        record_experience(
+        await run_in_threadpool(
+            record_experience,
             payload.pair,
             pf,
             chosen,

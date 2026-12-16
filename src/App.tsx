@@ -409,7 +409,10 @@ export function App() {
       const preview = await audioIntelligenceClient.renderPreview(blobA, blobB, {
         fileNameA: fromEntry.asset.fileName,
         fileNameB: toEntry.asset.fileName,
-        bars: 20,
+        bars: 0,
+        minBars: 2,
+        maxBars: 64,
+        risk: config.transitionRisk,
         maxStretch: 0.08,
         useStems: true,
         intent,
@@ -434,7 +437,7 @@ export function App() {
           : null,
       };
     },
-    [audioIntelligenceClient]
+    [audioIntelligenceClient, config.transitionRisk]
   );
 
   useEffect(() => {
@@ -641,6 +644,9 @@ export function App() {
       const duel = await audioIntelligenceClient.generateDuel(blobA, blobB, {
         fileNameA: currentEntry.asset.fileName,
         fileNameB: nextEntry.asset.fileName,
+        minBars: 2,
+        maxBars: 64,
+        risk: config.transitionRisk,
       });
       setActiveDuel(duel);
     } catch (error) {
@@ -652,15 +658,21 @@ export function App() {
     } finally {
       setIsGeneratingDuel(false);
     }
-  }, [audioIntelligenceClient, engineState.currentIndex, engineState.nextIndex, queueEntries]);
+  }, [
+    audioIntelligenceClient,
+    config.transitionRisk,
+    engineState.currentIndex,
+    engineState.nextIndex,
+    queueEntries,
+  ]);
 
   const handleVoteDuel = useCallback(
-    async (winner: 'a' | 'b' | 'tie' | 'neither') => {
+    async (winner: 'a' | 'b' | 'tie' | 'neither', rating: number, comment: string) => {
       if (!activeDuel) return;
       setIsVotingDuel(true);
       setGlobalError(null);
       try {
-        const status = await audioIntelligenceClient.voteDuel(activeDuel, winner);
+        const status = await audioIntelligenceClient.voteDuel(activeDuel, winner, rating, comment);
         setDuelStatus(status);
         setActiveDuel(null);
         if (winner === 'neither') {
@@ -1624,6 +1636,26 @@ export function App() {
             </button>
           </div>
           <div className="upload-bar">
+            <label className="field-group" style={{ minWidth: 240 }}>
+              <span>
+                Risque créatif : <strong>{config.transitionRisk}%</strong>
+              </span>
+              <input
+                className="range-input"
+                type="range"
+                min="0"
+                max="100"
+                step="1"
+                value={config.transitionRisk}
+                onChange={(event) =>
+                  handleConfigChange({
+                    ...config,
+                    transitionRisk: Number(event.target.value),
+                  })
+                }
+                aria-label="Risque créatif des transitions IA"
+              />
+            </label>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
@@ -1673,7 +1705,7 @@ export function App() {
           engineState={engineState}
           autoMixEnabled={config.enabled}
           onToggleAutoMix={() =>
-            handleConfigChange({ enabled: !config.enabled })
+            handleConfigChange({ ...config, enabled: !config.enabled })
           }
           onTogglePlay={() => void engine.togglePlayPause()}
           onStop={() => engine.stop()}
@@ -1683,7 +1715,9 @@ export function App() {
           stemsPrepState={stemsPrepState}
           stemsPrepReason={stemsPrepReason}
           onGenerateDuel={() => void handleGenerateDuel()}
-          onVoteDuel={(winner) => void handleVoteDuel(winner)}
+          onVoteDuel={(winner, rating, comment) =>
+            void handleVoteDuel(winner, rating, comment)
+          }
           activeDuel={activeDuel}
           duelStatus={duelStatus}
           isGeneratingDuel={isGeneratingDuel}

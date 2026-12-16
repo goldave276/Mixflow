@@ -4,6 +4,7 @@
 import type {
   CreativeRecipe,
   DeckId,
+  DjAction,
   FullMirProfile,
   TransitionChoreography,
   TransitionPlan,
@@ -138,6 +139,8 @@ export interface BotTransitionPlan {
   readonly confidence?: number;
   readonly vocalCollisionProb?: number;
   readonly explanation?: readonly string[];
+  /** Actions du plan IA conservées pour l'exécution live ou l'audit. */
+  readonly actions?: readonly DjAction[];
   readonly isActive: boolean;
   readonly progress: number;
   readonly reason: string;
@@ -145,4 +148,6 @@ export interface BotTransitionPlan {
 
 export interface AutoMixConfig {
   readonly enabled: boolean;
+  /** Niveau d'exploration créative des transitions IA (0 = prudent, 100 = risqué). */
+  readonly transitionRisk: number;
 }

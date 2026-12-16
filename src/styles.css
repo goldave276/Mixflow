@@ -1275,9 +1275,18 @@ button:disabled {
 }
 
 .quick-feedback-actions {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+
+.duel-comment-input {
+  flex-basis: 100%;
+  min-height: 64px;
+  resize: vertical;
+  font-family: inherit;
+  font-size: 0.82rem;
 }
 
 .riot-copilot-bar {

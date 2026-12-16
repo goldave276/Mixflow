@@ -10,6 +10,7 @@ voix-sur-voix, le défaut le plus audible d'un mix stéréo de deux titres chant
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any, Sequence
 
 import numpy as np
 from scipy.signal import butter, sosfilt, sosfiltfilt
@@ -94,7 +95,64 @@ class StemAction:
         arr = np.asarray(values, dtype=np.float64).reshape(-1)
         if arr.size not in (8, 12):
             raise ValueError(f"StemAction attend 8 ou 12 valeurs, reçu {arr.size}")
+        if not np.all(np.isfinite(arr)):
+            raise ValueError("StemAction refuse les valeurs NaN ou infinies")
         return StemAction(*[float(v) for v in arr]).clamped()
+
+
+@dataclass(frozen=True)
+class CreativeTool:
+    """Effet créatif discret, séparé du vecteur appris des `StemAction`.
+
+    Les outils sont exprimés en temps musical relatif au début de la transition.
+    Ils sont toujours re-bornés avant rendu afin qu'une proposition IA invalide ne
+    puisse ni indexer hors du buffer ni créer une amplitude non finie.
+    """
+
+    kind: str
+    target: str
+    start_beat: float
+    duration_beats: float
+    intensity: float
+
+    _KINDS = frozenset(("stutter", "silence_cut", "reverse_throw"))
+    _TARGETS = frozenset(("a_drums", "a_other", "a_vocals", "b_drums", "b_other", "b_vocals"))
+
+    def clamped(self, trans_beats: float) -> "CreativeTool":
+        total = max(1.0, float(trans_beats))
+        kind = self.kind if self.kind in self._KINDS else "stutter"
+        target = self.target if self.target in self._TARGETS else "a_other"
+        duration = float(np.clip(self.duration_beats, 0.25, min(8.0, total)))
+        start = float(np.clip(self.start_beat, 0.0, max(0.0, total - duration)))
+        intensity = float(np.clip(self.intensity, 0.0, 1.0))
+        return CreativeTool(kind, target, start, duration, intensity)
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "target": self.target,
+            "startBeat": round(float(self.start_beat), 4),
+            "durationBeats": round(float(self.duration_beats), 4),
+            "intensity": round(float(self.intensity), 4),
+        }
+
+    @staticmethod
+    def from_json(value: Any, trans_beats: float) -> "CreativeTool":
+        if not isinstance(value, dict):
+            raise ValueError("CreativeTool doit être un objet")
+        try:
+            tool = CreativeTool(
+                kind=str(value.get("kind", "stutter")),
+                target=str(value.get("target", "a_other")),
+                start_beat=float(value.get("startBeat", 0.0)),
+                duration_beats=float(value.get("durationBeats", 1.0)),
+                intensity=float(value.get("intensity", 0.0)),
+            )
+        except (TypeError, ValueError) as error:
+            raise ValueError("CreativeTool contient une valeur invalide") from error
+        if not np.all(np.isfinite([tool.start_beat, tool.duration_beats, tool.intensity])):
+            raise ValueError("CreativeTool refuse les valeurs NaN ou infinies")
+        return tool.clamped(trans_beats)
 
 
 @dataclass(frozen=True)
@@ -115,9 +173,139 @@ class StemPlan:
     trans_n: int = 0
 
 
+def _robust_stem_rms(signal: np.ndarray, start: int, end: int) -> float:
+    """Mesure l'énergie active d'un stem sans laisser les silences biaiser le gain."""
+    segment = np.asarray(signal[:, max(0, start) : min(signal.shape[1], end)], dtype=np.float64)
+    if segment.shape[1] < 32:
+        return 0.0
+    mono = np.sqrt(np.mean(segment * segment, axis=0))
+    hop = max(32, min(4096, mono.size // 24))
+    frames = mono.size // hop
+    if frames < 2:
+        return float(np.sqrt(np.mean(mono * mono)))
+    rms = np.sqrt(np.mean(mono[: frames * hop].reshape(frames, hop) ** 2, axis=1))
+    active_floor = float(np.percentile(rms, 25))
+    active = rms[rms >= max(1e-6, active_floor)]
+    return float(np.percentile(active, 60)) if active.size else 0.0
+
+
+def calibrate_stem_levels(
+    stems_a: dict[str, np.ndarray],
+    stems_b: dict[str, np.ndarray],
+    pair: PairWindows,
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Aligne A/B par stem avant les automations de transition.
+
+    Demucs sépare correctement les familles mais ne promet pas que le RMS de
+    `drums` ou `other` sera identique d'un morceau à l'autre. Sans cette étape,
+    une rampe mathématiquement correcte peut rester musicalement déséquilibrée.
+    Les corrections sont symétriques, bornées et ne touchent pas les buffers
+    d'origine.
+    """
+    start = int(pair.lead_n)
+    end = int(pair.lead_n + pair.trans_n)
+    calibrated_a: dict[str, np.ndarray] = {}
+    calibrated_b: dict[str, np.ndarray] = {}
+    for name in STEM_NAMES:
+        source_a = np.asarray(stems_a[name], dtype=np.float32)
+        source_b = np.asarray(stems_b[name], dtype=np.float32)
+        rms_a = _robust_stem_rms(source_a, start, end)
+        rms_b = _robust_stem_rms(source_b, start, end)
+        gain_a = 1.0
+        gain_b = 1.0
+        if rms_a > 1e-5 and rms_b > 1e-5:
+            target = float(np.sqrt(rms_a * rms_b))
+            gain_a = float(np.clip(target / rms_a, 0.55, 1.65))
+            gain_b = float(np.clip(target / rms_b, 0.55, 1.65))
+        calibrated_a[name] = np.ascontiguousarray(source_a * np.float32(gain_a))
+        calibrated_b[name] = np.ascontiguousarray(source_b * np.float32(gain_b))
+    return calibrated_a, calibrated_b
+
+
 def _beats_to_ramp(pair: PairWindows, start_beat: float, end_beat: float) -> np.ndarray:
     origin = pair.lead_n
     return ramp(pair.total_n, origin + pair.beat(start_beat), origin + pair.beat(end_beat))
+
+
+def _window_rms(signal: np.ndarray, start: int, end: int) -> float:
+    """RMS robuste d'une fenêtre stéréo, bornée à la ligne de temps."""
+    array = np.asarray(signal, dtype=np.float64)
+    if array.ndim != 2 or array.shape[0] == 0 or array.shape[1] == 0:
+        return 0.0
+    lo = max(0, min(array.shape[1], int(start)))
+    hi = max(lo, min(array.shape[1], int(end)))
+    if hi - lo < 32:
+        return 0.0
+    values = array[:, lo:hi]
+    finite = values[np.isfinite(values)]
+    if finite.size == 0:
+        return 0.0
+    return float(np.sqrt(np.mean(finite * finite)))
+
+
+def _choose_stem_handoff_beat(
+    pair: PairWindows,
+    stem_a: np.ndarray,
+    stem_b: np.ndarray,
+    preferred_beat: float,
+) -> float:
+    """Choisit un relais musical à partir de l'énergie réelle des deux stems.
+
+    L'action de l'IA fournit une intention, pas une position aveugle. On garde
+    cette intention comme repli et comme ancre de stabilité, puis on ne la
+    déplace que si une frontière de mesure offre réellement une meilleure
+    sortie de A et une meilleure entrée de B. Cela évite de faire suivre à la
+    batterie les variations aléatoires d'une enveloppe locale ou le bruit de
+    séparation des stems.
+    """
+    total_beats = float(pair.trans_beats)
+    if total_beats < 16.0:
+        return float(np.clip(preferred_beat, 4.0, max(4.0, total_beats - 4.0)))
+
+    grid = 4.0
+    grid_min = 4.0
+    grid_max = max(grid_min, total_beats - grid)
+    fallback = float(np.clip(round(preferred_beat / grid) * grid, grid_min, grid_max))
+    origin = pair.lead_n
+    end = origin + pair.trans_n
+    scale_a = _robust_stem_rms(stem_a, origin, end)
+    scale_b = _robust_stem_rms(stem_b, origin, end)
+    if scale_a <= 1e-6 or scale_b <= 1e-6:
+        return fallback
+
+    def normalized_window(stem: np.ndarray, start_beat: float, end_beat: float, scale: float) -> float:
+        value = _window_rms(
+            stem,
+            origin + pair.beat(max(0.0, start_beat)),
+            origin + pair.beat(min(total_beats, end_beat)),
+        )
+        return float(np.clip(value / scale, 0.0, 1.5))
+
+    candidates = np.arange(grid_min, grid_max + 0.1, grid, dtype=np.float64)
+    scores: list[float] = []
+    for candidate in candidates:
+        # A doit encore porter la fin de sa phrase ; B doit déjà avoir une
+        # section exploitable juste après le relais.
+        a_before = normalized_window(stem_a, candidate - 4.0, candidate, scale_a)
+        b_after = normalized_window(stem_b, candidate, candidate + 4.0, scale_b)
+        a_overlap = normalized_window(stem_a, candidate - 1.0, candidate + 2.0, scale_a)
+        b_overlap = normalized_window(stem_b, candidate - 1.0, candidate + 2.0, scale_b)
+
+        presence = min(1.0, a_before) * min(1.0, b_after)
+        balance = 1.0 - min(1.0, abs(a_before - b_after) / max(0.25, a_before + b_after))
+        # Un léger chevauchement est utile, mais deux basses/drums pleins au
+        # même instant créent le grondement que l'audition précédente a relevé.
+        collision = min(1.0, a_overlap) * min(1.0, b_overlap)
+        distance = min(1.0, abs(float(candidate) - fallback) / max(4.0, total_beats * 0.5))
+        scores.append(float(0.56 * presence + 0.28 * balance - 0.16 * collision - 0.04 * distance))
+
+    preferred_index = int(np.argmin(np.abs(candidates - fallback)))
+    best_index = int(np.argmax(scores))
+    # Hystérésis : ne pas déplacer un relais pour un gain insignifiant dû à un
+    # micro-écart de RMS entre deux mesures.
+    if scores[best_index] < scores[preferred_index] + 0.08:
+        return fallback
+    return float(candidates[best_index])
 
 
 def _frame_envelope(stem_timeline: np.ndarray, hop: int) -> np.ndarray:
@@ -219,6 +407,7 @@ def build_stem_plan(
     *,
     tension_cut_beats: float = 0.0,
     harmony_score: float | None = None,
+    transition_mode: str = "blend",
 ) -> StemPlan:
     """Construit un `StemPlan` complet à partir d'un `StemAction` borné."""
     act = action.clamped()
@@ -232,11 +421,25 @@ def build_stem_plan(
     else:
         drums_width = act.drums_swap_width
         bass_width = act.bass_swap_width
-        if total_beats >= 64.0:
-            # Transitions longues (>= 16 mesures) : caler les relais sur des frontières de 1 ou 2 mesures.
-            phrase_step = 8.0 if total_beats >= 80.0 else 4.0
-            drums_mid = float(np.clip(round(drums_mid / phrase_step) * phrase_step, 4.0, total_beats - 4.0))
-            bass_mid = float(np.clip(round(bass_mid / 4.0) * 4.0, 4.0, total_beats - 4.0))
+        # Le tempo peut être juste tout en laissant un relais tomber entre
+        # deux temps forts. Pour garder B calé musicalement, les échanges de
+        # drums/basse tombent toujours sur une frontière de mesure.
+        phrase_step = 8.0 if total_beats >= 80.0 else 4.0
+        grid_min = min(4.0, total_beats * 0.5)
+        grid_max = max(grid_min, total_beats - grid_min)
+        drums_mid = float(np.clip(round(drums_mid / phrase_step) * phrase_step, grid_min, grid_max))
+        bass_mid = float(np.clip(round(bass_mid / 4.0) * 4.0, grid_min, grid_max))
+        if total_beats >= 16.0:
+            # L'action est une intention ; les enveloppes réelles décident du
+            # temps de relais si elles montrent une amélioration nette. Cette
+            # décision est identique quel que soit le mode créatif choisi : un
+            # mode ne doit pas imposer une position centrale au mixeur.
+            drums_mid = _choose_stem_handoff_beat(
+                pair, stems_a["drums"], stems_b["drums"], drums_mid
+            )
+            bass_mid = _choose_stem_handoff_beat(
+                pair, stems_a["bass"], stems_b["bass"], bass_mid
+            )
     if tension_cut_beats > 0.0 and total_beats >= 12.0:
         cut = float(np.clip(tension_cut_beats, 0.5, 2.0))
         drop_beat = float(np.clip(round(drums_mid / 4.0) * 4.0, 4.0, total_beats - 4.0))
@@ -262,6 +465,11 @@ def build_stem_plan(
         bass_a = 1.0 - _beats_to_ramp(pair, max(0.0, bass_mid - bass_width), bass_mid)
         swap_bass = _beats_to_ramp(pair, bass_mid, min(total_beats, bass_mid + bass_width))
     else:
+        # Tempo compatible : les positions et largeurs choisies par l'action
+        # restent indépendantes pour drums et basse. Il n'existe plus de
+        # relais spécial caché selon la durée ou le mode : l'exploration IA
+        # peut donc réellement choisir entre un échange serré, un chevauchement
+        # progressif ou deux relais décalés.
         swap_in = _beats_to_ramp(
             pair,
             max(0.0, drums_mid - drums_width * 0.5),
@@ -275,19 +483,66 @@ def build_stem_plan(
         drums_a = 1.0 - swap_in
         bass_a = 1.0 - swap_bass
 
+    # `other` contient mélodies, pads et percussions résiduelles. Sa position
+    # est une décision audio distincte de celle des drums et de la basse.
+    preferred = 0.50 * total_beats
+    handoff = (
+        _choose_stem_handoff_beat(pair, stems_a["other"], stems_b["other"], preferred)
+        if pair.tempo_matched and total_beats >= 16.0
+        else preferred
+    )
     if harmony_score is not None and harmony_score < 0.65:
         # En cas d'écart harmonique, éviter que les deux mélodies (`other`) jouent ensemble.
-        mid = 0.50 * total_beats
-        other_in = _beats_to_ramp(pair, max(0.0, mid - 1.0), min(total_beats, 0.85 * total_beats))
-        other_out = _beats_to_ramp(pair, 0.15 * total_beats, min(total_beats, mid + 1.0))
+        fade_beats = float(np.clip(0.08 * total_beats, 2.0, 8.0))
+        other_out = _beats_to_ramp(
+            pair,
+            max(0.0, handoff - fade_beats),
+            handoff,
+        )
+        other_in = _beats_to_ramp(
+            pair,
+            min(total_beats, handoff + 1.0),
+            min(total_beats, handoff + 1.0 + fade_beats),
+        )
     else:
-        other_in_end = total_beats * (0.25 + 0.50 * act.other_overlap)
-        other_out_start = total_beats * (0.50 - 0.35 * act.other_overlap)
-        other_in = _beats_to_ramp(pair, 0.0, other_in_end)
-        other_out = _beats_to_ramp(pair, max(0.0, other_out_start), total_beats)
+        # `other` contient mélodies, pads et percussions résiduelles. La
+        # position est également issue de l'audio ; `other_overlap` ne décide
+        # que de la largeur de la cohabitation.
+        if act.other_overlap <= 0.65:
+            fade_beats = float(np.clip(0.10 * total_beats, 2.0, 8.0))
+            gap_beats = float(np.clip(0.04 * total_beats * (0.65 - act.other_overlap) / 0.65, 0.0, 3.0))
+            a_out_start = max(0.0, handoff - fade_beats)
+            b_in_start = min(total_beats, handoff + gap_beats)
+            other_out = _beats_to_ramp(pair, a_out_start, handoff)
+            other_in = _beats_to_ramp(pair, b_in_start, min(total_beats, b_in_start + fade_beats))
+        else:
+            overlap_span = float(
+                np.clip((0.10 + 0.35 * act.other_overlap) * total_beats, 4.0, 0.60 * total_beats)
+            )
+            other_in = _beats_to_ramp(
+                pair,
+                max(0.0, handoff - 0.65 * overlap_span),
+                min(total_beats, handoff + 0.35 * overlap_span),
+            )
+            other_out = _beats_to_ramp(
+                pair,
+                max(0.0, handoff - 0.35 * overlap_span),
+                min(total_beats, handoff + 0.65 * overlap_span),
+            )
 
     a_out = act.a_vocal_out_pos * total_beats
     b_in = act.b_vocal_in_pos * total_beats
+    if pair.tempo_matched:
+        # Une entrée vocale doit tomber sur une subdivision musicale de A. Les
+        # effets restent libres, mais leur déclenchement ne peut pas déplacer
+        # une phrase de quelques fractions de temps et donner l'impression d'un
+        # retard sur le beat.
+        vocal_grid = 4.0
+        a_out = float(np.clip(round(a_out / vocal_grid) * vocal_grid, 0.0, total_beats))
+        b_in = float(np.clip(round(b_in / vocal_grid) * vocal_grid, 0.0, total_beats))
+    # Les voix restent une décision indépendante de la rythmique. Le mode
+    # créatif peut proposer un outil vocal, mais ne force ni chevauchement ni
+    # silence : les positions de l'action et le coût vocal tranchent.
     forced_echo = act.a_echo_throw
     if a_out - b_in > 8.0:
         # Empêche un long conflit chaotique (> 8 temps), tout en autorisant un chevauchement contrôlé <= 8 temps.
@@ -460,16 +715,146 @@ def _apply_tail_loop(
     return out
 
 
+def _apply_stutter(
+    signal: np.ndarray,
+    sr: int,
+    period_sec: float,
+    start_sample: int,
+    duration_samples: int,
+    intensity: float,
+) -> np.ndarray:
+    """Répète un motif court avec des bords fondus, sans clic ni débordement."""
+    total_n = signal.shape[1]
+    if total_n < 32 or duration_samples <= 0 or start_sample >= total_n:
+        return signal
+    start = max(0, int(start_sample))
+    end = min(total_n, start + int(duration_samples))
+    if end - start < 16:
+        return signal
+    amount = float(np.clip(intensity, 0.0, 1.0))
+    motif_n = int(np.clip(round(max(0.06, period_sec * 0.5) * sr), 32, end - start))
+    motif_start = max(0, start - motif_n)
+    motif = signal[:, motif_start : motif_start + motif_n]
+    if motif.shape[1] < 16:
+        return signal
+
+    out = signal.copy()
+    cursor = start
+    crossfade = min(max(8, int(round(0.008 * sr))), motif.shape[1] // 3, (end - start) // 3)
+    while cursor < end:
+        chunk = min(motif.shape[1], end - cursor)
+        repeated = motif[:, np.arange(chunk) % motif.shape[1]]
+        if crossfade >= 2 and chunk >= crossfade * 2:
+            fade_in = np.linspace(0.0, 1.0, crossfade, dtype=np.float32)[None, :]
+            fade_out = 1.0 - fade_in
+            repeated[:, :crossfade] = (
+                signal[:, cursor : cursor + crossfade] * fade_out
+                + repeated[:, :crossfade] * fade_in
+            )
+            tail_start = chunk - crossfade
+            repeated[:, tail_start:] = (
+                repeated[:, tail_start:] * fade_out
+                + signal[:, cursor + tail_start : cursor + chunk] * fade_in
+            )
+        out[:, cursor : cursor + chunk] = (
+            signal[:, cursor : cursor + chunk] * (1.0 - amount)
+            + repeated * amount
+        )
+        cursor += chunk
+    return out
+
+
+def _apply_silence_cut(
+    signal: np.ndarray,
+    start_sample: int,
+    duration_samples: int,
+    intensity: float,
+) -> np.ndarray:
+    """Creuse brièvement le signal avec une enveloppe douce plutôt qu'un mute brutal."""
+    total_n = signal.shape[1]
+    if total_n < 16 or duration_samples <= 0 or start_sample >= total_n:
+        return signal
+    start = max(0, int(start_sample))
+    end = min(total_n, start + int(duration_samples))
+    if end - start < 8:
+        return signal
+    amount = float(np.clip(intensity, 0.0, 1.0))
+    length = end - start
+    edge = min(max(4, length // 4), max(4, int(0.018 * 44100)))
+    curve = np.ones(length, dtype=np.float32)
+    if edge * 2 >= length:
+        curve[:] = 1.0 - amount
+    else:
+        curve[edge : length - edge] = 1.0 - amount
+        curve[:edge] = np.linspace(1.0, 1.0 - amount, edge, dtype=np.float32)
+        curve[length - edge :] = np.linspace(1.0 - amount, 1.0, edge, dtype=np.float32)
+    out = signal.copy()
+    out[:, start:end] *= curve[None, :]
+    return out
+
+
+def _apply_reverse_throw(
+    signal: np.ndarray,
+    start_sample: int,
+    duration_samples: int,
+    intensity: float,
+) -> np.ndarray:
+    """Mélange un court fragment inversé avec son signal, sans inverser toute la piste."""
+    total_n = signal.shape[1]
+    if total_n < 16 or duration_samples <= 0 or start_sample >= total_n:
+        return signal
+    start = max(0, int(start_sample))
+    end = min(total_n, start + int(duration_samples))
+    if end - start < 16:
+        return signal
+    amount = float(np.clip(intensity, 0.0, 1.0))
+    segment = signal[:, start:end]
+    reversed_segment = segment[:, ::-1]
+    length = end - start
+    edge = min(max(4, length // 5), max(4, int(0.012 * 44100)))
+    envelope = np.ones(length, dtype=np.float32) * amount
+    if edge * 2 < length:
+        envelope[:edge] *= np.linspace(0.0, 1.0, edge, dtype=np.float32)
+        envelope[-edge:] *= np.linspace(1.0, 0.0, edge, dtype=np.float32)
+    out = signal.copy()
+    out[:, start:end] = segment * (1.0 - envelope[None, :]) + reversed_segment * envelope[None, :]
+    return out
+
+
+def _apply_creative_tool(
+    signal: np.ndarray,
+    tool: CreativeTool,
+    *,
+    sr: int,
+    period_sec: float,
+    lead_n: int,
+) -> np.ndarray:
+    start_sample = lead_n + int(round(tool.start_beat * period_sec * sr))
+    duration_samples = max(1, int(round(tool.duration_beats * period_sec * sr)))
+    if tool.kind == "stutter":
+        return _apply_stutter(signal, sr, period_sec, start_sample, duration_samples, tool.intensity)
+    if tool.kind == "silence_cut":
+        return _apply_silence_cut(signal, start_sample, duration_samples, tool.intensity)
+    if tool.kind == "reverse_throw":
+        return _apply_reverse_throw(signal, start_sample, duration_samples, tool.intensity)
+    return signal
+
+
 def mix_stems(
     stems_a: dict[str, np.ndarray],
     stems_b: dict[str, np.ndarray],
     plan: StemPlan,
+    tool_chain: Sequence[CreativeTool] = (),
 ) -> np.ndarray:
     total_n = stems_a[STEM_NAMES[0]].shape[1]
     mix = np.zeros_like(stems_a[STEM_NAMES[0]])
 
-    a_other = stems_a["other"]
-    a_drums = stems_a["drums"]
+    a_other = stems_a["other"].copy()
+    a_drums = stems_a["drums"].copy()
+    a_vocals = stems_a["vocals"].copy()
+    b_other = stems_b["other"].copy()
+    b_drums = stems_b["drums"].copy()
+    b_vocals = stems_b["vocals"].copy()
     if plan.loop_a_beats >= 1.0 and plan.trans_n > 0:
         beat_n = max(1, int(round(plan.period_a * plan.sr)))
         loop_beat = max(1, int(round(0.60 * (plan.trans_n / float(beat_n)))))
@@ -487,16 +872,59 @@ def mix_stems(
         carve_a = ramp(total_n, plan.lead_n + int(0.25 * plan.trans_n), plan.lead_n + int(0.85 * plan.trans_n)) * 0.65
         a_other = _apply_progressive_filter(a_other, plan.sr, 240.0, "high", carve_a)
 
-    b_other = stems_b["other"]
-    b_drums = stems_b["drums"]
     if plan.b_lpf_intro > 0.05 and plan.trans_n > 0:
         open_b = (1.0 - ramp(total_n, plan.lead_n, plan.lead_n + int(0.45 * plan.trans_n))) * plan.b_lpf_intro
         b_other = _apply_progressive_filter(b_other, plan.sr, 950.0, "low", open_b)
-        b_drums = _apply_progressive_filter(b_drums, plan.sr, 1200.0, "low", open_b * 0.7)
+        # Le filtre d'intro concerne le tapis mélodique, pas les transitoires
+        # de batterie : filtrer B jusqu'à 1.2 kHz le rendait sourd et lointain.
+
+    for raw_tool in tool_chain:
+        try:
+            tool = raw_tool.clamped(plan.trans_n / max(1.0, plan.period_a * plan.sr))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        target_map = {
+            "a_drums": ("a", "drums"),
+            "a_other": ("a", "other"),
+            "a_vocals": ("a", "vocals"),
+            "b_drums": ("b", "drums"),
+            "b_other": ("b", "other"),
+            "b_vocals": ("b", "vocals"),
+        }
+        deck_name, stem_name = target_map.get(tool.target, ("", ""))
+        if not deck_name:
+            continue
+        source = {
+            ("a", "drums"): a_drums,
+            ("a", "other"): a_other,
+            ("a", "vocals"): a_vocals,
+            ("b", "drums"): b_drums,
+            ("b", "other"): b_other,
+            ("b", "vocals"): b_vocals,
+        }[(deck_name, stem_name)]
+        updated = _apply_creative_tool(
+            source,
+            tool,
+            sr=plan.sr,
+            period_sec=plan.period_a,
+            lead_n=plan.lead_n,
+        )
+        if deck_name == "a" and stem_name == "drums":
+            a_drums = updated
+        elif deck_name == "a" and stem_name == "other":
+            a_other = updated
+        elif deck_name == "a":
+            a_vocals = updated
+        elif stem_name == "drums":
+            b_drums = updated
+        elif stem_name == "other":
+            b_other = updated
+        else:
+            b_vocals = updated
 
     voc_a_trigger = plan.lead_n + int(round(plan.a_vocal_out_beat * plan.period_a * plan.sr))
     voc_a_out = _apply_echo_throw(
-        stems_a["vocals"],
+        a_vocals,
         plan.gains_a["vocals"],
         plan.sr,
         plan.period_a,
@@ -507,7 +935,7 @@ def mix_stems(
     mix += a_drums * plan.gains_a["drums"] + b_drums * plan.gains_b["drums"]
     mix += stems_a["bass"] * plan.gains_a["bass"] + stems_b["bass"] * plan.gains_b["bass"]
     mix += a_other * plan.gains_a["other"] + b_other * plan.gains_b["other"]
-    mix += voc_a_out + stems_b["vocals"] * plan.gains_b["vocals"]
+    mix += voc_a_out + b_vocals * plan.gains_b["vocals"]
     return finalize(mix)
 
 

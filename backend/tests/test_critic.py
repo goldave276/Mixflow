@@ -136,6 +136,24 @@ class CriticTests(unittest.TestCase):
         self.assertEqual(drift_rep.raw["grid_evaluated"], 1.0, drift_rep.to_json())
         self.assertGreater(drift_rep.raw["grid_shift"], clean_rep.raw["grid_shift"] + 0.15, drift_rep.to_json())
 
+    def test_unreadable_grid_caps_rhythm_score_below_fallback_and_guard(self) -> None:
+        raw = {
+            "pulse_spread": 0.0,
+            "grid_shift": 0.0,
+            "tempo_gap_pct": 0.0,
+            "grid_evaluated": 0.0,
+            "bass_spike_db": 0.0,
+            "loudness_dev_db": 0.0,
+            "clip_fraction": 0.0,
+            "phase_issue": 0.0,
+        }
+        unreadable = self.critic.score_raw(raw)
+        self.assertLessEqual(unreadable.scores["rhythm"], 0.42, unreadable.to_json())
+        self.assertLess(unreadable.scores["rhythm"], 0.45, unreadable.to_json())
+
+        evaluated = self.critic.score_raw({**raw, "grid_evaluated": 1.0})
+        self.assertEqual(evaluated.scores["rhythm"], 1.0, evaluated.to_json())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -71,6 +71,9 @@ export interface AudioIntelligencePreview {
 
 export interface AudioIntelligencePreviewOptions {
   readonly bars?: number;
+  readonly minBars?: number;
+  readonly maxBars?: number;
+  readonly risk?: number;
   readonly maxStretch?: number;
   readonly fileNameA?: string;
   readonly fileNameB?: string;
@@ -94,6 +97,9 @@ export interface DuelPair {
   readonly duelId: string;
   readonly pair: string;
   readonly mode: 'stems' | 'stereo';
+  readonly bars: number;
+  readonly durationSec: number;
+  readonly risk: number;
   readonly previewAUrl: string;
   readonly previewBUrl: string;
   readonly scoreA: number;
@@ -527,6 +533,11 @@ export class AudioIntelligenceClient {
       bars: String(options.bars ?? 20),
       max_stretch: String(options.maxStretch ?? 0.08),
     });
+    if (options.minBars !== undefined) query.set('min_bars', String(options.minBars));
+    if (options.maxBars !== undefined) query.set('max_bars', String(options.maxBars));
+    if (options.risk !== undefined) {
+      query.set('risk', String(Math.max(0, Math.min(100, options.risk))));
+    }
     if (options.preferenceGoodProbability !== undefined) {
       query.set('preference_good_probability', String(options.preferenceGoodProbability));
     }
@@ -689,9 +700,18 @@ export class AudioIntelligenceClient {
   async generateDuel(
     trackA: Blob,
     trackB: Blob,
-    options: Pick<AudioIntelligencePreviewOptions, 'bars' | 'fileNameA' | 'fileNameB' | 'signal'> = {}
+    options: Pick<AudioIntelligencePreviewOptions, 'bars' | 'fileNameA' | 'fileNameB' | 'signal'> & {
+      readonly minBars?: number;
+      readonly maxBars?: number;
+      readonly risk?: number;
+    } = {}
   ): Promise<DuelPair> {
-    const query = new URLSearchParams({ bars: String(options.bars ?? 0) });
+    const query = new URLSearchParams({
+      bars: String(options.bars ?? 0),
+      min_bars: String(options.minBars ?? 2),
+      max_bars: String(options.maxBars ?? 64),
+      risk: String(Math.max(0, Math.min(100, options.risk ?? 50))),
+    });
     const request = async (
       sourceA: Blob,
       sourceB: Blob,
@@ -712,6 +732,9 @@ export class AudioIntelligenceClient {
           duelId: requiredString(value.duel_id, 'duel_id'),
           pair: requiredString(value.pair, 'pair'),
           mode: value.mode === 'stems' ? 'stems' : 'stereo',
+          bars: requiredNumber(value.bars, 'bars'),
+          durationSec: requiredNumber(value.duration_sec, 'duration_sec'),
+          risk: requiredNumber(value.risk, 'risk'),
           previewAUrl: requiredString(value.preview_a_url, 'preview_a_url'),
           previewBUrl: requiredString(value.preview_b_url, 'preview_b_url'),
           scoreA: requiredNumber(value.score_a, 'score_a'),
@@ -750,6 +773,8 @@ export class AudioIntelligenceClient {
   async voteDuel(
     duel: DuelPair,
     winner: 'a' | 'b' | 'tie' | 'neither',
+    rating = 5,
+    comment = '',
     signal?: AbortSignal
   ): Promise<DuelStatus> {
     const response = await this.fetchImpl(`${this.baseUrl}/v1/duels/vote`, {
@@ -757,9 +782,12 @@ export class AudioIntelligenceClient {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         pair: duel.pair,
+        duel_id: duel.duelId,
         features_a: duel.featuresA,
         features_b: duel.featuresB,
         winner,
+        rating: Math.max(1, Math.min(10, Math.round(rating))),
+        comment: comment.slice(0, 4000),
       }),
       signal,
     });

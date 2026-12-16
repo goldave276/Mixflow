@@ -9,6 +9,7 @@ Sert deux usages :
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 import shutil
@@ -81,6 +82,29 @@ class PairWindows:
         b_len = min(b_stretched.shape[1], self.total_n - self.lead_n)
         b_tl[:, self.lead_n : self.lead_n + b_len] = b_stretched[:, :b_len]
         return a_tl, b_tl
+
+
+@dataclass(frozen=True)
+class PairGridProbe:
+    """Résultat unique du décodage mono 22,05 kHz et du repérage de grille (A, B)."""
+
+    path_a: Path
+    path_b: Path
+    mono_a_tail: np.ndarray
+    mono_a_hp: np.ndarray
+    mono_a_offset: float
+    duration_a: float
+    mono_b: np.ndarray
+    total_b_sec: float
+    probed_b: float | None
+    period_a: float
+    downbeat_a: float
+    period_b_hint: float
+    rate: float
+    tempo_matched: bool
+    lead_beats: int
+    tail_beats: int
+    available_bars: int
 
 
 def _beat_times(mono: np.ndarray, offset_sec: float) -> np.ndarray:
@@ -171,8 +195,9 @@ def _fit_region_candidates(
         except LabError as error:
             if first_error is None:
                 first_error = error
-    assert first_error is not None
-    raise first_error
+    if first_error is not None:
+        raise first_error
+    raise LabError("Aucune période candidate valide")
 
 
 def _snap_downbeat(mono: np.ndarray, beat_zero_sec: float, period_sec: float, bars: int = 6) -> float:
@@ -556,18 +581,139 @@ def select_structural_exit_a(
     return best_pos
 
 
-def prepare_pair(
+def _compute_cross_gain_envelopes(
+    a_raw: np.ndarray,
+    b_raw: np.ndarray,
+    *,
+    sr: int,
+    period_a: float,
+    rate: float,
+    lead_beats: int,
+    trans_beats: int,
+) -> tuple[np.ndarray | None, np.ndarray | None, float]:
+    """Calcule les enveloppes de pré-gain croisé (a_env, b_env, b_peak_scale) sans muter les entrées."""
+    trans_samples = min(b_raw.shape[1], max(1, int(round(trans_beats * period_a * rate * sr))))
+    a_active_end = max(1, int(round(a_raw.shape[1] * 0.65)))
+    a_active = a_raw[:, :a_active_end]
+    b_entry_start = min(b_raw.shape[1] // 8, trans_samples // 6)
+    b_entry = b_raw[:, b_entry_start:trans_samples] if trans_samples > b_entry_start + 16 else b_raw[:, :trans_samples]
+    hp_sos = butter(4, 180.0, btype="high", fs=sr, output="sos")
+
+    def _perceptual_rms(seg: np.ndarray) -> float:
+        if seg.shape[1] < 16:
+            return 0.0
+        full = float(np.sqrt(np.mean(seg.astype(np.float64) ** 2)))
+        high = float(np.sqrt(np.mean(sosfilt(hp_sos, seg, axis=-1).astype(np.float64) ** 2)))
+        return 0.55 * full + 0.45 * high
+
+    rms_a = _perceptual_rms(a_active)
+    rms_b = _perceptual_rms(b_entry)
+    a_env: np.ndarray | None = None
+    b_env: np.ndarray | None = None
+    b_peak_scale = 1.0
+    if rms_a > 1e-4 and rms_b > 1e-4 and b_raw.shape[1] > 16:
+        # Pont live : A doit entrer à 1.0x (0 dB de saut au début du pont) et B doit
+        # ressortir à 1.0x (0 dB de saut à la reprise sur le lecteur HTML5), tout en tenant
+        # le niveau équilibré sur l'intégralité de la transition + début de queue.
+        target_b_gain = 1.0
+        if rms_a > rms_b * 1.04:
+            max_boost = 1.62
+            desired = rms_a / rms_b
+            target_b_gain = float(np.clip(desired, 1.0, max_boost))
+            if desired > max_boost and a_raw.shape[1] > lead_beats * period_a * sr + 16:
+                lead_samples = max(0, int(round(lead_beats * period_a * sr)))
+                taper_end = float(np.clip((rms_b * max_boost) / rms_a, 0.78, 1.0))
+                a_ramp = ramp(a_raw.shape[1], lead_samples, a_raw.shape[1])
+                a_env = (1.0 - a_ramp + taper_end * a_ramp).astype(np.float32)
+        elif rms_b > rms_a * 1.04:
+            target_b_gain = float(np.clip(rms_a / rms_b, 0.72, 1.0))
+        if abs(target_b_gain - 1.0) > 0.02:
+            tail_samples = max(0, b_raw.shape[1] - trans_samples)
+            taper_start = min(b_raw.shape[1] - 1, trans_samples + int(round(0.35 * tail_samples)))
+            t_ramp = ramp(b_raw.shape[1], taper_start, b_raw.shape[1])
+            b_env = (target_b_gain * (1.0 - t_ramp) + 1.0 * t_ramp).astype(np.float32)
+            peak_b = float(np.max(np.abs(b_raw * b_env[None, :])))
+            if peak_b > 0.98:
+                b_peak_scale = float(0.98 / peak_b)
+    return a_env, b_env, b_peak_scale
+
+
+def apply_cross_gain_to_pair(pair: PairWindows) -> PairWindows:
+    """Retourne un `PairWindows` avec équilibrage de gain croisé appliqué, sans muter `pair`."""
+    a_env, b_env, b_peak_scale = _compute_cross_gain_envelopes(
+        pair.a_raw,
+        pair.b_raw,
+        sr=pair.sr,
+        period_a=pair.period_a,
+        rate=pair.rate,
+        lead_beats=pair.lead_beats,
+        trans_beats=pair.trans_beats,
+    )
+    a_out = (pair.a_raw * a_env[None, :]).astype(np.float32) if a_env is not None else pair.a_raw
+    b_out = pair.b_raw
+    if b_env is not None:
+        b_out = (b_out * b_env[None, :]).astype(np.float32)
+    if b_peak_scale != 1.0:
+        b_out = (b_out * np.float32(b_peak_scale)).astype(np.float32)
+    if a_out is pair.a_raw and b_out is pair.b_raw:
+        return pair
+    return PairWindows(
+        sr=pair.sr,
+        period_a=pair.period_a,
+        rate=pair.rate,
+        lead_beats=pair.lead_beats,
+        trans_beats=pair.trans_beats,
+        tail_beats=pair.tail_beats,
+        a_raw=a_out,
+        b_raw=b_out,
+        a_start_sec=pair.a_start_sec,
+        b_start_sec=pair.b_start_sec,
+        tempo_matched=pair.tempo_matched,
+    )
+
+
+def _apply_envelope_copy(audio: np.ndarray, env: np.ndarray | None, scale: float = 1.0) -> np.ndarray:
+    out = np.array(audio, dtype=np.float32, copy=True)
+    if env is not None:
+        n = min(out.shape[1], env.size)
+        out[:, :n] *= env[:n][None, :]
+    if scale != 1.0:
+        out *= np.float32(scale)
+    return out
+
+
+def apply_cross_gain_to_stems(
+    stems_a: Mapping[str, np.ndarray],
+    stems_b: Mapping[str, np.ndarray],
+    pair: PairWindows,
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Applique les enveloppes de pré-gain croisé de `pair` aux stems bruts sans muter les dicts d'entrée."""
+    a_env, b_env, b_peak_scale = _compute_cross_gain_envelopes(
+        pair.a_raw,
+        pair.b_raw,
+        sr=pair.sr,
+        period_a=pair.period_a,
+        rate=pair.rate,
+        lead_beats=pair.lead_beats,
+        trans_beats=pair.trans_beats,
+    )
+    out_a = {name: _apply_envelope_copy(stem, a_env) for name, stem in stems_a.items()}
+    out_b = {name: _apply_envelope_copy(stem, b_env, b_peak_scale) for name, stem in stems_b.items()}
+    return out_a, out_b
+
+
+def analyze_pair_grid(
     path_a: Path,
     path_b: Path,
     *,
-    bars: int = 20,
+    max_bars: int = 64,
     lead_beats: int = 8,
     tail_beats: int = 8,
-    sr: int = LAB_SR,
     allow_tempo_mismatch: bool = False,
-) -> PairWindows:
-    """Choisit la sortie active de A et l'entrée groove de B, alignées sur le temps 1 des mesures."""
-    decode_budget = min(160.0, max(90.0, (bars * 4 + lead_beats + tail_beats) * 0.75 + 25.0))
+) -> PairGridProbe:
+    """Décode une seule fois A/B en mono 22,05 kHz et estime les grilles, tempos et mesures disponibles."""
+    max_bars_clamped = max(2, min(64, int(max_bars)))
+    decode_budget = min(160.0, max(90.0, (max_bars_clamped * 4 + lead_beats + tail_beats) * 0.75 + 25.0))
     try:
         probed_a = _probe_duration(path_a)
         if probed_a is not None and probed_a > decode_budget:
@@ -602,21 +748,26 @@ def prepare_pair(
     beat0_a += mono_a_offset
     downbeat_a = _snap_downbeat(mono_a_tail, beat0_a - mono_a_offset, period_a) + mono_a_offset
 
-    # Estimer la période de B avant de fixer le budget adaptatif de mesures (4..36).
+    # Estime la période de B avant de fixer le budget adaptatif de mesures.
     period_b_hint = _local_period(beats_b, 8)
     while period_b_hint / period_a > 2 ** 0.5:
         period_b_hint /= 2.0
     while period_b_hint / period_a < 2 ** -0.5:
         period_b_hint *= 2.0
-    if abs(period_b_hint / period_a - 1.0) > MAX_RATE_DEVIATION + 0.03 and not allow_tempo_mismatch:
-        raise LabError(f"Tempos incompatibles (rate {period_b_hint / period_a:.3f})")
+
+    raw_ratio = period_b_hint / period_a
+    if abs(raw_ratio - 1.0) > MAX_RATE_DEVIATION:
+        if not allow_tempo_mismatch:
+            raise LabError(f"Tempos incompatibles (rate {raw_ratio:.3f})")
+        rate = 1.0
+        tempo_matched = False
+    else:
+        rate = raw_ratio
+        tempo_matched = True
 
     total_b_sec = probed_b if probed_b is not None else (mono_b.size / BEAT_TRACK_SR)
-    # Si les tempos dépassent ±12 %, éviter une longue superposition non-beatmatchée : passer en relais court (4 mesures).
-    hint_mismatch = abs(period_b_hint / period_a - 1.0) > 0.12
-    requested_bars = min(bars, 4) if hint_mismatch else bars
-    effective_bars = _resolve_adaptive_bars(
-        requested_bars,
+    available_bars = _resolve_adaptive_bars(
+        min(max_bars_clamped, 4) if not tempo_matched else max_bars_clamped,
         duration_a,
         total_b_sec,
         period_a,
@@ -624,25 +775,100 @@ def prepare_pair(
         lead_beats,
         tail_beats,
     )
+    if not tempo_matched:
+        available_bars = min(available_bars, 4)
+
+    hp_sos_a = butter(4, 180.0, btype="high", fs=BEAT_TRACK_SR, output="sos")
+    mono_a_hp = sosfilt(hp_sos_a, mono_a_tail).astype(np.float32)
+
+    return PairGridProbe(
+        path_a=path_a,
+        path_b=path_b,
+        mono_a_tail=mono_a_tail,
+        mono_a_hp=mono_a_hp,
+        mono_a_offset=mono_a_offset,
+        duration_a=duration_a,
+        mono_b=mono_b,
+        total_b_sec=total_b_sec,
+        probed_b=probed_b,
+        period_a=period_a,
+        downbeat_a=downbeat_a,
+        period_b_hint=period_b_hint,
+        rate=rate,
+        tempo_matched=tempo_matched,
+        lead_beats=lead_beats,
+        tail_beats=tail_beats,
+        available_bars=available_bars,
+    )
+
+
+def _find_audible_start(mono: np.ndarray) -> float:
+    """Repère la première tranche audible pour éviter d'ajuster la grille B sur un silence d'intro."""
+    dur = mono.size / BEAT_TRACK_SR
+    if dur <= 14.0:
+        return 0.0
+    hop_s = int(0.5 * BEAT_TRACK_SR)
+    n_frames = mono.size // hop_s
+    if n_frames <= 4:
+        return 0.0
+    frame_rms = np.sqrt(
+        np.mean(mono[: n_frames * hop_s].reshape(n_frames, hop_s).astype(np.float64) ** 2, axis=1)
+    )
+    peak_rms = float(np.max(frame_rms))
+    if peak_rms <= 1e-5:
+        return 0.0
+    audible = np.where(frame_rms >= 0.05 * peak_rms)[0]
+    if audible.size == 0:
+        return 0.0
+    cand_start = float(audible[0]) * 0.5
+    return cand_start if dur - cand_start >= 12.0 else 0.0
+
+
+def build_pair_windows(
+    probe: PairGridProbe,
+    *,
+    bars: int = 20,
+    sr: int = LAB_SR,
+    allow_tempo_mismatch: bool = False,
+    apply_cross_gain: bool = True,
+) -> PairWindows:
+    """Construit et décode une seule fois les fenêtres stéréo 44,1 kHz à partir d'un `PairGridProbe`."""
+    if not probe.tempo_matched and not allow_tempo_mismatch:
+        raise LabError(f"Tempos incompatibles (rate {probe.period_b_hint / probe.period_a:.3f})")
+
+    requested_bars = min(max(2, int(bars)), 4) if not probe.tempo_matched else bars
+    effective_bars = _resolve_adaptive_bars(
+        requested_bars,
+        probe.duration_a,
+        probe.total_b_sec,
+        probe.period_a,
+        probe.period_b_hint,
+        probe.lead_beats,
+        probe.tail_beats,
+    )
+    if not probe.tempo_matched:
+        effective_bars = min(effective_bars, 4)
     trans_beats = effective_bars * 4
 
     # Dernière mesure de A où l'énergie équilibrée (corps + clarté percussive > 180 Hz) reste active :
     # permet d'utiliser les outros DJ percussifs propres même quand la sous-basse coupe avant la fin.
-    hp_sos_a = butter(4, 180.0, btype="high", fs=BEAT_TRACK_SR, output="sos")
-    mono_a_hp = sosfilt(hp_sos_a, mono_a_tail).astype(np.float32)
+    period_a = probe.period_a
+    lead_beats = probe.lead_beats
+    tail_beats = probe.tail_beats
     bar_sec_a = 4.0 * period_a
     trans_sec_a = trans_beats * period_a
     needed_a = (trans_beats + 2) * period_a
     candidates_a: list[tuple[float, float, float, float]] = []
-    pos = downbeat_a
-    while pos + needed_a <= duration_a - 0.5:
+    pos = probe.downbeat_a
+    while pos + needed_a <= probe.duration_a - 0.5:
         if pos - lead_beats * period_a >= 0.0:
-            r_early = _window_rms(mono_a_tail, pos - mono_a_offset, trans_sec_a * 0.5)
-            h_early = _window_rms(mono_a_hp, pos - mono_a_offset, trans_sec_a * 0.5) * 2.2
-            r_late = _window_rms(mono_a_tail, (pos - mono_a_offset) + trans_sec_a * 0.45, trans_sec_a * 0.45)
-            h_late = _window_rms(mono_a_hp, (pos - mono_a_offset) + trans_sec_a * 0.45, trans_sec_a * 0.45) * 2.2
-            r_end = _window_rms(mono_a_tail, (pos - mono_a_offset) + trans_sec_a * 0.70, trans_sec_a * 0.30)
-            h_end = _window_rms(mono_a_hp, (pos - mono_a_offset) + trans_sec_a * 0.70, trans_sec_a * 0.30) * 2.2
+            offset_pos = pos - probe.mono_a_offset
+            r_early = _window_rms(probe.mono_a_tail, offset_pos, trans_sec_a * 0.5)
+            h_early = _window_rms(probe.mono_a_hp, offset_pos, trans_sec_a * 0.5) * 2.2
+            r_late = _window_rms(probe.mono_a_tail, offset_pos + trans_sec_a * 0.45, trans_sec_a * 0.45)
+            h_late = _window_rms(probe.mono_a_hp, offset_pos + trans_sec_a * 0.45, trans_sec_a * 0.45) * 2.2
+            r_end = _window_rms(probe.mono_a_tail, offset_pos + trans_sec_a * 0.70, trans_sec_a * 0.30)
+            h_end = _window_rms(probe.mono_a_hp, offset_pos + trans_sec_a * 0.70, trans_sec_a * 0.30) * 2.2
             candidates_a.append((
                 pos,
                 0.45 * r_early + 0.55 * h_early,
@@ -655,34 +881,38 @@ def prepare_pair(
     peak_a = max(early for _, early, _, _ in candidates_a)
     exit_sec = select_structural_exit_a(candidates_a, peak_a)
     period_a, exit_sec = _relock_local_grid(
-        mono_a_tail,
+        probe.mono_a_tail,
         exit_sec,
         period_a,
         win_start_sec=exit_sec - max(4.0, lead_beats * period_a),
         win_end_sec=exit_sec + trans_beats * period_a,
-        offset_sec=mono_a_offset,
+        offset_sec=probe.mono_a_offset,
     )
     a_start = max(0.0, exit_sec - lead_beats * period_a)
 
-    # Grille de B, temps 1 de mesure, puis première mesure avec vrai groove.
-    b_first = float(beats_b[0])
-    b_fit_end = max(b_first + 20.0, mono_b.size / BEAT_TRACK_SR - 1.0)
+    # Grille de B, temps 1 de mesure, puis première mesure avec vrai groove (sans muter `probe`).
+    mono_b_local = probe.mono_b
+    b_fit_start = _find_audible_start(mono_b_local)
+    b_fit_end = max(b_fit_start + 20.0, mono_b_local.size / BEAT_TRACK_SR - 1.0)
     period_b, beat0_b = _fit_region_candidates(
-        mono_b,
-        b_first,
+        mono_b_local,
+        b_fit_start,
         b_fit_end,
-        period_b_hint,
+        probe.period_b_hint,
         extra_periods=(period_a,),
     )
-    downbeat_b = _snap_downbeat(mono_b, beat0_b, period_b)
-    b_start = _find_groove_bar_entry(mono_b, downbeat_b, period_b)
+    downbeat_b = _snap_downbeat(mono_b_local, beat0_b, period_b)
+    b_start = _find_groove_bar_entry(mono_b_local, downbeat_b, period_b)
     needed_b_end = b_start + (trans_beats + tail_beats) * period_b + 4.0
-    if needed_b_end > mono_b.size / BEAT_TRACK_SR:
-        cap_b = min(probed_b, needed_b_end) if probed_b is not None else needed_b_end
-        if cap_b > mono_b.size / BEAT_TRACK_SR + 0.5:
-            mono_b = _decode_channels(path_b, BEAT_TRACK_SR, 1, 0.0, cap_b)
+    if needed_b_end > mono_b_local.size / BEAT_TRACK_SR:
+        cap_b = min(probe.probed_b, needed_b_end) if probe.probed_b is not None else needed_b_end
+        if cap_b > mono_b_local.size / BEAT_TRACK_SR + 0.5:
+            try:
+                mono_b_local = _decode_channels(probe.path_b, BEAT_TRACK_SR, 1, 0.0, cap_b)
+            except RenderError as error:
+                raise LabError(str(error)) from error
     period_b, b_start = _relock_local_grid(
-        mono_b,
+        mono_b_local,
         b_start,
         period_b,
         win_start_sec=b_start,
@@ -691,7 +921,7 @@ def prepare_pair(
     )
     ratio = period_b / period_a
     tempo_matched = True
-    if abs(ratio - 1.0) > MAX_RATE_DEVIATION:
+    if not probe.tempo_matched or abs(ratio - 1.0) > MAX_RATE_DEVIATION:
         if not allow_tempo_mismatch:
             raise LabError(f"Tempos incompatibles (rate {ratio:.3f})")
         # Au-delà de ±8 %, on garde le tempo natif (1.0) et on bascule en relais Open-Format court (<= 4 mesures).
@@ -700,88 +930,47 @@ def prepare_pair(
         trans_beats = min(trans_beats, 16)
     else:
         b_start = _align_b_phase_to_a(
-            mono_a_tail,
+            probe.mono_a_tail,
             exit_sec,
-            mono_a_offset,
+            probe.mono_a_offset,
             period_a,
-            mono_b,
+            mono_b_local,
             b_start,
             period_b,
             trans_beats,
         )
 
-    a_full = decode_stereo_window(path_a, sr, a_start, (lead_beats + trans_beats) * period_a)
-    a_sliced = _slice_or_pad(a_full, 0.0, (lead_beats + trans_beats) * period_a, sr)
-    b_native_sec = (trans_beats + tail_beats) * period_a * ratio
-    b_raw = decode_stereo_window(path_b, sr, b_start, b_native_sec + 0.05)
-    if tempo_matched and trans_beats >= 16:
-        # Vérifie le tempo réel sur la fenêtre de transition pour éviter toute dérive BPM en sortie.
-        lead_n_chk = int(round(lead_beats * period_a * sr))
-        trans_n_chk = int(round(trans_beats * period_a * sr))
-        ma_chk = np.mean(a_sliced[:, lead_n_chk : lead_n_chk + trans_n_chk], axis=0).astype(np.float32)
-        mb_chk = np.mean(b_raw[:, : min(b_raw.shape[1], int(round(trans_n_chk * ratio)))], axis=0).astype(np.float32)
-        if ma_chk.size >= 4 * sr and mb_chk.size >= 4 * sr:
-            _, ba_chk = librosa.beat.beat_track(y=ma_chk, sr=sr, start_bpm=60.0 / period_a, units="time")
-            _, bb_chk = librosa.beat.beat_track(y=mb_chk, sr=sr, start_bpm=60.0 / (period_a * ratio), units="time")
-            if ba_chk.size >= 8 and bb_chk.size >= 8:
-                p_a_win = float(np.median(np.diff(ba_chk)))
-                p_b_win = float(np.median(np.diff(bb_chk)))
-                if p_a_win > 0.25 and p_b_win > 0.25:
-                    win_ratio = p_b_win / p_a_win
-                    if abs(win_ratio - ratio) >= 0.004 and abs(win_ratio - 1.0) <= MAX_RATE_DEVIATION + 0.02:
-                        ratio = win_ratio
-                        b_native_sec = (trans_beats + tail_beats) * period_a * ratio
-                        b_raw = decode_stereo_window(path_b, sr, b_start, b_native_sec + 0.05)
-    if tempo_matched:
-        b_start, b_raw = _refine_b_start_after_stretch(
-            path_b, sr, a_sliced, b_raw, lead_beats, trans_beats, period_a, ratio, b_start, b_native_sec
-        )
+    try:
+        a_full = decode_stereo_window(probe.path_a, sr, a_start, (lead_beats + trans_beats) * period_a)
+        a_sliced = _slice_or_pad(a_full, 0.0, (lead_beats + trans_beats) * period_a, sr)
+        b_native_sec = (trans_beats + tail_beats) * period_a * ratio
+        b_raw = decode_stereo_window(probe.path_b, sr, b_start, b_native_sec + 0.05)
+        if tempo_matched and trans_beats >= 16:
+            # Vérifie le tempo réel sur la fenêtre de transition pour éviter toute dérive BPM en sortie.
+            lead_n_chk = int(round(lead_beats * period_a * sr))
+            trans_n_chk = int(round(trans_beats * period_a * sr))
+            ma_chk = np.mean(a_sliced[:, lead_n_chk : lead_n_chk + trans_n_chk], axis=0).astype(np.float32)
+            mb_chk = np.mean(b_raw[:, : min(b_raw.shape[1], int(round(trans_n_chk * ratio)))], axis=0).astype(np.float32)
+            if ma_chk.size >= 4 * sr and mb_chk.size >= 4 * sr:
+                _, ba_chk = librosa.beat.beat_track(y=ma_chk, sr=sr, start_bpm=60.0 / period_a, units="time")
+                _, bb_chk = librosa.beat.beat_track(y=mb_chk, sr=sr, start_bpm=60.0 / (period_a * ratio), units="time")
+                if ba_chk.size >= 8 and bb_chk.size >= 8:
+                    p_a_win = float(np.median(np.diff(ba_chk)))
+                    p_b_win = float(np.median(np.diff(bb_chk)))
+                    if p_a_win > 0.25 and p_b_win > 0.25:
+                        win_ratio = p_b_win / p_a_win
+                        if abs(win_ratio - ratio) >= 0.004 and abs(win_ratio - 1.0) <= MAX_RATE_DEVIATION + 0.02:
+                            ratio = win_ratio
+                            b_native_sec = (trans_beats + tail_beats) * period_a * ratio
+                            b_raw = decode_stereo_window(probe.path_b, sr, b_start, b_native_sec + 0.05)
+        if tempo_matched:
+            b_start, b_raw = _refine_b_start_after_stretch(
+                probe.path_b, sr, a_sliced, b_raw, lead_beats, trans_beats, period_a, ratio, b_start, b_native_sec
+            )
+    except RenderError as error:
+        raise LabError(str(error)) from error
 
-    # Équilibrage DJ bidirectionnel sur les zones actives (évite qu'un morceau A trop compressé écrase B).
-    trans_samples = min(b_raw.shape[1], max(1, int(round(trans_beats * period_a * ratio * sr))))
-    a_active_end = max(1, int(round(a_sliced.shape[1] * 0.65)))
-    a_active = a_sliced[:, :a_active_end]
-    b_entry_start = min(b_raw.shape[1] // 8, trans_samples // 6)
-    b_entry = b_raw[:, b_entry_start:trans_samples] if trans_samples > b_entry_start + 16 else b_raw[:, :trans_samples]
-    hp_sos = butter(4, 180.0, btype="high", fs=sr, output="sos")
-
-    def _perceptual_rms(seg: np.ndarray) -> float:
-        if seg.shape[1] < 16:
-            return 0.0
-        full = float(np.sqrt(np.mean(seg.astype(np.float64) ** 2)))
-        high = float(np.sqrt(np.mean(sosfilt(hp_sos, seg, axis=-1).astype(np.float64) ** 2)))
-        return 0.55 * full + 0.45 * high
-
-    rms_a = _perceptual_rms(a_active)
-    rms_b = _perceptual_rms(b_entry)
-    if rms_a > 1e-4 and rms_b > 1e-4 and b_raw.shape[1] > 16:
-        # Pont live : A doit entrer à 1.0x (0 dB de saut au début du pont) et B doit
-        # ressortir à 1.0x (0 dB de saut à la reprise sur le lecteur HTML5), tout en tenant
-        # le niveau équilibré sur l'intégralité de la transition + début de queue.
-        target_b_gain = 1.0
-        if rms_a > rms_b * 1.04:
-            max_boost = 1.62
-            desired = rms_a / rms_b
-            target_b_gain = float(np.clip(desired, 1.0, max_boost))
-            if desired > max_boost and a_sliced.shape[1] > lead_beats * period_a * sr + 16:
-                lead_samples = max(0, int(round(lead_beats * period_a * sr)))
-                taper_end = float(np.clip((rms_b * max_boost) / rms_a, 0.78, 1.0))
-                a_ramp = ramp(a_sliced.shape[1], lead_samples, a_sliced.shape[1])
-                a_env = (1.0 - a_ramp + taper_end * a_ramp).astype(np.float32)
-                a_sliced = (a_sliced * a_env[None, :]).astype(np.float32)
-        elif rms_b > rms_a * 1.04:
-            target_b_gain = float(np.clip(rms_a / rms_b, 0.72, 1.0))
-        if abs(target_b_gain - 1.0) > 0.02:
-            tail_samples = max(0, b_raw.shape[1] - trans_samples)
-            taper_start = min(b_raw.shape[1] - 1, trans_samples + int(round(0.35 * tail_samples)))
-            t_ramp = ramp(b_raw.shape[1], taper_start, b_raw.shape[1])
-            gain_env = (target_b_gain * (1.0 - t_ramp) + 1.0 * t_ramp).astype(np.float32)
-            b_raw = (b_raw * gain_env[None, :]).astype(np.float32)
-            peak_b = float(np.max(np.abs(b_raw)))
-            if peak_b > 0.98:
-                b_raw = (b_raw * np.float32(0.98 / peak_b)).astype(np.float32)
-
-    return PairWindows(
+    pair = PairWindows(
         sr=sr,
         period_a=period_a,
         rate=ratio,
@@ -793,6 +982,36 @@ def prepare_pair(
         a_start_sec=a_start,
         b_start_sec=b_start,
         tempo_matched=tempo_matched,
+    )
+    return apply_cross_gain_to_pair(pair) if apply_cross_gain else pair
+
+
+def prepare_pair(
+    path_a: Path,
+    path_b: Path,
+    *,
+    bars: int = 20,
+    lead_beats: int = 8,
+    tail_beats: int = 8,
+    sr: int = LAB_SR,
+    allow_tempo_mismatch: bool = False,
+    apply_cross_gain: bool = True,
+) -> PairWindows:
+    """Choisit la sortie active de A et l'entrée groove de B, alignées sur le temps 1 des mesures."""
+    probe = analyze_pair_grid(
+        path_a,
+        path_b,
+        max_bars=bars,
+        lead_beats=lead_beats,
+        tail_beats=tail_beats,
+        allow_tempo_mismatch=allow_tempo_mismatch,
+    )
+    return build_pair_windows(
+        probe,
+        bars=bars,
+        sr=sr,
+        allow_tempo_mismatch=allow_tempo_mismatch,
+        apply_cross_gain=apply_cross_gain,
     )
 
 

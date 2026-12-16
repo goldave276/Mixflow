@@ -1,56 +1,53 @@
 # MixFlow — progression
 
-Dernier audit : **08/12/2026**
+Dernier audit : **16/12/2026 (Jalons M0 & M1 — Cahier des Charges v1.5)**
 
 ## Résumé
 
-Le projet n’est pas au début : il possède déjà un lecteur offline à double deck, une bibliothèque locale, une analyse MIR complète, un moteur de transitions et un cerveau de décision par règles. En revanche, les fondations produit ne sont pas encore complètes au sens de la roadmap : volume/stop, shuffle/repeat et réorganisation de playlist ne sont pas exposés.
+MixFlow PWA (`mixflow-pwa v1.0.0`) est un lecteur audio offline-first à double deck Web Audio, analyse MIR Worker (`11 025 Hz`), séparation de stems CUDA (`htdemucs` via `backend/.venv-stems`), politique PyTorch/NumPy (`StemPolicyNet` 12 actions), critique DSP (`TransitionCritic`), préférence par paires (`BradleyTerryTasteModel`) et mémoire de gestes (`DuelGestureMemory`).
 
-Position réaliste : **moteur de transition fonctionnel et testé, mais qualité audio réelle encore à valider ; les analyses fallback sont maintenant explicitement signalées et ne déclenchent plus de beatmatch créatif.**
+Les phases **1 à 10, 11 (A/B), 12A et 12C** sont implémentées (12B partielle avant M3). Les jalons **M0** (migration NVMe `D:\`, purge caches `C:\`, plafonnement 4 threads, exclusion watcher Vite, sécurité batterie) et **M1** (stabilisation du diff en cours, verrou unique `ENGINE_SEMAPHORE(1)`, correctifs `main.py` / `transition_lab.py`, fermeture faille Critic `0.42`, garde-fou `21D` et durcissements QA/Sécurité) sont validés et poussés.
 
 ## Vérifications effectuées
 
 | Vérification | Résultat |
 | --- | --- |
-| `npm run typecheck` | OK |
-| `npm test` | OK — 15 fichiers, 83 tests (08/12) |
-| Backend Python (`unittest`) | OK — 35 tests (08/12) |
-| `vite build` | OK |
-| Git au début de l’audit | modifications locales existantes, conservées et auditées |
-| `npm run build` | OK — bundle production généré |
+| `npm run typecheck` | OK (`0` erreur TypeScript strict) |
+| `npm test` | OK — **15 fichiers, 84 tests** (`3.01 s`) |
+| `npm run build` | OK — bundle production **`383.85 kB` / `115.96 kB` gzip** (`1.22 s`) |
+| Backend Python (`unittest`, `MIXFLOW_SLOW=1`) | OK — **63 tests** (`141.98 s`) |
+| Git | Socle M0 (`257cba8`) + M1 stabilisé et poussé sur `origin/main` |
 
 ## État par phase
 
 | Phase | État | Preuves / écarts |
 | --- | --- | --- |
-| 1. Lecteur audio | Partielle (code, gapless & QA UI fermés ; QA fichiers réels restante) | Volume maître (persisté `localStorage`), `stop()`, relevé `canPlayType` Chrome 158 (8 formats), préchargement double-deck & handoff gapless hors AutoMix (`docs/QA_GAPLESS_LIMITS.md`). Reste : validation erreur de décodage et fin de morceau sur fichiers audio corrompus réels. |
-| 2. Playlist | Partielle (code fermé, QA manuelle restante) | Shuffle déterministe (mulberry32, graine persistée, piste courante ancrée), repeat `off/all/one`, boutons ↑/↓ avec persistance (y compris bibliothèque locale via fusion d’ordre). Queue recalée par `itemId` (réordonnancement/changement de playlist sans coupure). Reste : vérification navigateur. |
-| 3. Analyse | Terminée côté pipeline, QA audio restante | Incohérence de version corrigée, cache mémoire LRU et Worker ; `TrackAnalysis.analysisKind` distingue désormais MIR complet et fallback. |
-| 4. Transitions | Implémentée, QA manuelle restante | Compositeur génératif de chorégraphies simulées, exécution continue dans `DualDeckEngine`, historique anti-répétition ; tests DSP verts. |
-| 5. Beat matching | Implémentée, benchmark mesuré (QA écoute restante) | PLL/playback rate, octave-folding, pitch preservation et limite ±6 % présents ; dérive mesurée sur 12 paires + 4 E2E PCM (`0.00–8.97 ms` dans ±6 %, convergence depuis `+35 ms` de latence seek) et cas limites documentés dans `docs/QA_BEATMATCH_DRIFT.md`. |
-| 6. Effets DJ | Partielle (contrôles exposés, QA audio restante) | Module pur `src/audio/djFx.ts` + contrôles utilisateur (EQ 3 bandes `[-12, +6] dB`, filtre bipolaire LPF/HPF, Echo BPM-sync, Reverb `0..75 %`, bouton Réinitialiser) exposés dans `DeckPlayer` et câblés sur `DualDeckEngine` (verrouillés pendant les transitions AutoMix, réappliqués après reset). Reste : QA audio manuelle sans clipping. |
-| 7. DJ Brain | Implémentée par règles | Scoring, prédicteur léger, choix de transition et explications présents. Ce n’est pas encore une IA entraînée. |
-| 8. IA | Implémentée & calibrée (Stage 12 franchi : `152 / 150`) | Spécification `docs/AI_DATASET_AND_METRICS.md`, script reproductible `scripts/train_transition_model.mjs` (5-fold Group K-Fold sans fuite sur 152 retours : `ROC-AUC 0.5519 → 0.6084`, `F1-bad 0.5918 → 0.8764`), poids `TRAINED_TRANSITION_MODEL_V13` embarqués dans `mlPredictor.ts` et sélecteur décisionnel `selectBestStrategyWithModel` dans `decisionEngine.ts` (100 % offline-first). |
-| 9. Optimisation | Terminée | Profiling reproductible (`performanceBudgets.test.ts` + `docs/QA_PERFORMANCE_BUDGETS.md`) et 4 optimisations mesurées : garde-fou RAM `MAX_DECODE_BLOB_BYTES = 80 Mo`, compaction grilles intro/outro, fusion RLE segments vocaux et réutilisation tampon `subVocRms`. Résultat sur 8 min : JSON IndexedDB `44.37 → 13.16 Ko` (`-70.3 %`), latence `256.92 ms` (`1 868×` temps réel), tick DSP 60 Hz `3.19 µs`. |
-| 10. Version 1.0 | Terminée | Raccourcis clavier (`keyboardShortcuts.ts` + timeline ARIA), préférences persistées, export/import playlists JSON/M3U (`playlistPortability.ts`), `sw.js` v2 offline-first (`Network-First` HTML + `Cache-First` assets + `waitUntil`), `manifest.webmanifest` complet, accessibilité formulaires (`0` issue DevTools) et QA responsive (`390×844` + `1280×800`) validés sur build production (`vite preview`). |
+| 1. Lecteur audio | Code OK · QA partielle | Volume maître persisté `localStorage`, `stop()`, 8 formats, handoff gapless hors AutoMix (`docs/QA_GAPLESS_LIMITS.md`). Reste : QA manuelle sur fichiers corrompus réels et écoute longue. |
+| 2. Playlist | Code OK · QA manuelle | Shuffle déterministe (mulberry32), repeat `off/all/one`, réordonnancement ↑/↓, création/ajout/suppression par lot. |
+| 3. Analyse MIR | Livré & mesuré | Worker MIR `11 025 Hz` (`89–257 ms` jusqu'à 8 min), plafond `80 Mo`, JSON compacté (`-70,3 %`). Reste M1b : décodage amont natif `AudioContext({ sampleRate: 11025 })`. |
+| 4. Transitions & 6. Effets DJ | Refactoré · QA ouverte | EQ 3B/LPF/HPF/Echo/Reverb câblés dans `DualDeckEngine`, pont stems Python + `applyAiTransitionActions`. Validation auditive sans clipping restante. |
+| 5. Beat matching | Livré & mesuré | PLL/playback rate, octave-folding, ±6 % (`0.00–8.97 ms` de dérive sur 12 paires + 4 E2E dans `docs/QA_BEATMATCH_DRIFT.md`). |
+| 7. DJ Brain & 11. Stems | Livré · M2 Qualité à suivre | Transitions stems adaptatives jusqu'à 64 mesures, Open-Format, Auto-ordre Camelot, lookahead `B → C`. Chantier M2 : 5 archétypes discrets, crossover `140 Hz` et 2 bancs disjoints (20+30). |
+| 8. IA v1 (Legacy) | Isolé (Legacy v1) | 210 retours `transition_feedback_dataset.jsonl` (5-fold GroupKFold ROC-AUC `0.6525`, F1-bad `0.7756`), isolé du flux stems v2. |
+| 9. Optimisation & 10/12C PWA | Livré | `sw.js` v2 offline-first, import/export M3U & JSON, thème Dark OLED `#07080d`, barre mobile 3 onglets, slider `transitionRisk`, 0 issue DevTools. |
+| 12A. PyTorch & Duels A/B | Livré · M1 stabilisé | `StemPolicyNet` (12 sorties), `DuelGestureMemory`, `BradleyTerryTasteModel`, notes `/10` + commentaires, `ENGINE_SEMAPHORE(1)`, plafond Critic `0.42`, garde-fou `21D`, `pending_duels.json` thread-safe. |
+| 12B. Rapidité & Cloud | Partiel (gelé avant M3) | Option Opus 128k, limiteur doux `tanh`, export ONNX opset 17 prêts ; upload fenêtre client ±12 s, LUFS `-14` et Worker GPU cloud planifiés en M3. |
+| M0 & M1 (v1.5) | **Validés & livrés** | Migration SSD NVMe `D:\projet\music`, purge `+5 Go` sur `C:\`, `OMP/MKL=4`, grille unique `analyze_pair_grid` / `build_pair_windows`, correctifs `main.py` & Critic `0.42`. Suite : M1b (perfs/RAM/FLAC) puis M2 (qualité DJ). |
 
 ## Architecture observée
 
 - UI et orchestration : `src/App.tsx`, `src/components/`.
-- Audio temps réel : `src/audio/dualDeckEngine.ts`.
+- Audio temps réel : `src/audio/dualDeckEngine.ts`, `src/audio/djFx.ts`.
 - Analyse : `src/audio/audioAnalyzer.ts`, `src/audio/mirAnalyzer.worker.ts`, `src/audio/engine/mir/`.
-- DSP : `src/audio/engine/dsp/`.
-- Décision : `src/audio/engine/ai/`.
+- DSP & IA Stems (Python) : `backend/app/main.py`, `transition_lab.py`, `stems.py`, `stem_mix.py`, `critic.py`, `self_play.py`, `stem_policy_nn.py`, `renderer.py`.
 - Persistance : `src/storage/libraryDb.ts`, `src/storage/opfsStore.ts`.
-- Tests : `src/**/__tests__/`.
+- Tests : `src/**/__tests__/` (84 tests) & `backend/tests/` (63 tests).
 
-## Prochaine séquence recommandée
+## Prochaine séquence (Feuille de route v1.5)
 
-1. Fermer les écarts Phase 1 : volume, stop, formats et gapless.
-2. Fermer les écarts Phase 2 : shuffle, repeat, ordre manuel et tests de queue.
-3. Corriger la version d’analyse Worker/stockage.
-4. Faire une QA audio réelle des phases 3–7.
-5. Seulement après ces preuves, décider si une IA entraînée apporte une valeur mesurable.
+1. **M1b** : vectorisation `fit_grid` (`×80`) + `resample_poly`, pipes RAM `pcm_f32le` sans clipping 16-bit, worker Demucs FP16 / FLAC 24-bit pré-gain / kill 5 min / LRU `5 Go`, cache enveloppes vocales (`×200`), inférence NumPy pure de `StemPolicyNet` (`-550 Mo`), MIR `11 025 Hz` natif + `MIXFLOW_SLOW=1`.
+2. **M2** : 5 archétypes discrets, crossover Linkwitz-Riley `140 Hz`, pré-filtrage `StemPlan` Top 4–6 diversifié, tags UI duels + raccourcis `1/2/3/4`, archivage et 2 bancs disjoints (`20 + 30`).
+3. **M3 & M4** : découpage client ±12 s, LUFS `-14`, Worker GPU cloud & runtime ONNX.
 
 ## Journal
 
@@ -679,3 +676,12 @@ Position réaliste : **moteur de transition fonctionnel et testé, mais qualité
 - **P1 — Correctifs audio FX & seuils BPM ([stem_mix.py](file:///F:/projet/music/backend/app/stem_mix.py), [transition_lab.py](file:///F:/projet/music/backend/app/transition_lab.py))** : filtrage `sosfiltfilt` à phase nulle (suppression du filtrage en peigne), écho déclenché après `a_vocal_out_beat`, boucle calée au temps avec crossfade `5 ms`, déblocage de `bars=2` (`8` temps) dans `_resolve_adaptive_bars`, et seuil `MAX_RATE_DEVIATION = 0.08` unifié.
 - **P2 — Cohérence historique & durée ([main.py](file:///F:/projet/music/backend/app/main.py))** : enregistrement de `stem_history_tracker` après filtrage `clean[0]`, `actual_bars` autorisé dès `2` mesures, et durée des duels choisie par `_choose_brain_duel_bars`.
 - **Vérification** : backend `unittest` (**48 tests OK** sur P0/P1, **24/24** ciblés sur P2).
+
+### 16/12/2026 (Jalons M0 & M1) — Migration NVMe, Socle Stabilisé, Critic 0.42 & Garde-fou 21D
+
+- **M0 (`257cba8`) — Migration NVMe `D:\projet\music` & Sobriété PC (`MOD-01`, `MOD-09`)** : copie du dépôt actif hors cache WAV 30,79 Go sur SSD NVMe `D:\`, ajout de `httpx2==2.16.2` et retrait de `transformers` dans [backend/requirements.txt](file:///D:/projet/music/backend/requirements.txt), purge des caches `pip` / `uv` / `huggingface` (`+5 Go` sur `C:\`), verrou batterie dans [setup-nightly-selfplay.ps1](file:///D:/projet/music/scripts/setup-nightly-selfplay.ps1), exclusion watcher Chokidar dans [vite.config.ts](file:///D:/projet/music/vite.config.ts), plafonnement `OMP/MKL/OPENBLAS/NUMEXPR=4` et `--reload` limité à `--dev` dans [start-local-engine.mjs](file:///D:/projet/music/scripts/start-local-engine.mjs) / `.ps1`.
+- **M1 — Intégration des 14 fichiers en cours + Correctifs critiques (`MOD-02`, `MOD-03a`, `MOD-11` 21D)** :
+  - **Grille unique & gain croisé non-mutant ([transition_lab.py](file:///D:/projet/music/backend/app/transition_lab.py), [main.py](file:///D:/projet/music/backend/app/main.py))** : extraction de `analyze_pair_grid` (`PairGridProbe`) + `build_pair_windows(..., apply_cross_gain=False)` supprimant les doubles/triples `prepare_pair`, ajout de `apply_cross_gain_to_stems` / `apply_cross_gain_to_pair`, correction du repli court `bars=8` (`_try_render_stem_preview`), restauration réelle de `transition_beats` dans `_pop_pending_duel`, et sémaphore moteur unifié `ENGINE_SEMAPHORE(1)` (`MIXFLOW_MAX_CONCURRENT_JOBS`) sur `/v1/render-preview` et `/v1/duels/generate`.
+  - **Fermeture faille Critic `0.65` ([critic.py](file:///D:/projet/music/backend/app/critic.py))** : abaissement du plafond `grid_evaluated == 0.0` à `0.42` et contrôle explicite `grid_evaluated == 1.0` sur ponts beatmatchés `>= 16` temps.
+  - **Garde-fou `21D` & Durcissements QA/Sécurité ([schemas.py](file:///D:/projet/music/backend/app/schemas.py), [self_play.py](file:///D:/projet/music/backend/app/self_play.py), [main.py](file:///D:/projet/music/backend/app/main.py))** : validation stricte `21D` finie sur `DuelGenerateResponse`, `DuelVoteRequest`, `record_duel` et fallback stéréo (tout en conservant le padding lecture `BradleyTerryTasteModel` sur anciens JSONL), handler `RequestValidationError` retournant HTTP `422` sur `NaN`/`Infinity`, verrou `PENDING_DUELS_LOCK` + écriture atomique sur `pending_duels.json`, `except BaseException` sur `_save_upload_to_temp` et isolation du repli `8` mesures dans `_generate_duel_sync`.
+- **Vérification** : `npm run typecheck` (`0` erreur), `npm test` (**15 fichiers / 84 tests** en `3.01 s`), `npm run build` (**`115.96 kB` gzip** en `1.22 s`) et `unittest` (`MIXFLOW_SLOW=1`, **63 tests OK** en `141.98 s`).

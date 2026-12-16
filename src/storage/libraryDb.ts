@@ -19,6 +19,7 @@ const AUTOMIX_SETTINGS_KEY = 'automix-config';
 
 export const DEFAULT_AUTOMIX_CONFIG: AutoMixConfig = {
   enabled: true,
+  transitionRisk: 50,
 };
 
 interface FallbackBlobRecord {
@@ -286,8 +287,14 @@ export async function getAutoMixConfig(): Promise<AutoMixConfig> {
     store.get(AUTOMIX_SETTINGS_KEY)
   )) as SettingRecord<Partial<AutoMixConfig>> | undefined;
 
+  const storedRisk = Number(record?.value.transitionRisk);
+  const transitionRisk = Number.isFinite(storedRisk)
+    ? Math.max(0, Math.min(100, storedRisk))
+    : DEFAULT_AUTOMIX_CONFIG.transitionRisk;
+
   return {
     enabled: record?.value.enabled ?? DEFAULT_AUTOMIX_CONFIG.enabled,
+    transitionRisk,
   };
 }
 

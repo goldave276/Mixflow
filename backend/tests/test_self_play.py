@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,25 +10,36 @@ from unittest.mock import patch
 import numpy as np
 import soundfile as sf
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from app import main as main_app
 from app import self_play as self_play_mod
-from app.critic import TransitionCritic
+from app.critic import CriticReport, TransitionCritic
 from app.self_play import (
     BradleyTerryTasteModel,
     StemPolicyModel,
     TransitionHistoryTracker,
+    CandidateResult,
+    DuelGestureMemory,
+    build_creative_tool_chain,
     evaluate_candidate,
     extract_pair_features,
+    load_jsonl,
     record_duel,
     record_experience,
     search_best_transition,
     transition_signature,
 )
-from app.stem_mix import StemAction
+from app.stem_mix import CreativeTool, StemAction, StemPlan
 from app.stem_policy_nn import extract_temporal_envelopes
 from app.stems import STEM_NAMES
-from app.transition_lab import PairWindows, _resolve_adaptive_bars
+from app.schemas import DuelVoteRequest
+from app.transition_lab import (
+    PairWindows,
+    _resolve_adaptive_bars,
+    apply_cross_gain_to_pair,
+    apply_cross_gain_to_stems,
+)
 
 SR = 8000
 
@@ -80,8 +92,8 @@ class SelfPlayTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             duels_path = Path(tmp) / "duels.jsonl"
             model_path = Path(tmp) / "taste.json"
-            good_feat = [0.02, 0.9, 0.9, 0.9, 1.0, 0.9, 0.5, 4.0, 0.5, 2.0, 0.6, 0.5, 0.5, 4.0]
-            bad_feat = [0.35, 0.4, 0.4, 0.5, 1.0, 0.4, 0.5, 4.0, 0.5, 2.0, 0.6, 0.9, 0.1, 4.0]
+            good_feat = [0.02, 0.9, 0.9, 0.9, 1.0, 0.9, 0.5, 4.0, 0.5, 2.0, 0.6, 0.5, 0.5, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            bad_feat = [0.35, 0.4, 0.4, 0.5, 1.0, 0.4, 0.5, 4.0, 0.5, 2.0, 0.6, 0.9, 0.1, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
             m1 = record_duel("p1", good_feat, bad_feat, "a", duels_path=duels_path, model_path=model_path)
             self.assertFalse(m1.ready)
@@ -95,6 +107,51 @@ class SelfPlayTests(unittest.TestCase):
             reloaded = BradleyTerryTasteModel.load(model_path)
             self.assertTrue(reloaded.ready)
             self.assertAlmostEqual(reloaded.score(good_feat), m3.score(good_feat), places=5)
+
+    def test_duel_gesture_memory_prefers_the_cleaner_stem_tool(self) -> None:
+        action = StemAction()
+        base_plan = StemPlan({}, {}, 0.0, 0.0, 0.0)
+        report = CriticReport(0.8, {}, {}, "test")
+        bad = {
+            "action": action.to_full_vector().tolist(),
+            "transition_mode": "stutter_drop",
+            "tension_cut_beats": 0.0,
+            "transition_beats": 16.0,
+            "creative_tools": [
+                CreativeTool("stutter", "a_drums", 12.0, 1.0, 0.9).to_json()
+            ],
+        }
+        good = {
+            "action": action.to_full_vector().tolist(),
+            "transition_mode": "echo_freeze",
+            "tension_cut_beats": 0.0,
+            "transition_beats": 16.0,
+            "creative_tools": [
+                CreativeTool("reverse_throw", "a_vocals", 12.0, 1.0, 0.7).to_json()
+            ],
+        }
+        memory = DuelGestureMemory(
+            [
+                {
+                    "winner": "b",
+                    "rating": 7,
+                    "comment": "A : drums mal utilisés.",
+                    "transition_a": bad,
+                    "transition_b": good,
+                }
+            ]
+        )
+        bad_candidate = CandidateResult(
+            action, base_plan, report, 0.5, 0.5, [], np.zeros((2, 1)),
+            tool_chain=(CreativeTool("stutter", "a_drums", 12.0, 1.0, 0.9),),
+            transition_mode="stutter_drop", transition_beats=16.0,
+        )
+        good_candidate = CandidateResult(
+            action, base_plan, report, 0.5, 0.5, [], np.zeros((2, 1)),
+            tool_chain=(CreativeTool("reverse_throw", "a_vocals", 12.0, 1.0, 0.7),),
+            transition_mode="echo_freeze", transition_beats=16.0,
+        )
+        self.assertLess(memory.score(bad_candidate), memory.score(good_candidate))
 
     def test_policy_learns_bounded_actions_and_persists(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -155,6 +212,9 @@ class SelfPlayTests(unittest.TestCase):
                 patch.object(self_play_mod, "DUELS_PATH", duels_path),
                 patch.object(self_play_mod, "TASTE_MODEL_PATH", taste_path),
                 patch.object(self_play_mod, "POLICY_MODEL_PATH", policy_path),
+                patch.object(main_app, "PENDING_DUELS_PATH", root / "pending_duels.json"),
+                patch.dict(main_app.PENDING_DUEL_EXPERIENCES, {}, clear=True),
+                patch.dict(main_app.PENDING_DUEL_ALIASES, {}, clear=True),
                 patch.object(
                     main_app,
                     "settings",
@@ -195,7 +255,8 @@ class SelfPlayTests(unittest.TestCase):
                 self.assertEqual(gen.status_code, 200, gen.text)
                 payload = gen.json()
                 self.assertEqual(payload["mode"], "stereo")
-                self.assertEqual(len(payload["features_a"]), 14)
+                self.assertEqual(len(payload["features_a"]), 21)
+                self.assertEqual(len(payload["features_b"]), 21)
 
                 vote = client.post(
                     "/v1/duels/vote",
@@ -315,13 +376,52 @@ class SelfPlayTests(unittest.TestCase):
         self.assertEqual(len(ranked), 8)
         self.assertEqual(best.action, best.action.clamped())
 
+    def test_creative_risk_explores_a_real_relay_cut(self) -> None:
+        pair = _pair()
+        stems_a, stems_b = _stems(pair, 41)
+        critic = TransitionCritic()
+        _, ranked = search_best_transition(
+            pair,
+            stems_a,
+            stems_b,
+            critic,
+            n_candidates=8,
+            seed=22,
+            originality=0.5,
+            risk=50,
+        )
+        self.assertTrue(any(item.tension_cut_beats >= 0.5 for item in ranked))
+        self.assertGreaterEqual(len({item.transition_mode for item in ranked}), 3)
+
+    def test_creative_risk_changes_tool_chain_without_changing_policy_vector(self) -> None:
+        pair = _pair()
+        action = StemAction()
+        conservative = build_creative_tool_chain(pair, action, risk=0, seed=7, candidate_index=0)
+        adventurous_a = build_creative_tool_chain(pair, action, risk=90, seed=7, candidate_index=0)
+        adventurous_b = build_creative_tool_chain(pair, action, risk=90, seed=7, candidate_index=1)
+        self.assertEqual(conservative, ())
+        self.assertGreaterEqual(len(adventurous_a), 1)
+        self.assertNotEqual(adventurous_a, adventurous_b)
+        self.assertEqual(action, StemAction.from_vector(action.to_full_vector()))
+
+    def test_duel_vote_accepts_creative_outcome_features(self) -> None:
+        payload = DuelVoteRequest(
+            pair="A -> B",
+            features_a=[0.0] * 21,
+            features_b=[0.0] * 21,
+            winner="neither",
+            rating=6,
+            comment="Les deux sont trop longues.",
+        )
+        self.assertEqual(len(payload.features_a), 21)
+
     def test_bradley_terry_learns_from_neither_negative_votes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             duels_path = Path(tmp) / "duels.jsonl"
             model_path = Path(tmp) / "taste.json"
-            clean_feat = [0.0, 0.92, 0.92, 0.92, 1.0, 0.92, 0.5, 4.0, 0.5, 2.0, 0.625, 0.35, 0.60, 4.0]
-            bad_a = [0.35, 0.3, 0.3, 0.4, 1.0, 0.3, 0.5, 4.0, 0.5, 2.0, 0.6, 0.85, 0.15, 4.0]
-            bad_b = [0.30, 0.4, 0.4, 0.4, 1.0, 0.4, 0.5, 4.0, 0.5, 2.0, 0.6, 0.80, 0.20, 4.0]
+            clean_feat = [0.0, 0.92, 0.92, 0.92, 1.0, 0.92, 0.5, 4.0, 0.5, 2.0, 0.625, 0.35, 0.60, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            bad_a = [0.35, 0.3, 0.3, 0.4, 1.0, 0.3, 0.5, 4.0, 0.5, 2.0, 0.6, 0.85, 0.15, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            bad_b = [0.30, 0.4, 0.4, 0.4, 1.0, 0.4, 0.5, 4.0, 0.5, 2.0, 0.6, 0.80, 0.20, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
             for idx in range(3):
                 m = record_duel(
                     f"neg-{idx}",
@@ -385,6 +485,273 @@ class SelfPlayTests(unittest.TestCase):
             critic,
         )
         self.assertGreater(tight.total_score, muddy.total_score)
+
+    def test_duel_vote_strict_21d_and_finite_validation(self) -> None:
+        valid_21d = [0.0] * 21
+        with self.assertRaises(ValidationError):
+            DuelVoteRequest(
+                pair="A -> B",
+                features_a=[0.0] * 14,
+                features_b=valid_21d,
+                winner="a",
+            )
+        nan_21d = list(valid_21d)
+        nan_21d[3] = float("nan")
+        with self.assertRaises(ValidationError):
+            DuelVoteRequest(
+                pair="A -> B",
+                features_a=nan_21d,
+                features_b=valid_21d,
+                winner="a",
+            )
+        inf_21d = list(valid_21d)
+        inf_21d[0] = float("inf")
+        with self.assertRaises(ValidationError):
+            DuelVoteRequest(
+                pair="A -> B",
+                features_a=valid_21d,
+                features_b=inf_21d,
+                winner="b",
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            duels_path = root / "duels.jsonl"
+            model_path = root / "taste.json"
+            with self.assertRaises(ValueError):
+                record_duel(
+                    "p-short",
+                    [0.1] * 14,
+                    valid_21d,
+                    "a",
+                    duels_path=duels_path,
+                    model_path=model_path,
+                )
+            with self.assertRaises(ValueError):
+                record_duel(
+                    "p-nan",
+                    nan_21d,
+                    valid_21d,
+                    "a",
+                    duels_path=duels_path,
+                    model_path=model_path,
+                )
+            self.assertFalse(duels_path.exists())
+
+            with (
+                patch.object(main_app, "PENDING_DUELS_PATH", root / "pending_duels.json"),
+                patch.dict(main_app.PENDING_DUEL_EXPERIENCES, {}, clear=True),
+                patch.dict(main_app.PENDING_DUEL_ALIASES, {}, clear=True),
+                patch.object(
+                    main_app,
+                    "record_duel",
+                    lambda pair, fa, fb, w, **kw: self_play_mod.record_duel(
+                        pair, fa, fb, w, duels_path=duels_path, model_path=model_path, **kw
+                    ),
+                ),
+            ):
+                client = TestClient(main_app.app)
+                resp_14d = client.post(
+                    "/v1/duels/vote",
+                    json={
+                        "pair": "A -> B",
+                        "features_a": [0.1] * 14,
+                        "features_b": valid_21d,
+                        "winner": "a",
+                    },
+                )
+                self.assertEqual(resp_14d.status_code, 422)
+
+                resp_nan = client.post(
+                    "/v1/duels/vote",
+                    json={
+                        "pair": "A -> B",
+                        "features_a": ["nan"] + valid_21d[1:],
+                        "features_b": valid_21d,
+                        "winner": "a",
+                    },
+                )
+                self.assertEqual(resp_nan.status_code, 422)
+                resp_inf = client.post(
+                    "/v1/duels/vote",
+                    json={
+                        "pair": "A -> B",
+                        "features_a": valid_21d,
+                        "features_b": ["inf"] + valid_21d[1:],
+                        "winner": "b",
+                    },
+                )
+                self.assertEqual(resp_inf.status_code, 422)
+                self.assertFalse(duels_path.exists())
+
+    def test_bradley_terry_reads_legacy_14d_jsonl_records(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            duels_path = Path(tmp) / "legacy_duels.jsonl"
+            good_14 = [0.02, 0.92, 0.91, 0.90, 1.0, 0.90, 0.5, 4.0, 0.5, 2.0, 0.6, 0.4, 0.55, 4.0]
+            bad_14 = [0.35, 0.38, 0.40, 0.45, 1.0, 0.40, 0.5, 4.0, 0.5, 2.0, 0.6, 0.85, 0.15, 4.0]
+            legacy_rows = [
+                {"id": "d1", "pair": "A -> B", "features_a": good_14, "features_b": bad_14, "winner": "a"},
+                {"id": "d2", "pair": "C -> D", "features_a": bad_14, "features_b": good_14, "winner": "b"},
+                {"id": "d3", "pair": "E -> F", "features_a": bad_14, "features_b": bad_14, "winner": "neither"},
+            ]
+            duels_path.write_text(
+                "\n".join(json.dumps(row) for row in legacy_rows) + "\n",
+                encoding="utf-8",
+            )
+            loaded_rows = load_jsonl(duels_path)
+            model = BradleyTerryTasteModel()
+            fitted = model.fit(loaded_rows)
+            self.assertTrue(fitted)
+            self.assertTrue(model.ready)
+            self.assertEqual(model.duel_count, 3)
+            self.assertIsNotNone(model.coef)
+            assert model.coef is not None
+            self.assertEqual(model.coef.size, 21)
+            self.assertGreater(model.score(good_14 + [0.0] * 7), model.score(bad_14 + [0.0] * 7))
+            self.assertGreater(model.score(good_14), model.score(bad_14))
+
+    def test_pop_pending_duel_restores_persisted_transition_beats_on_creative_tools(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pending_path = Path(tmp) / "pending_duels.json"
+            action_vec = StemAction().to_full_vector().tolist()
+            duel_id = "duel-restore-1"
+            pair_label = "Track A -> Track B"
+            persisted_payload = {
+                "duels": {
+                    duel_id: {
+                        "pf": [0.1] * 10,
+                        "env": None,
+                        "a": {
+                            "action": action_vec,
+                            "score": 0.82,
+                            "overlap": 0.01,
+                            "critic": 0.85,
+                            "creative_tools": [
+                                {
+                                    "kind": "reverse_throw",
+                                    "target": "a_vocals",
+                                    "startBeat": 40.0,
+                                    "durationBeats": 2.0,
+                                    "intensity": 0.75,
+                                }
+                            ],
+                            "tension_cut_beats": 0.5,
+                            "transition_mode": "echo_freeze",
+                            "transition_beats": 24.0,
+                        },
+                        "b": {
+                            "action": action_vec,
+                            "score": 0.74,
+                            "overlap": 0.02,
+                            "critic": 0.78,
+                            "creative_tools": [
+                                {
+                                    "kind": "silence_cut",
+                                    "target": "a_drums",
+                                    "startBeat": 40.0,
+                                    "durationBeats": 2.0,
+                                    "intensity": 0.80,
+                                }
+                            ],
+                            "tension_cut_beats": 0.0,
+                            "transition_mode": "relay_cut",
+                            "transition_beats": 0.0,
+                        },
+                    }
+                },
+                "aliases": {pair_label: duel_id},
+            }
+            pending_path.write_text(json.dumps(persisted_payload), encoding="utf-8")
+
+            with (
+                patch.object(main_app, "PENDING_DUELS_PATH", pending_path),
+                patch.dict(main_app.PENDING_DUEL_EXPERIENCES, {}, clear=True),
+                patch.dict(main_app.PENDING_DUEL_ALIASES, {}, clear=True),
+            ):
+                restored = main_app._pop_pending_duel(duel_id, pair_label)
+
+            self.assertIsNotNone(restored)
+            assert restored is not None
+            _, _, cand_a, cand_b = restored
+            self.assertEqual(cand_a.transition_beats, 24.0)
+            self.assertEqual(len(cand_a.tool_chain), 1)
+            # startBeat=40.0 avec durationBeats=2.0 doit être borné à 24.0 - 2.0 = 22.0 (pas 64.0 en dur).
+            self.assertAlmostEqual(cand_a.tool_chain[0].start_beat, 22.0, places=4)
+            self.assertAlmostEqual(cand_a.tool_chain[0].duration_beats, 2.0, places=4)
+
+            # Si transition_beats vaut 0.0 sur disque, le repli à 64.0 préserve startBeat=40.0 (sans écraser à 0.0).
+            self.assertEqual(cand_b.transition_beats, 0.0)
+            self.assertEqual(len(cand_b.tool_chain), 1)
+            self.assertAlmostEqual(cand_b.tool_chain[0].start_beat, 40.0, places=4)
+            self.assertAlmostEqual(cand_b.tool_chain[0].duration_beats, 2.0, places=4)
+
+            remaining = json.loads(pending_path.read_text(encoding="utf-8"))
+            self.assertNotIn(duel_id, remaining["duels"])
+
+    def test_apply_cross_gain_to_stems_does_not_mutate_and_matches_pair_envelope(self) -> None:
+        rng = np.random.default_rng(101)
+        period_a = 0.5
+        rate = 1.0
+        lead_beats, trans_beats, tail_beats = 4, 16, 4
+        n_a = int(round((lead_beats + trans_beats) * period_a * SR))
+        n_b = int(round((trans_beats + tail_beats) * period_a * rate * SR))
+        t_a = np.arange(n_a, dtype=np.float32) / SR
+        t_b = np.arange(n_b, dtype=np.float32) / SR
+        a_wave = (
+            0.55 * np.sin(2.0 * np.pi * 110.0 * t_a)
+            + 0.30 * np.sin(2.0 * np.pi * 880.0 * t_a)
+            + 0.05 * rng.standard_normal(n_a)
+        ).astype(np.float32)
+        # B volontairement plus faible en RMS mais avec un pic proche de 0.95 pour activer boost + peak_scale + a_env.
+        b_wave = (
+            0.09 * np.sin(2.0 * np.pi * 110.0 * t_b)
+            + 0.05 * np.sin(2.0 * np.pi * 880.0 * t_b)
+        ).astype(np.float32)
+        b_wave[n_b // 4] = 0.95
+        a_raw_pair = np.stack([a_wave, a_wave]).astype(np.float32)
+        b_raw_pair = np.stack([b_wave, b_wave]).astype(np.float32)
+        pair = PairWindows(
+            sr=SR,
+            period_a=period_a,
+            rate=rate,
+            lead_beats=lead_beats,
+            trans_beats=trans_beats,
+            tail_beats=tail_beats,
+            a_raw=a_raw_pair.copy(),
+            b_raw=b_raw_pair.copy(),
+            a_start_sec=0.0,
+            b_start_sec=0.0,
+        )
+        weights = {"drums": 0.35, "bass": 0.25, "other": 0.25, "vocals": 0.15}
+        raw_a = {name: (pair.a_raw * w).astype(np.float32) for name, w in weights.items()}
+        raw_b = {name: (pair.b_raw * w).astype(np.float32) for name, w in weights.items()}
+        snap_a = {name: arr.copy() for name, arr in raw_a.items()}
+        snap_b = {name: arr.copy() for name, arr in raw_b.items()}
+        ids_a = {name: id(arr) for name, arr in raw_a.items()}
+        ids_b = {name: id(arr) for name, arr in raw_b.items()}
+
+        gained_pair = apply_cross_gain_to_pair(pair)
+        gained_a, gained_b = apply_cross_gain_to_stems(raw_a, raw_b, pair)
+
+        # Aucune mutation ni sur pair, ni sur les dicts/arrays raw_a, raw_b.
+        np.testing.assert_array_equal(pair.a_raw, a_raw_pair)
+        np.testing.assert_array_equal(pair.b_raw, b_raw_pair)
+        for name in STEM_NAMES:
+            np.testing.assert_array_equal(raw_a[name], snap_a[name])
+            np.testing.assert_array_equal(raw_b[name], snap_b[name])
+            self.assertNotEqual(id(gained_a[name]), ids_a[name])
+            self.assertNotEqual(id(gained_b[name]), ids_b[name])
+
+        # Vérifie que le pré-gain a réellement modulé A et B et produit la même enveloppe que apply_cross_gain_to_pair.
+        self.assertFalse(np.allclose(gained_pair.a_raw, a_raw_pair))
+        self.assertFalse(np.allclose(gained_pair.b_raw, b_raw_pair))
+        sum_a = np.sum(np.stack([gained_a[name] for name in STEM_NAMES]), axis=0)
+        sum_b = np.sum(np.stack([gained_b[name] for name in STEM_NAMES]), axis=0)
+        np.testing.assert_allclose(sum_a, gained_pair.a_raw, rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(sum_b, gained_pair.b_raw, rtol=1e-6, atol=1e-6)
+        for name, w in weights.items():
+            np.testing.assert_allclose(gained_a[name], gained_pair.a_raw * w, rtol=1e-6, atol=1e-6)
+            np.testing.assert_allclose(gained_b[name], gained_pair.b_raw * w, rtol=1e-6, atol=1e-6)
 
 
 if __name__ == "__main__":

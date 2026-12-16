@@ -18,7 +18,11 @@ export interface DeckPlayerProps {
   readonly stemsPrepState: 'idle' | 'preparing' | 'ready' | 'fallback';
   readonly stemsPrepReason: string | null;
   readonly onGenerateDuel?: () => Promise<void> | void;
-  readonly onVoteDuel: (winner: 'a' | 'b' | 'tie' | 'neither') => Promise<void> | void;
+  readonly onVoteDuel: (
+    winner: 'a' | 'b' | 'tie' | 'neither',
+    rating: number,
+    comment: string
+  ) => Promise<void> | void;
   readonly activeDuel: DuelPair | null;
   readonly duelStatus?: DuelStatus | null;
   readonly isGeneratingDuel?: boolean;
@@ -66,6 +70,8 @@ export function DeckPlayer({
   getFrequencyData,
 }: DeckPlayerProps) {
   const [isJumpingToTransition, setIsJumpingToTransition] = useState(false);
+  const [duelRating, setDuelRating] = useState(5);
+  const [duelComment, setDuelComment] = useState('');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeDeck = engineState.decks[engineState.activeDeck];
   const nextEntry =
@@ -78,6 +84,13 @@ export function DeckPlayer({
     activeDeck.state === 'ready';
   const volumePercent = Math.round(engineState.masterVolume * 100);
   const isMixing = Boolean(engineState.transition?.isActive);
+
+  useEffect(() => {
+    if (activeDuel) {
+      setDuelRating(5);
+      setDuelComment('');
+    }
+  }, [activeDuel?.duelId]);
   const progressRatio =
     activeDeck.durationSec > 0
       ? Math.min(1, Math.max(0, activeDeck.currentTimeSec / activeDeck.durationSec))
@@ -208,6 +221,8 @@ export function DeckPlayer({
             <strong>⚔️ Duel A/B ({activeDuel.mode})</strong>
             <span>
               {' '}· {activeDuel.pair}
+              {' '}· {activeDuel.bars} mesures / {formatTime(activeDuel.durationSec)}
+              {' '}· risque {activeDuel.risk}%
               {duelStatus
                 ? ` · Goût: ${duelStatus.duelCount} duels · Policy: ${duelStatus.experienceCount} exp.`
                 : ''}
@@ -226,11 +241,33 @@ export function DeckPlayer({
             <audio controls preload="none" src={activeDuel.previewBUrl} />
           </div>
           <div className="quick-feedback-actions">
+            <label className="quick-feedback-label" htmlFor="duel-rating">
+              Note du duel : <strong>{duelRating}/10</strong>
+            </label>
+            <input
+              id="duel-rating"
+              className="range-input"
+              type="range"
+              min="1"
+              max="10"
+              step="1"
+              value={duelRating}
+              onChange={(event) => setDuelRating(Number(event.target.value))}
+              aria-label="Note du duel sur 10"
+            />
+            <textarea
+              className="textarea-input duel-comment-input"
+              value={duelComment}
+              onChange={(event) => setDuelComment(event.target.value)}
+              placeholder="Commentaire libre : énergie, voix, basses, surprise…"
+              maxLength={4000}
+              aria-label="Commentaire libre sur le duel"
+            />
             <button
               type="button"
               className="btn btn-secondary btn-sm"
               disabled={isVotingDuel}
-              onClick={() => void onVoteDuel('a')}
+              onClick={() => void onVoteDuel('a', duelRating, duelComment)}
             >
               👍 Préférer A
             </button>
@@ -238,7 +275,7 @@ export function DeckPlayer({
               type="button"
               className="btn btn-secondary btn-sm"
               disabled={isVotingDuel}
-              onClick={() => void onVoteDuel('b')}
+              onClick={() => void onVoteDuel('b', duelRating, duelComment)}
             >
               👍 Préférer B
             </button>
@@ -246,7 +283,7 @@ export function DeckPlayer({
               type="button"
               className="btn btn-secondary btn-sm"
               disabled={isVotingDuel}
-              onClick={() => void onVoteDuel('tie')}
+              onClick={() => void onVoteDuel('tie', duelRating, duelComment)}
             >
               🤝 Égalité
             </button>
@@ -254,7 +291,7 @@ export function DeckPlayer({
               type="button"
               className="btn btn-secondary btn-sm"
               disabled={isVotingDuel}
-              onClick={() => void onVoteDuel('neither')}
+              onClick={() => void onVoteDuel('neither', duelRating, duelComment)}
             >
               👎 Je n&apos;aime pas
             </button>

@@ -369,8 +369,8 @@ class TransitionCritic:
             _score(raw["tempo_gap_pct"], limits["tempo_gap_pct"]),
         )
         if raw.get("grid_evaluated", 1.0) == 0.0:
-            # Si la grille est illisible (fenêtre trop courte ou dérive > 6 %), ne pas accorder 1.0 aveuglément.
-            rhythm_score = min(rhythm_score, 0.65)
+            # Grille illisible : < 0.45 déclenche le repli court et < 0.65 bloque la validation sur ponts beatmatchés.
+            rhythm_score = min(rhythm_score, 0.42)
         scores = {
             "rhythm": rhythm_score,
             "bass": _score(raw["bass_spike_db"], limits["bass_spike_db"]),

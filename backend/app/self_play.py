@@ -27,7 +27,15 @@ from sklearn.preprocessing import StandardScaler
 from .config import settings
 from .critic import CriticReport, TransitionCritic
 from .harmony import harmonic_compatibility
-from .stem_mix import StemAction, StemPlan, build_stem_plan, mix_stems, plan_stem_transition
+from .stem_mix import (
+    CreativeTool,
+    StemAction,
+    StemPlan,
+    _choose_stem_handoff_beat,
+    build_stem_plan,
+    mix_stems,
+    plan_stem_transition,
+)
 from .stem_policy_nn import (
     LOOKAHEAD_DIM,
     TEMPORAL_CHANNELS,
@@ -44,6 +52,7 @@ from .transition_lab import LAB_SR, PairWindows
 
 MIN_DUELS_FOR_TASTE = 3
 MIN_EXPERIENCES_FOR_POLICY = 4
+OUTCOME_FEATURE_DIM = 21
 
 DUELS_PATH = settings.transition_model_path.with_name("transition_duels.jsonl")
 TASTE_MODEL_PATH = settings.transition_model_path.with_name("taste_model.json")
@@ -95,8 +104,16 @@ def extract_outcome_features(
     plan: StemPlan,
     report: CriticReport,
     action: StemAction,
+    tool_chain: Sequence[CreativeTool] = (),
 ) -> list[float]:
-    """18 descripteurs scalaires d'une transition rendue (6 métriques + 12 outils stems/FX)."""
+    """21 descripteurs : rendu physique, action stems et empreinte créative."""
+    tool_count = min(1.0, len(tool_chain) / 3.0)
+    tool_intensity = (
+        float(np.mean([tool.intensity for tool in tool_chain]))
+        if tool_chain
+        else 0.0
+    )
+    tool_diversity = min(1.0, len({tool.kind for tool in tool_chain}) / 3.0)
     return [
         round(float(plan.vocal_overlap), 5),
         round(float(report.scores["rhythm"]), 5),
@@ -105,6 +122,9 @@ def extract_outcome_features(
         round(float(report.scores["headroom"]), 5),
         round(float(report.scores["stereo"]), 5),
         *[round(float(v), 5) for v in action.to_full_vector()],
+        round(tool_count, 5),
+        round(tool_intensity, 5),
+        round(tool_diversity, 5),
     ]
 
 
@@ -117,11 +137,313 @@ class CandidateResult:
     total_score: float
     outcome_features: list[float]
     mix: np.ndarray
+    tool_chain: tuple[CreativeTool, ...] = ()
+    tension_cut_beats: float = 0.0
+    transition_mode: str = "relay_cut"
+    transition_beats: float = 0.0
+
+
+def _position_bucket(position: float) -> str:
+    value = float(np.clip(position, 0.0, 0.999999))
+    if value < 0.34:
+        return "early"
+    if value < 0.67:
+        return "middle"
+    return "late"
+
+
+def _comment_issue_tags(comment: str) -> set[str]:
+    text = str(comment or "").lower()
+    tags: set[str] = set()
+    if any(token in text for token in ("drum", "batter", "percu")):
+        tags.add("drums")
+    if any(token in text for token in ("vocal", "voix", "chant")):
+        tags.add("vocals")
+    if any(token in text for token in ("other", "autre", "élément", "element")):
+        tags.add("other")
+    if any(token in text for token in ("bass", "basse")):
+        tags.add("bass")
+    if any(token in text for token in ("outil", "effet", "stutter", "hach")):
+        tags.add("tools")
+    return tags
+
+
+def _gesture_keys(
+    *,
+    transition_mode: str,
+    tools: Sequence[CreativeTool | dict[str, Any]],
+    tension_cut_beats: float,
+    transition_beats: float,
+    action: Sequence[float] | np.ndarray | None = None,
+) -> tuple[str, ...]:
+    """Retourne des catégories stables pour apprendre les gestes, sans figer les choix."""
+    total = max(1.0, float(transition_beats))
+    if total <= 1.0:
+        observed_end = 0.0
+        for raw_tool in tools:
+            if isinstance(raw_tool, CreativeTool):
+                observed_end = max(observed_end, raw_tool.start_beat + raw_tool.duration_beats)
+            elif isinstance(raw_tool, dict):
+                observed_end = max(
+                    observed_end,
+                    float(raw_tool.get("startBeat", raw_tool.get("start_beat", 0.0)))
+                    + float(raw_tool.get("durationBeats", raw_tool.get("duration_beats", 0.0))),
+                )
+        total = max(1.0, observed_end * 1.25)
+    keys = [
+        f"mode:{transition_mode}",
+        "handoff:cut" if tension_cut_beats >= 0.5 else "handoff:blend",
+        f"duration:{'short' if total <= 16 else 'medium' if total <= 32 else 'long'}",
+    ]
+    if action is not None:
+        vector = np.asarray(action, dtype=np.float64).ravel()
+        if vector.size >= 7:
+            keys.extend(
+                (
+                    f"action:drums:{_position_bucket(vector[0])}",
+                    f"action:bass:{_position_bucket(vector[2])}",
+                    f"action:vocal_out:{_position_bucket(vector[5])}",
+                    f"action:vocal_in:{_position_bucket(vector[6])}",
+                )
+            )
+    if not tools:
+        keys.append("tools:none")
+    for raw_tool in tools:
+        if isinstance(raw_tool, CreativeTool):
+            kind = raw_tool.kind
+            target = raw_tool.target
+            start = raw_tool.start_beat
+            duration = raw_tool.duration_beats
+        else:
+            kind = str(raw_tool.get("kind", "unknown"))
+            target = str(raw_tool.get("target", "unknown"))
+            start = float(raw_tool.get("startBeat", raw_tool.get("start_beat", 0.0)))
+            duration = float(raw_tool.get("durationBeats", raw_tool.get("duration_beats", 0.0)))
+        stem = target.split("_", 1)[-1] if "_" in target else target
+        position = _position_bucket(start / total)
+        keys.extend(
+            (
+                f"tool:{kind}",
+                f"tool_target:{kind}:{target}",
+                f"tool_stem:{kind}:{stem}",
+                f"tool_position:{kind}:{position}",
+                f"tool_length:{kind}:{_position_bucket(duration / max(1.0, total * 0.25))}",
+                f"has_tool_stem:{stem}",
+            )
+        )
+    return tuple(dict.fromkeys(keys))
+
+
+class DuelGestureMemory:
+    """Mémoire légère des gestes aimés/rejetés dans les duels.
+
+    Elle ne bloque aucun outil : elle ajoute seulement un biais borné au
+    classement, afin que le système puisse encore prendre des risques.
+    """
+
+    def __init__(self, duels: Sequence[dict[str, Any]] = ()) -> None:
+        self._stats: dict[str, list[float]] = {}
+        self.observations = 0
+        self._fit(duels)
+
+    @classmethod
+    def load(
+        cls,
+        path: Path = DUELS_PATH,
+        experiences_path: Path = EXPERIENCES_PATH,
+    ) -> "DuelGestureMemory":
+        memory = cls(load_jsonl(path))
+        # Les expériences gagnantes antérieures ne possèdent pas toujours les
+        # deux côtés du duel. Elles servent néanmoins de prior positif faible,
+        # afin que la nouvelle mémoire démarre avec l'historique déjà appris.
+        for experience in load_jsonl(experiences_path):
+            tools = experience.get("creative_tools", [])
+            if not isinstance(tools, list):
+                tools = []
+            keys = _gesture_keys(
+                transition_mode=str(experience.get("transition_mode", "relay_cut")),
+                tools=tools,
+                tension_cut_beats=float(experience.get("tension_cut_beats", 0.0)),
+                transition_beats=float(experience.get("transition_beats", 0.0)),
+                action=experience.get("action"),
+            )
+            weight = float(np.clip(0.20 + 0.25 * float(experience.get("score", 0.5)), 0.20, 0.50))
+            for key in keys:
+                memory._add(key, 1.0, weight)
+            memory.observations += 1
+        return memory
+
+    @staticmethod
+    def _signal(winner: str, side: str) -> float:
+        if winner == "tie":
+            return 0.0
+        if winner == "neither":
+            return -1.0
+        return 1.0 if winner == side else -1.0
+
+    def _add(self, key: str, signal: float, weight: float) -> None:
+        stats = self._stats.setdefault(key, [0.0, 0.0])
+        stats[0] += float(signal) * float(weight)
+        stats[1] += float(weight)
+
+    def _fit(self, duels: Sequence[dict[str, Any]]) -> None:
+        for duel in duels:
+            winner = str(duel.get("winner", ""))
+            if winner not in ("a", "b", "tie", "neither"):
+                continue
+            try:
+                rating = float(duel.get("rating")) if duel.get("rating") is not None else 6.0
+            except (TypeError, ValueError):
+                rating = 6.0
+            weight = float(np.clip(0.45 + 0.10 * rating, 0.45, 1.45))
+            comment_tags = _comment_issue_tags(str(duel.get("comment", "")))
+            for side in ("a", "b"):
+                decision = duel.get(f"transition_{side}")
+                if not isinstance(decision, dict):
+                    continue
+                tools = decision.get("creative_tools", decision.get("tools", []))
+                if not isinstance(tools, list):
+                    tools = []
+                keys = _gesture_keys(
+                    transition_mode=str(decision.get("transition_mode", "relay_cut")),
+                    tools=tools,
+                    tension_cut_beats=float(decision.get("tension_cut_beats", 0.0)),
+                    transition_beats=float(decision.get("transition_beats", 0.0)),
+                    action=decision.get("action"),
+                )
+                signal = self._signal(winner, side)
+                self.observations += 1
+                for key in keys:
+                    self._add(key, signal, weight)
+                if signal < 0.0:
+                    # Un commentaire négatif devient une pénalité ciblée sur
+                    # les candidats qui réutilisent le même stem-outil.
+                    for tag in comment_tags:
+                        if f"has_tool_stem:{tag}" in keys:
+                            self._add(f"comment_stem:{tag}", signal, weight * 0.8)
+
+    def score(self, candidate: CandidateResult) -> float:
+        keys = _gesture_keys(
+            transition_mode=candidate.transition_mode,
+            tools=candidate.tool_chain,
+            tension_cut_beats=candidate.tension_cut_beats,
+            transition_beats=candidate.transition_beats,
+            action=candidate.action.to_full_vector(),
+        )
+        values: list[float] = []
+        for key in keys:
+            if key.startswith("has_tool_stem:"):
+                tag = key.split(":", 1)[1]
+                keys_to_read = (key, f"comment_stem:{tag}")
+            else:
+                keys_to_read = (key,)
+            for read_key in keys_to_read:
+                signal, total = self._stats.get(read_key, (0.0, 0.0))
+                if total > 0.0:
+                    confidence = min(1.0, total / 3.0)
+                    values.append(float(np.clip(signal / total, -1.0, 1.0)) * confidence)
+        return float(np.clip(np.mean(values), -1.0, 1.0)) if values else 0.0
 
 
 def _duel_reference_alignment(pair: PairWindows, action: StemAction) -> float:
     """Neutralisé pour ne plus imposer de coupe vocale précoce ni de trou rythmique."""
     return 0.0
+
+
+def build_creative_tool_chain(
+    pair: PairWindows,
+    action: StemAction,
+    *,
+    risk: float = 0.0,
+    seed: int = 0,
+    candidate_index: int = 0,
+) -> tuple[CreativeTool, ...]:
+    """Propose une petite chaîne d'effets, bornée et différente par candidat.
+
+    Cette exploration reste hors du vecteur `StemAction` pour ne pas invalider les
+    modèles déjà entraînés. Le Critic reste l'arbitre : un effet inventif mais
+    mauvais ne gagne pas simplement parce qu'il est risqué.
+    """
+    risk_ratio = float(np.clip(float(risk) / 100.0, 0.0, 1.0))
+    if risk_ratio < 0.18 or pair.trans_beats < 8:
+        return ()
+    rng = np.random.default_rng(int(seed) + 7919 * (candidate_index + 1))
+    budget = min(3, max(1, int(np.floor(risk_ratio * 3.2))))
+    if rng.random() > 0.25 + 0.65 * risk_ratio:
+        budget -= 1
+    if budget <= 0:
+        return ()
+
+    total = float(max(8.0, pair.trans_beats))
+    anchors = [
+        float(action.drums_swap_pos) * total,
+        float(action.bass_swap_pos) * total,
+        float(action.a_vocal_out_pos) * total,
+    ]
+    specs = [
+        ("stutter", ("a_drums", "b_drums", "a_other")),
+        ("silence_cut", ("a_drums", "b_drums", "a_other", "b_other")),
+        ("reverse_throw", ("a_other", "a_vocals", "b_other")),
+    ]
+    order = list(rng.permutation(len(specs)))
+    tools: list[CreativeTool] = []
+    intervals: list[tuple[float, float]] = []
+    for slot, spec_index in enumerate(order[:budget]):
+        kind, targets = specs[int(spec_index)]
+        duration = float(rng.choice((0.5, 1.0, 2.0, 4.0)))
+        duration = min(duration, max(0.25, total * 0.18))
+        anchor = anchors[(candidate_index + slot) % len(anchors)]
+        start = float(np.clip(anchor + rng.normal(0.0, max(1.0, total * 0.045)), 0.0, total - duration))
+        # Évite d'empiler des effets exactement au même endroit : on veut une
+        # signature réellement distincte, pas une saturation accidentelle.
+        if any(start < end + 0.5 and start + duration > begin - 0.5 for begin, end in intervals):
+            start = float(np.clip(start + duration + 1.0, 0.0, total - duration))
+        intervals.append((start, start + duration))
+        intensity_floor = 0.28 + 0.30 * risk_ratio
+        intensity = float(np.clip(rng.uniform(intensity_floor, 0.55 + 0.42 * risk_ratio), 0.2, 0.95))
+        tools.append(
+            CreativeTool(
+                kind=kind,
+                target=str(rng.choice(targets)),
+                start_beat=start,
+                duration_beats=duration,
+                intensity=intensity,
+            ).clamped(pair.trans_beats)
+        )
+    return tuple(tools)
+
+
+def build_transition_mode_tools(
+    pair: PairWindows,
+    action: StemAction,
+    mode: str,
+) -> tuple[CreativeTool, ...]:
+    """Construit des gestes audio distincts pour les archétypes du duel."""
+    total = float(max(8.0, pair.trans_beats))
+    drop = float(np.clip(action.drums_swap_pos, 0.25, 0.75)) * total
+    vocal_out = float(np.clip(action.a_vocal_out_pos, 0.20, 0.90)) * total
+    if mode == "stutter_drop":
+        return (
+            # Le nom historique du mode est conservé pour compatibilité, mais
+            # le geste n'utilise plus de stutter : il retirait trop de matière
+            # aux drums sur les duels afrobeat. On crée une respiration courte,
+            # puis on laisse la voix porter le passage.
+            CreativeTool("silence_cut", "a_drums", max(0.0, drop - 0.5), 0.5, 0.86),
+            CreativeTool("silence_cut", "a_other", drop, 0.75, 0.78),
+            CreativeTool("reverse_throw", "a_vocals", max(0.0, vocal_out - 1.0), 1.0, 0.68),
+        )
+    if mode == "echo_freeze":
+        return (
+            CreativeTool("reverse_throw", "a_vocals", max(0.0, vocal_out - 1.0), 1.0, 0.82),
+            CreativeTool("silence_cut", "a_other", vocal_out, 0.5, 0.72),
+        )
+    if mode == "rhythmic_gate":
+        return (
+            CreativeTool("silence_cut", "a_drums", max(0.0, drop - 0.75), 0.5, 0.78),
+            CreativeTool("silence_cut", "a_other", drop, 0.5, 0.70),
+            CreativeTool("reverse_throw", "a_vocals", max(0.0, vocal_out - 1.0), 1.0, 0.68),
+        )
+    return ()
 
 
 def evaluate_candidate(
@@ -132,13 +454,26 @@ def evaluate_candidate(
     critic: TransitionCritic,
     taste_model: "BradleyTerryTasteModel | None" = None,
     harmony_score: float | None = None,
+    tool_chain: Sequence[CreativeTool] = (),
+    tension_cut_beats: float = 0.0,
+    transition_mode: str = "relay_cut",
 ) -> CandidateResult:
     """Rend une action sur les stems et la note via l'Oreille interne + modèle de goût."""
     clamped = action.clamped()
-    plan = build_stem_plan(pair, stems_a, stems_b, clamped, harmony_score=harmony_score)
-    mix = mix_stems(stems_a, stems_b, plan)
+    relay_cut = float(np.clip(tension_cut_beats, 0.0, 2.0))
+    plan = build_stem_plan(
+        pair,
+        stems_a,
+        stems_b,
+        clamped,
+        tension_cut_beats=relay_cut,
+        harmony_score=harmony_score,
+        transition_mode=transition_mode,
+    )
+    normalized_tools = tuple(tool.clamped(pair.trans_beats) for tool in tool_chain)
+    mix = mix_stems(stems_a, stems_b, plan, tool_chain=normalized_tools)
     report = critic.score(mix, pair.sr)
-    outcome = extract_outcome_features(plan, report, clamped)
+    outcome = extract_outcome_features(plan, report, clamped, normalized_tools)
     taste = taste_model.score(outcome) if taste_model is not None else 0.5
 
     vocal_score = float(np.clip(1.0 - plan.vocal_overlap * 5.0, 0.0, 1.0))
@@ -161,12 +496,25 @@ def evaluate_candidate(
     if report.scores["bass"] < 0.35:
         safety_penalty += 0.25
 
+    # Un overlap mélodique élevé produit un mashup continu, même si les
+    # métriques de rythme et de niveau restent bonnes. Le Critic ne voit pas
+    # assez bien ce défaut sur des stems pleins : favoriser explicitement un
+    # passage de relais, sans interdire les chevauchements créatifs modérés.
+    melody_mash_penalty = 0.28 * float(
+        np.clip((clamped.other_overlap - 0.45) / 0.55, 0.0, 1.0)
+    )
+    vocal_cross_penalty = 0.18 * float(
+        np.clip((plan.a_vocal_out_beat - plan.b_vocal_in_beat) / 8.0, 0.0, 1.0)
+    )
+
     total = (
         0.45 * report.overall
         + 0.35 * vocal_score
         + 0.20 * taste
         + _duel_reference_alignment(pair, clamped)
         - safety_penalty
+        - melody_mash_penalty
+        - vocal_cross_penalty
         - 0.22 * plan.vocal_boundary_cost
     )
     return CandidateResult(
@@ -177,6 +525,10 @@ def evaluate_candidate(
         total_score=float(total),
         outcome_features=outcome,
         mix=mix,
+        tool_chain=normalized_tools,
+        tension_cut_beats=relay_cut,
+        transition_mode=transition_mode,
+        transition_beats=float(pair.trans_beats),
     )
 
 
@@ -194,7 +546,7 @@ class BradleyTerryTasteModel:
         return self.coef is not None and self.duel_count >= MIN_DUELS_FOR_TASTE
 
     @staticmethod
-    def _pad_outcome(features: list[float] | np.ndarray, target_dim: int = 18) -> np.ndarray:
+    def _pad_outcome(features: list[float] | np.ndarray, target_dim: int = OUTCOME_FEATURE_DIM) -> np.ndarray:
         arr = np.asarray(features, dtype=np.float64).ravel()
         if arr.size >= target_dim:
             return arr[:target_dim]
@@ -210,7 +562,7 @@ class BradleyTerryTasteModel:
         all_fa = [self._pad_outcome(d["features_a"]) for d in usable]
         all_fb = [self._pad_outcome(d["features_b"]) for d in usable]
         ref_clean = np.asarray(
-            [0.0, 0.92, 0.92, 0.92, 1.0, 0.92, 0.5, 4.0, 0.5, 2.0, 0.625, 0.35, 0.60, 4.0, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.92, 0.92, 0.92, 1.0, 0.92, 0.5, 4.0, 0.5, 2.0, 0.625, 0.35, 0.60, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             dtype=np.float64,
         )
         scaler = StandardScaler(with_mean=True, with_std=True)
@@ -225,12 +577,18 @@ class BradleyTerryTasteModel:
             za = (fa - scaler.mean_) / scale
             zb = (fb - scaler.mean_) / scale
             winner = duel["winner"]
+            raw_rating = duel.get("rating")
+            try:
+                rating_weight = float(raw_rating) / 10.0 if raw_rating is not None else 0.5
+            except (TypeError, ValueError):
+                rating_weight = 0.5
+            rating_weight = float(np.clip(0.35 + 1.30 * rating_weight, 0.35, 1.65))
             if winner == "neither":
                 for bad_z in (za, zb):
                     diff = z_ref - bad_z
                     x_rows.extend((diff, -diff))
                     y_rows.extend((1, 0))
-                    weights.extend((1.0, 1.0))
+                    weights.extend((rating_weight, rating_weight))
                 continue
             if winner == "tie":
                 # Égalité : A et B ont une qualité proche, on attire les deux vers un équilibre neutre sans biais A/B.
@@ -238,12 +596,12 @@ class BradleyTerryTasteModel:
                     diff = good_z - z_ref
                     x_rows.extend((diff, -diff))
                     y_rows.extend((1, 0))
-                    weights.extend((0.25, 0.25))
+                    weights.extend((0.25 * rating_weight, 0.25 * rating_weight))
                 continue
             diff = (za - zb) if winner == "a" else (zb - za)
             x_rows.extend((diff, -diff))
             y_rows.extend((1, 0))
-            weights.extend((1.0, 1.0))
+            weights.extend((rating_weight, rating_weight))
 
         x = np.vstack(x_rows)
         y = np.asarray(y_rows, dtype=np.int64)
@@ -402,7 +760,13 @@ class StemPolicyModel:
         return export_policy_onnx(self.net, path)
 
 
-def transition_signature(pair: PairWindows, action: StemAction) -> str:
+def transition_signature(
+    pair: PairWindows,
+    action: StemAction,
+    tool_chain: Sequence[CreativeTool] = (),
+    tension_cut_beats: float = 0.0,
+    transition_mode: str = "relay_cut",
+) -> str:
     """Signature discrète d'une transition pour l'anti-répétition (max 2 fois)."""
     if not pair.tempo_matched or pair.trans_beats <= 16:
         dur_bucket = "short_cut"
@@ -438,7 +802,12 @@ def transition_signature(pair: PairWindows, action: StemAction) -> str:
         fx_style = "lpf_intro"
     else:
         fx_style = "clean"
-    return f"{dur_bucket}:{rhythm_lead}:{vocal_style}:{fx_style}"
+    tool_style = "+".join(
+        f"{tool.kind}:{tool.target}:{round(tool.start_beat, 1)}:{round(tool.duration_beats, 1)}"
+        for tool in tool_chain
+    ) or "none"
+    relay_style = f"relay{round(float(tension_cut_beats), 1)}" if tension_cut_beats >= 0.5 else "blend"
+    return f"{dur_bucket}:{rhythm_lead}:{vocal_style}:{fx_style}:{relay_style}:{transition_mode}:tools={tool_style}"
 
 
 class TransitionHistoryTracker:
@@ -470,9 +839,11 @@ def search_best_transition(
     *,
     policy: StemPolicyModel | None = None,
     taste_model: BradleyTerryTasteModel | None = None,
+    gesture_memory: DuelGestureMemory | None = None,
     n_candidates: int = 16,
     seed: int = 42,
     originality: float = 0.0,
+    risk: float = 0.0,
     recent_signatures: Sequence[str] | None = None,
     max_repeats: int = 2,
     lookahead_c: Sequence[float] | None = None,
@@ -523,104 +894,49 @@ def search_best_transition(
     other_b = stems_b["other"][:, pair.lead_n : pair.lead_n + pair.trans_n]
     if other_a.shape[1] >= 2048 and other_b.shape[1] >= 2048 and float(np.max(np.abs(other_a))) > 1e-4 and float(np.max(np.abs(other_b))) > 1e-4:
         harmony_score = harmonic_compatibility(other_a, other_b, pair.sr)[0]
-    actions: list[StemAction] = [StemAction.from_vector(anchor_vec), center]
-    if pair.trans_beats >= 48:
-        # Candidat inspiré directement de duel_2 / duel_33 : basse tôt, respiration vocale, drums décalés.
-        ref_vec = np.asarray(
-            [
-                0.72,
-                4.0,
-                0.35,
-                4.5,
-                0.35,
-                min(0.35, anchor_a_out),
-                max(0.60, anchor_b_in),
-                6.0,
-            ],
-            dtype=np.float64,
+    total_beats = float(max(1, pair.trans_beats))
+    preferred_drums = 0.50 * total_beats
+    preferred_bass = 0.50 * total_beats
+    if pair.tempo_matched and pair.trans_beats >= 16:
+        preferred_drums = _choose_stem_handoff_beat(
+            pair, stems_a["drums"], stems_b["drums"], preferred_drums
         )
-        actions.append(StemAction.from_vector(ref_vec))
-    # Candidat « Relais décalé » : évite de couper voix, basse et batterie de A au même instant.
-    actions.append(
-        StemAction(
-            drums_swap_pos=0.32,
-            drums_swap_width=3.0,
-            bass_swap_pos=0.50,
-            bass_swap_width=2.5,
-            other_overlap=0.82,
-            a_vocal_out_pos=min(0.62, max(anchor_a_out, 0.55)),
-            b_vocal_in_pos=max(0.70, anchor_b_in),
-            vocal_ramp_beats=4.0,
-            a_echo_throw=0.65,
-            b_lpf_intro=0.65,
-        ).clamped()
-    )
-    actions.append(
-        StemAction(
-            drums_swap_pos=0.68,
-            drums_swap_width=3.0,
-            bass_swap_pos=0.44,
-            bass_swap_width=2.5,
-            other_overlap=0.88,
-            a_vocal_out_pos=min(0.35, anchor_a_out),
-            b_vocal_in_pos=max(0.55, anchor_b_in),
-            vocal_ramp_beats=4.0,
-            a_hpf_sweep=0.70,
-            loop_a_beats=2.0 if pair.trans_beats >= 24 else 0.0,
-        ).clamped()
-    )
-    # Option : garder la voix/mélodie de A tardivement sur l'intro instrumentale de B (sans imposer).
-    actions.append(
-        StemAction(
-            drums_swap_pos=0.35,
-            drums_swap_width=3.0,
-            bass_swap_pos=0.48,
-            bass_swap_width=2.5,
-            other_overlap=0.92,
-            a_vocal_out_pos=max(0.78, anchor_a_out),
-            b_vocal_in_pos=max(0.82, anchor_b_in),
-            vocal_ramp_beats=4.0,
-            a_echo_throw=0.65,
-            b_lpf_intro=0.45,
-        ).clamped()
-    )
-    # Option : léger tuilage vocal contrôlé (voix B entre avant la sortie complète de A).
-    actions.append(
-        StemAction(
-            drums_swap_pos=0.40,
-            drums_swap_width=3.0,
-            bass_swap_pos=0.52,
-            bass_swap_width=2.5,
-            other_overlap=0.85,
-            a_vocal_out_pos=0.68,
-            b_vocal_in_pos=0.58,
-            vocal_ramp_beats=4.0,
-            a_hpf_sweep=0.55,
-            a_echo_throw=0.50,
-        ).clamped()
-    )
-    if not pair.tempo_matched:
-        # Option Open-Format courte : relais net batterie/basse avec écho + HPF quand les BPM diffèrent (> 8 %).
-        actions.append(
-            StemAction(
-                drums_swap_pos=0.50,
-                drums_swap_width=0.5,
-                bass_swap_pos=0.50,
-                bass_swap_width=0.5,
-                other_overlap=0.25,
-                a_vocal_out_pos=0.42,
-                b_vocal_in_pos=0.56,
-                vocal_ramp_beats=2.0,
-                a_hpf_sweep=0.65,
-                a_echo_throw=0.70,
-            ).clamped()
+        preferred_bass = _choose_stem_handoff_beat(
+            pair, stems_a["bass"], stems_b["bass"], preferred_bass
         )
+    drum_pos = preferred_drums / total_beats
+    bass_pos = preferred_bass / total_beats
+    other_rms_a = _stem_rms(stems_a["other"], pair.lead_n, pair.lead_n + pair.trans_n)
+    other_rms_b = _stem_rms(stems_b["other"], pair.lead_n, pair.lead_n + pair.trans_n)
+    other_balance = min(other_rms_a, other_rms_b) / max(other_rms_a, other_rms_b, 1e-6)
+    harmony_hint = 0.50 if harmony_score is None else float(np.clip(harmony_score, 0.0, 1.0))
+    audio_overlap = float(np.clip(0.25 + 0.45 * harmony_hint + 0.20 * other_balance, 0.25, 1.0))
+    audio_anchor = StemAction(
+        drums_swap_pos=drum_pos,
+        drums_swap_width=float(np.clip(1.0 + 4.0 * _active_ratio(stems_b["drums"], pair.lead_n, pair.lead_n + pair.trans_n), 0.5, 6.0)),
+        bass_swap_pos=bass_pos,
+        bass_swap_width=float(np.clip(1.0 + 4.0 * _active_ratio(stems_b["bass"], pair.lead_n, pair.lead_n + pair.trans_n), 0.5, 6.0)),
+        other_overlap=audio_overlap,
+        a_vocal_out_pos=anchor_a_out,
+        b_vocal_in_pos=anchor_b_in,
+        vocal_ramp_beats=6.0 if pair.trans_beats >= 48 else 4.0,
+    ).clamped()
+    # Les candidats de départ proviennent de l'audio, de la policy apprise et
+    # de l'ancre vocale. Les anciennes recettes « relais net », « vocal carry »
+    # et « mashup long » sont supprimées : l'exploration doit pouvoir inventer
+    # une combinaison qui n'existait pas dans le code.
+    actions: list[StemAction] = [
+        audio_anchor,
+        StemAction.from_vector(anchor_vec),
+        center,
+    ]
     for idx in range(max(0, n_candidates - len(actions))):
         if effective_originality > 0.0 and idx % 3 == 2:
-            # Exploration créative en gardant les échanges drums/basse groupés (sans trou rythmique).
+            # Exploration créative : les deux relais restent indépendants et
+            # peuvent volontairement s'éloigner si l'audio le justifie.
             sample = rng.uniform(low_bounds, high_bounds)
-            sample[0] = float(np.clip(sample[0], 0.35, 0.68))
-            sample[2] = float(np.clip(sample[0] + rng.uniform(-0.14, 0.14), 0.32, 0.70))
+            sample[0] = float(np.clip(sample[0], 0.25, 0.75))
+            sample[2] = float(np.clip(sample[2], 0.25, 0.75))
             sample[3] = float(np.clip(sample[3], 2.0, 4.0))
             if idx % 2 == 0:
                 sample[5] = float(np.clip(anchor_a_out + rng.normal(0.0, 0.06), 0.125, 1.0))
@@ -657,20 +973,68 @@ def search_best_transition(
         actions.append(act)
     actions = actions[: max(1, n_candidates)]
 
-    evaluated = [
-        evaluate_candidate(pair, stems_a, stems_b, act, critic, taste_model, harmony_score=harmony_score)
-        for act in actions
-    ]
+    creative_risk = max(
+        float(np.clip(float(risk) / 100.0, 0.0, 1.0)),
+        float(np.clip(effective_originality, 0.0, 1.0)),
+    ) * 100.0
+    evaluated = []
+    mode_options = ("relay_cut", "stutter_drop", "echo_freeze", "rhythmic_gate")
+    mode_order = [str(value) for value in rng.permutation(mode_options)]
+    for candidate_index, act in enumerate(actions):
+        transition_mode = (
+            mode_order[candidate_index % len(mode_order)]
+            if creative_risk >= 35.0
+            else "relay_cut"
+        )
+        mode_tools = build_transition_mode_tools(pair, act, transition_mode)
+        # Un mode doit porter une intention audio lisible. Empiler une chaîne
+        # aléatoire sur le mode choisi produisait notamment des `stutter` dans
+        # un `relay_cut`, avec des drums artificiellement hachés. Les outils
+        # génériques restent disponibles pour l'exploration directe, mais un
+        # duel utilise désormais soit le geste du mode, soit aucun effet.
+        tools = tuple(mode_tools)
+        relay_cut = 0.0
+        if pair.tempo_matched and creative_risk >= 35.0:
+            # Les profils à faible overlap deviennent un relais rythmique réel :
+            # le drop reste court pour ne pas transformer chaque transition en
+            # coupure brutale.
+            if act.other_overlap <= 0.42:
+                relay_cut = 1.0 if candidate_index % 2 == 0 else 0.5
+            elif act.loop_a_beats >= 2.0 and candidate_index % 3 == 0:
+                relay_cut = 0.5
+        evaluated.append(
+            evaluate_candidate(
+                pair,
+                stems_a,
+                stems_b,
+                act,
+                critic,
+                taste_model,
+                harmony_score=harmony_score,
+                tool_chain=tools,
+                tension_cut_beats=relay_cut,
+                transition_mode=transition_mode,
+            )
+        )
     def _intent_bonus(item: CandidateResult) -> float:
         # Bonus léger d'intention RIOT ; ne contourne jamais les pénalités du Critic.
+        bonus = 0.0
         if intent == "breathe_contrast":
             breathing = item.action.b_vocal_in_pos - item.action.a_vocal_out_pos
-            return 0.025 if (breathing >= 0.18 or item.action.a_echo_throw >= 0.35) else 0.0
-        if intent == "build_peak":
-            return 0.020 if (item.action.a_hpf_sweep >= 0.35 or item.action.b_lpf_intro >= 0.35) else 0.0
-        if intent == "surprise_switch":
-            return 0.025 if (item.action.loop_a_beats >= 2.0 or item.action.a_echo_throw >= 0.35) else 0.0
-        return 0.0
+            bonus += 0.025 if (breathing >= 0.18 or item.action.a_echo_throw >= 0.35) else 0.0
+        elif intent == "build_peak":
+            bonus += 0.020 if (item.action.a_hpf_sweep >= 0.35 or item.action.b_lpf_intro >= 0.35) else 0.0
+        elif intent == "surprise_switch":
+            bonus += 0.025 if (item.action.loop_a_beats >= 2.0 or item.action.a_echo_throw >= 0.35) else 0.0
+        # Aucun archétype ne reçoit de bonus caché : le Critic, le modèle de
+        # goût et les retours du DJ doivent départager les modes sur le rendu,
+        # pas sur le nom de la recette.
+        return bonus
+
+    def _gesture_bonus(item: CandidateResult) -> float:
+        # Le signal humain reste borné : le critic conserve la priorité sur la
+        # sécurité audio et la cohérence rythmique.
+        return 0.045 * gesture_memory.score(item) if gesture_memory is not None else 0.0
 
     history = list(recent_signatures or ())
     counts: dict[str, int] = {}
@@ -678,19 +1042,43 @@ def search_best_transition(
         counts[sig] = counts.get(sig, 0) + 1
     unblocked = [
         item for item in evaluated
-        if counts.get(transition_signature(pair, item.action), 0) < max_repeats
+        if counts.get(
+            transition_signature(
+                pair,
+                item.action,
+                item.tool_chain,
+                item.tension_cut_beats,
+                item.transition_mode,
+            ),
+            0,
+        ) < max_repeats
     ]
     pool = unblocked if unblocked else evaluated
     pool.sort(
         key=lambda item: (
             item.total_score
             + _intent_bonus(item)
-            + (0.035 if history and counts.get(transition_signature(pair, item.action), 0) == 0 else 0.0)
+            + _gesture_bonus(item)
+            + (
+                0.035
+                if history
+                and counts.get(
+                    transition_signature(
+                        pair,
+                        item.action,
+                        item.tool_chain,
+                        item.tension_cut_beats,
+                        item.transition_mode,
+                    ),
+                    0,
+                )
+                == 0
+                else 0.0
+            )
         ),
         reverse=True,
     )
-    evaluated.sort(key=lambda item: item.total_score, reverse=True)
-    return pool[0], evaluated
+    return pool[0], pool
 
 
 def append_jsonl(path: Path, record: dict[str, Any]) -> None:
@@ -715,23 +1103,39 @@ def record_duel(
     features_b: list[float],
     winner: str,
     *,
+    rating: int | None = None,
+    comment: str = "",
+    transition_a: dict[str, Any] | None = None,
+    transition_b: dict[str, Any] | None = None,
     duels_path: Path = DUELS_PATH,
     model_path: Path = TASTE_MODEL_PATH,
 ) -> BradleyTerryTasteModel:
     """Enregistre un duel ('a', 'b', 'tie', ou 'neither') et réentraîne le modèle de goût."""
     if winner not in ("a", "b", "tie", "neither"):
         raise ValueError(f"Gagnant invalide: {winner}")
-    append_jsonl(
-        duels_path,
-        {
-            "id": uuid.uuid4().hex[:12],
-            "recorded_at": datetime.now(timezone.utc).isoformat(),
-            "pair": pair_label,
-            "features_a": features_a,
-            "features_b": features_b,
-            "winner": winner,
-        },
-    )
+    if len(features_a) != OUTCOME_FEATURE_DIM or len(features_b) != OUTCOME_FEATURE_DIM:
+        raise ValueError(
+            f"features_a et features_b doivent contenir exactement {OUTCOME_FEATURE_DIM} valeurs"
+        )
+    arr_a = np.asarray(features_a, dtype=np.float64)
+    arr_b = np.asarray(features_b, dtype=np.float64)
+    if not (np.all(np.isfinite(arr_a)) and np.all(np.isfinite(arr_b))):
+        raise ValueError("features_a et features_b ne doivent contenir ni NaN ni Inf")
+    record: dict[str, Any] = {
+        "id": uuid.uuid4().hex[:12],
+        "recorded_at": datetime.now(timezone.utc).isoformat(),
+        "pair": pair_label,
+        "features_a": features_a,
+        "features_b": features_b,
+        "winner": winner,
+        "rating": int(rating) if rating is not None else None,
+        "comment": comment[:4000],
+    }
+    if transition_a is not None:
+        record["transition_a"] = transition_a
+    if transition_b is not None:
+        record["transition_b"] = transition_b
+    append_jsonl(duels_path, record)
     model = BradleyTerryTasteModel()
     model.fit(load_jsonl(duels_path))
     model.save(model_path)
@@ -758,6 +1162,10 @@ def record_experience(
         "score": round(best.total_score, 5),
         "vocal_overlap": round(best.plan.vocal_overlap, 5),
         "critic_overall": round(best.report.overall, 5),
+        "creative_tools": [tool.to_json() for tool in best.tool_chain],
+        "tension_cut_beats": round(best.tension_cut_beats, 4),
+        "transition_mode": best.transition_mode,
+        "transition_beats": round(best.transition_beats, 4),
     }
     if temporal_envelopes is not None:
         row["temporal_envelopes"] = np.round(temporal_envelopes, 4).tolist()
