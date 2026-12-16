@@ -316,6 +316,23 @@ def _frame_envelope(stem_timeline: np.ndarray, hop: int) -> np.ndarray:
     return np.clip(rms / scale, 0.0, 1.0) if scale > 1e-6 else np.zeros_like(rms)
 
 
+def _vocal_overlap_from_env(
+    pair: PairWindows,
+    env_a: np.ndarray,
+    env_b: np.ndarray,
+    gain_a: np.ndarray,
+    gain_b: np.ndarray,
+    hop: int,
+) -> float:
+    """Calcule la part (0..1) de chevauchement vocal depuis des enveloppes précalculées."""
+    frames = min(env_a.size, env_b.size)
+    centres = np.arange(frames) * hop + hop // 2
+    a = env_a[:frames] * gain_a[centres]
+    b = env_b[:frames] * gain_b[centres]
+    region = slice(pair.lead_n // hop, (pair.lead_n + pair.trans_n) // hop)
+    return float(np.mean(a[region] * b[region]))
+
+
 def vocal_overlap(
     pair: PairWindows,
     vocals_a_timeline: np.ndarray,
@@ -327,26 +344,19 @@ def vocal_overlap(
     hop = max(1, int(ENVELOPE_HOP_SEC * pair.sr))
     env_a = _frame_envelope(vocals_a_timeline, hop)
     env_b = _frame_envelope(vocals_b_timeline, hop)
-    frames = min(env_a.size, env_b.size)
-    centres = np.arange(frames) * hop + hop // 2
-    a = env_a[:frames] * gain_a[centres]
-    b = env_b[:frames] * gain_b[centres]
-    region = slice(pair.lead_n // hop, (pair.lead_n + pair.trans_n) // hop)
-    return float(np.mean(a[region] * b[region]))
+    return _vocal_overlap_from_env(pair, env_a, env_b, gain_a, gain_b, hop)
 
 
-def vocal_boundary_cost(
+def _vocal_boundary_cost_from_env(
     pair: PairWindows,
-    vocals_a_timeline: np.ndarray,
-    vocals_b_timeline: np.ndarray,
+    env_a: np.ndarray,
+    env_b: np.ndarray,
     a_out_beat: float,
     b_in_beat: float,
     ramp_beats: float,
+    hop: int,
 ) -> float:
-    """Pénalise les coupes vocales en pleine phrase de A, les entrées en plein mot de B et les trous excessifs."""
-    hop = max(1, int(ENVELOPE_HOP_SEC * pair.sr))
-    env_a = _frame_envelope(vocals_a_timeline, hop)
-    env_b = _frame_envelope(vocals_b_timeline, hop)
+    """Calcule le coût de coupure/entrée vocale depuis des enveloppes précalculées."""
     frames = min(env_a.size, env_b.size)
     if frames < 4:
         return 0.0
@@ -397,6 +407,23 @@ def vocal_boundary_cost(
     ramp_cost = 0.12 * max(0.0, 5.5 - ramp_beats) if total_beats >= 40.0 else 0.0
 
     return float(np.clip(0.9 * cut_a + 0.9 * entry_b + 0.45 * lost_a + gap_cost + ramp_cost, 0.0, 1.5))
+
+
+def vocal_boundary_cost(
+    pair: PairWindows,
+    vocals_a_timeline: np.ndarray,
+    vocals_b_timeline: np.ndarray,
+    a_out_beat: float,
+    b_in_beat: float,
+    ramp_beats: float,
+) -> float:
+    """Pénalise les coupes vocales en pleine phrase de A, les entrées en plein mot de B et les trous excessifs."""
+    hop = max(1, int(ENVELOPE_HOP_SEC * pair.sr))
+    env_a = _frame_envelope(vocals_a_timeline, hop)
+    env_b = _frame_envelope(vocals_b_timeline, hop)
+    return _vocal_boundary_cost_from_env(
+        pair, env_a, env_b, a_out_beat, b_in_beat, ramp_beats, hop
+    )
 
 
 def build_stem_plan(
@@ -599,14 +626,25 @@ def plan_stem_transition(
     best: tuple[float, float, float] | None = None
     step = 4 if pair.trans_beats >= 64 else GRID_STEP_BEATS
     ramp_beats = 6.0 if pair.trans_beats >= 48 else VOCAL_RAMP_BEATS
-    positions = range(0, int(pair.trans_beats) + 1, step)
+    positions = list(range(0, int(pair.trans_beats) + 1, step))
+    hop = max(1, int(ENVELOPE_HOP_SEC * pair.sr))
+    env_a = _frame_envelope(stems_a["vocals"], hop)
+    env_b = _frame_envelope(stems_b["vocals"], hop)
+    gains_a_by_pos = {
+        a_out: 1.0 - _beats_to_ramp(pair, a_out - ramp_beats, a_out)
+        for a_out in positions
+    }
+    gains_b_by_pos = {
+        b_in: _beats_to_ramp(pair, b_in, b_in + ramp_beats)
+        for b_in in positions
+    }
     for a_out in positions:
-        gain_a = 1.0 - _beats_to_ramp(pair, a_out - ramp_beats, a_out)
+        gain_a = gains_a_by_pos[a_out]
         for b_in in positions:
-            gain_b = _beats_to_ramp(pair, b_in, b_in + ramp_beats)
-            overlap = vocal_overlap(pair, stems_a["vocals"], stems_b["vocals"], gain_a, gain_b)
-            boundary = vocal_boundary_cost(
-                pair, stems_a["vocals"], stems_b["vocals"], float(a_out), float(b_in), ramp_beats
+            gain_b = gains_b_by_pos[b_in]
+            overlap = _vocal_overlap_from_env(pair, env_a, env_b, gain_a, gain_b, hop)
+            boundary = _vocal_boundary_cost_from_env(
+                pair, env_a, env_b, float(a_out), float(b_in), ramp_beats, hop
             )
             a_frac = a_out / float(pair.trans_beats)
             b_frac = b_in / float(pair.trans_beats)

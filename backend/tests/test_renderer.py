@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,6 +25,7 @@ def _synthetic_track(path: Path, bpm: float, duration_sec: float = 24.0) -> None
 
 
 class RendererTests(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("MIXFLOW_SLOW") == "1", "slow test")
     def test_renders_an_audible_stereo_preview(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

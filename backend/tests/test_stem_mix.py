@@ -6,14 +6,19 @@ import numpy as np
 
 from app.harmony import harmonic_compatibility
 from app.stem_mix import (
+    ENVELOPE_HOP_SEC,
     CreativeTool,
     StemAction,
+    _frame_envelope,
+    _vocal_boundary_cost_from_env,
+    _vocal_overlap_from_env,
     calibrate_stem_levels,
     baseline_vocal_overlap,
     build_stem_plan,
     mix_stems,
     plan_stem_transition,
     vocal_boundary_cost,
+    vocal_overlap,
 )
 from app.stems import STEM_NAMES
 from app.transition_lab import (
@@ -58,10 +63,11 @@ def _stems(pair: PairWindows, seed: int) -> tuple[dict[str, np.ndarray], dict[st
 
 
 class StemMixTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.pair = _pair()
-        self.stems_a, self.stems_b = _stems(self.pair, 3)
-        self.plan = plan_stem_transition(self.pair, self.stems_a, self.stems_b)
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.pair = _pair()
+        cls.stems_a, cls.stems_b = _stems(cls.pair, 3)
+        cls.plan = plan_stem_transition(cls.pair, cls.stems_a, cls.stems_b)
 
     def test_vocal_placement_reduces_overlap_versus_stereo_crossfade(self) -> None:
         baseline = baseline_vocal_overlap(self.pair, self.stems_a, self.stems_b)
@@ -358,6 +364,25 @@ class StemMixTests(unittest.TestCase):
         plan = build_stem_plan(pair, stems_a, stems_b, overlapping_action)
         self.assertLessEqual(plan.a_vocal_out_beat - plan.b_vocal_in_beat, 8.0)
         self.assertLess(plan.vocal_overlap, 0.12)
+
+    def test_vocal_env_helpers_match_public_wrappers_bit_for_bit(self) -> None:
+        pair = _pair()
+        stems_a, stems_b = _stems(pair, 51)
+        hop = max(1, int(ENVELOPE_HOP_SEC * pair.sr))
+        env_a = _frame_envelope(stems_a["vocals"], hop)
+        env_b = _frame_envelope(stems_b["vocals"], hop)
+        gain_a = np.linspace(1.0, 0.0, pair.total_n, dtype=np.float32)
+        gain_b = np.linspace(0.0, 1.0, pair.total_n, dtype=np.float32)
+        self.assertAlmostEqual(
+            _vocal_overlap_from_env(pair, env_a, env_b, gain_a, gain_b, hop),
+            vocal_overlap(pair, stems_a["vocals"], stems_b["vocals"], gain_a, gain_b),
+            places=15,
+        )
+        self.assertAlmostEqual(
+            _vocal_boundary_cost_from_env(pair, env_a, env_b, 16.0, 18.0, 4.0, hop),
+            vocal_boundary_cost(pair, stems_a["vocals"], stems_b["vocals"], 16.0, 18.0, 4.0),
+            places=15,
+        )
 
 
 if __name__ == "__main__":

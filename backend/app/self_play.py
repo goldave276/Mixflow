@@ -40,7 +40,6 @@ from .stem_policy_nn import (
     LOOKAHEAD_DIM,
     TEMPORAL_CHANNELS,
     TEMPORAL_STEPS,
-    StemPolicyNet,
     export_policy_onnx,
     export_state_dict_json,
     extract_temporal_envelopes,
@@ -651,22 +650,22 @@ class BradleyTerryTasteModel:
 
 
 class StemPolicyModel:
-    """Cerveau PyTorch prédisant `StemAction` depuis la paire (A, B), ses enveloppes stems et C."""
+    """Cerveau neural (inférence NumPy pure, entraînement PyTorch paresseux) prédisant `StemAction`."""
 
     def __init__(self) -> None:
         self.mean: np.ndarray | None = None
         self.scale: np.ndarray | None = None
-        self.net: StemPolicyNet | None = None
+        self.weights: dict[str, np.ndarray] | None = None
         self.experience_count: int = 0
 
     @property
     def ready(self) -> bool:
-        return self.net is not None and self.experience_count >= MIN_EXPERIENCES_FOR_POLICY
+        return self.weights is not None and self.experience_count >= MIN_EXPERIENCES_FOR_POLICY
 
     def fit(self, experiences: list[dict[str, Any]], *, epochs: int = 80) -> bool:
         self.experience_count = len(experiences)
         if len(experiences) < MIN_EXPERIENCES_FOR_POLICY:
-            self.net = None
+            self.weights = None
             return False
         x = np.asarray([e["pair_features"] for e in experiences], dtype=np.float32)
         action_rows: list[list[float]] = []
@@ -698,7 +697,7 @@ class StemPolicyModel:
             ],
             axis=0,
         )
-        net, mean, scale = train_policy_net(
+        weights_np, mean, scale = train_policy_net(
             x,
             envelopes,
             lookahead,
@@ -706,7 +705,7 @@ class StemPolicyModel:
             weights,
             epochs=epochs,
         )
-        self.net = net
+        self.weights = weights_np
         self.mean = mean
         self.scale = scale
         return True
@@ -717,10 +716,10 @@ class StemPolicyModel:
         envelopes: np.ndarray | None = None,
         lookahead: Sequence[float] | None = None,
     ) -> StemAction:
-        if not self.ready or self.net is None or self.mean is None or self.scale is None:
+        if not self.ready or self.weights is None or self.mean is None or self.scale is None:
             return StemAction()
         return predict_action(
-            self.net,
+            self.weights,
             self.mean,
             self.scale,
             pair_features,
@@ -737,7 +736,7 @@ class StemPolicyModel:
             "ready": self.ready,
             "mean": self.mean.tolist() if self.mean is not None else None,
             "scale": self.scale.tolist() if self.scale is not None else None,
-            "state_dict": export_state_dict_json(self.net) if self.net is not None else None,
+            "state_dict": export_state_dict_json(self.weights) if self.weights is not None else None,
         }
         path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -751,13 +750,13 @@ class StemPolicyModel:
         if data.get("schema") == "mixflow.stem-policy.v2" and data.get("state_dict") is not None:
             model.mean = np.asarray(data["mean"], dtype=np.float32)
             model.scale = np.asarray(data["scale"], dtype=np.float32)
-            model.net = load_state_dict_json(data["state_dict"])
+            model.weights = load_state_dict_json(data["state_dict"])
         return model
 
     def export_onnx(self, path: Path) -> Path:
-        if self.net is None:
+        if self.weights is None:
             raise RuntimeError("Aucun réseau PyTorch prêt à exporter en ONNX")
-        return export_policy_onnx(self.net, path)
+        return export_policy_onnx(self.weights, path)
 
 
 def transition_signature(

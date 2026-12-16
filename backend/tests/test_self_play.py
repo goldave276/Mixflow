@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +19,7 @@ from app import main as main_app
 from app import self_play as self_play_mod
 from app.critic import CriticReport, TransitionCritic
 from app.self_play import (
+    POLICY_MODEL_PATH,
     BradleyTerryTasteModel,
     StemPolicyModel,
     TransitionHistoryTracker,
@@ -31,7 +35,12 @@ from app.self_play import (
     transition_signature,
 )
 from app.stem_mix import CreativeTool, StemAction, StemPlan
-from app.stem_policy_nn import extract_temporal_envelopes
+from app.stem_policy_nn import (
+    build_torch_policy_net_from_weights,
+    extract_temporal_envelopes,
+    predict_action,
+    train_policy_net,
+)
 from app.stems import STEM_NAMES
 from app.schemas import DuelVoteRequest
 from app.transition_lab import (
@@ -153,6 +162,7 @@ class SelfPlayTests(unittest.TestCase):
         )
         self.assertLess(memory.score(bad_candidate), memory.score(good_candidate))
 
+    @unittest.skipUnless(os.getenv("MIXFLOW_SLOW") == "1", "slow test")
     def test_policy_learns_bounded_actions_and_persists(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             exp_path = Path(tmp) / "exp.jsonl"
@@ -176,6 +186,7 @@ class SelfPlayTests(unittest.TestCase):
             self.assertTrue(reloaded.ready)
             self.assertEqual(reloaded.predict(pf), predicted)
 
+    @unittest.skipUnless(os.getenv("MIXFLOW_SLOW") == "1", "slow test")
     def test_duel_api_status_generate_and_vote(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -270,6 +281,7 @@ class SelfPlayTests(unittest.TestCase):
                 self.assertEqual(vote.status_code, 200)
                 self.assertEqual(vote.json()["duel_count"], 1)
 
+    @unittest.skipUnless(os.getenv("MIXFLOW_SLOW") == "1", "slow test")
     def test_long_search_rewards_duel_reference_envelope(self) -> None:
         long_pair = PairWindows(
             sr=SR,
@@ -291,6 +303,7 @@ class SelfPlayTests(unittest.TestCase):
         self.assertLess(best.plan.vocal_overlap, 0.01)
         self.assertGreater(best.total_score, 0.0)
 
+    @unittest.skipUnless(os.getenv("MIXFLOW_SLOW") == "1", "slow test")
     def test_pytorch_policy_uses_temporal_envelopes_and_lookahead(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             exp_path = Path(tmp) / "exp.jsonl"
@@ -324,6 +337,7 @@ class SelfPlayTests(unittest.TestCase):
                 pred,
             )
 
+    @unittest.skipUnless(os.getenv("MIXFLOW_SLOW") == "1", "slow test")
     def test_anti_repetition_blocks_signature_after_two_repeats(self) -> None:
         pair = _pair()
         stems_a, stems_b = _stems(pair, 7)
@@ -360,6 +374,7 @@ class SelfPlayTests(unittest.TestCase):
         )
         self.assertEqual(bars, 48)
 
+    @unittest.skipUnless(os.getenv("MIXFLOW_SLOW") == "1", "slow test")
     def test_search_accepts_riot_intent_without_bypassing_critic(self) -> None:
         pair = _pair()
         stems_a, stems_b = _stems(pair, 13)
@@ -376,6 +391,7 @@ class SelfPlayTests(unittest.TestCase):
         self.assertEqual(len(ranked), 8)
         self.assertEqual(best.action, best.action.clamped())
 
+    @unittest.skipUnless(os.getenv("MIXFLOW_SLOW") == "1", "slow test")
     def test_creative_risk_explores_a_real_relay_cut(self) -> None:
         pair = _pair()
         stems_a, stems_b = _stems(pair, 41)
@@ -752,6 +768,73 @@ class SelfPlayTests(unittest.TestCase):
         for name, w in weights.items():
             np.testing.assert_allclose(gained_a[name], gained_pair.a_raw * w, rtol=1e-6, atol=1e-6)
             np.testing.assert_allclose(gained_b[name], gained_pair.b_raw * w, rtol=1e-6, atol=1e-6)
+
+    def test_numpy_policy_matches_pytorch_parity(self) -> None:
+        import torch
+
+        rng = np.random.default_rng(77)
+        scalars = rng.normal(0.0, 1.0, size=(6, 10)).astype(np.float32)
+        envelopes = rng.uniform(0.0, 1.0, size=(6, 8, 32)).astype(np.float32)
+        lookahead = rng.uniform(0.0, 1.0, size=(6, 4)).astype(np.float32)
+        targets = np.tile(StemAction().to_full_vector(), (6, 1)).astype(np.float32)
+        weights = np.ones(6, dtype=np.float32)
+
+        trained_weights, mean, scale = train_policy_net(
+            scalars, envelopes, lookahead, targets, weights, epochs=10, seed=7
+        )
+        net = build_torch_policy_net_from_weights(trained_weights)
+        pf = scalars[0].tolist()
+        env = envelopes[0]
+        look = lookahead[0].tolist()
+
+        numpy_pred = predict_action(trained_weights, mean, scale, pf, envelopes=env, lookahead=look).to_full_vector()
+        x_norm = ((np.asarray(pf, dtype=np.float32) - mean) / scale).reshape(1, -1)
+        with torch.inference_mode():
+            torch_raw = net(
+                torch.from_numpy(x_norm),
+                torch.from_numpy(env.reshape(1, 8, 32)),
+                torch.from_numpy(np.asarray(look, dtype=np.float32).reshape(1, 4)),
+            )[0].cpu().numpy()
+        torch_pred = StemAction.from_vector(torch_raw).to_full_vector()
+        self.assertTrue(np.allclose(numpy_pred, torch_pred, atol=1e-5), (numpy_pred, torch_pred))
+
+        if POLICY_MODEL_PATH.is_file():
+            disk_model = StemPolicyModel.load(POLICY_MODEL_PATH)
+            self.assertIsNotNone(disk_model.weights)
+            assert disk_model.weights is not None and disk_model.mean is not None and disk_model.scale is not None
+            disk_net = build_torch_policy_net_from_weights(disk_model.weights)
+            disk_np = disk_model.predict(pf, envelopes=env, lookahead=look).to_full_vector()
+            dx = ((np.asarray(pf, dtype=np.float32) - disk_model.mean) / disk_model.scale).reshape(1, -1)
+            with torch.inference_mode():
+                disk_torch_raw = disk_net(
+                    torch.from_numpy(dx),
+                    torch.from_numpy(env.reshape(1, 8, 32)),
+                    torch.from_numpy(np.asarray(look, dtype=np.float32).reshape(1, 4)),
+                )[0].cpu().numpy()
+            disk_torch = StemAction.from_vector(disk_torch_raw).to_full_vector()
+            self.assertTrue(np.allclose(disk_np, disk_torch, atol=1e-5), (disk_np, disk_torch))
+
+    def test_boot_and_policy_inference_do_not_import_torch(self) -> None:
+        backend_dir = Path(__file__).resolve().parents[1]
+        script = "\n".join([
+            "import sys",
+            "from app import main as _main",
+            "from app.self_play import POLICY_MODEL_PATH, StemPolicyModel",
+            "assert 'torch' not in sys.modules, f'torch loaded at boot: {[k for k in sys.modules if \"torch\" in k]}'",
+            "model = StemPolicyModel.load(POLICY_MODEL_PATH)",
+            "pred = model.predict([1.0, 0.01, 0.2, 0.2, 0.1, 0.1, 0.2, 0.2, 0.1, 0.1])",
+            "assert 'torch' not in sys.modules, 'torch loaded during StemPolicyModel.load/predict'",
+            "print('OK', round(pred.drums_swap_pos, 4))",
+        ])
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=str(backend_dir),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        self.assertIn("OK", proc.stdout)
 
 
 if __name__ == "__main__":

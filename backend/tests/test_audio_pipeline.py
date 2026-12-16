@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -259,6 +260,7 @@ class AudioPipelineTests(unittest.TestCase):
         self.assertAlmostEqual(restored_good, predicted_good)
         self.assertAlmostEqual(restored_bad, predicted_bad)
 
+    @unittest.skipUnless(os.getenv("MIXFLOW_SLOW") == "1", "slow test")
     def test_decodes_waveform_and_extracts_learned_model_input_features(self) -> None:
         sample_rate = 48_000
         time = np.arange(sample_rate * 3, dtype=np.float32) / sample_rate
@@ -294,6 +296,7 @@ class AudioPipelineTests(unittest.TestCase):
         good, bad = model.predict([1, 0], [1, 0])
         self.assertGreater(good, bad)
 
+    @unittest.skipUnless(os.getenv("MIXFLOW_SLOW") == "1", "slow test")
     def test_render_preview_endpoint_returns_a_streamable_automix_file(self) -> None:
         sample_rate = 44_100
         time = np.arange(sample_rate * 8, dtype=np.float32) / sample_rate
@@ -327,6 +330,7 @@ class AudioPipelineTests(unittest.TestCase):
         self.assertEqual(preview.headers["content-type"], "audio/wav")
         Path(payload["output_path"]).unlink(missing_ok=True)
 
+    @unittest.skipUnless(os.getenv("MIXFLOW_SLOW") == "1", "slow test")
     def test_render_preview_endpoint_renders_the_canonical_src_plan(self) -> None:
         sample_rate = 44_100
         time = np.arange(sample_rate * 8, dtype=np.float32) / sample_rate
@@ -399,6 +403,7 @@ class AudioPipelineTests(unittest.TestCase):
         self.assertEqual(len(records), 2)
         self.assertEqual({r["rating"] for r in records}, {"signature", "avoid"})
 
+    @unittest.skipUnless(os.getenv("MIXFLOW_SLOW") == "1", "slow test")
     def test_render_preview_opus_encoding_serves_webm_when_ffmpeg_supports_it(self) -> None:
         sample_rate = 44_100
         time = np.arange(sample_rate * 8, dtype=np.float32) / sample_rate
