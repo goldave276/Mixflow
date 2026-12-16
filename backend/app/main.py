@@ -53,7 +53,7 @@ from .self_play import (
 )
 from .stem_mix import CreativeTool, StemAction, StemPlan, calibrate_stem_levels
 from .stem_policy_nn import extract_temporal_envelopes
-from .stems import STEM_NAMES, StemUnavailable, separate_window, stems_available
+from .stems import STEM_NAMES, StemUnavailable, separate_window, stems_available, unload_stems_worker
 from .transition_lab import (
     LAB_SR,
     LabError,
@@ -1358,3 +1358,10 @@ async def stream_online_library_endpoint(
             "X-MixFlow-Source": f"{provider}:{track_id}",
         },
     )
+
+
+@app.post("/v1/system/unload-gpu")
+async def unload_gpu_endpoint() -> dict[str, object]:
+    """Décharge immédiatement le worker Demucs persistant et libère la VRAM CUDA."""
+    unloaded = await run_in_threadpool(unload_stems_worker)
+    return {"status": "ok", "unloaded": bool(unloaded)}

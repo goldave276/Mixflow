@@ -25,7 +25,7 @@ from app.self_play import (
     search_best_transition,
 )
 from app.stems import STEM_NAMES, StemUnavailable, separate_window
-from app.transition_lab import LAB_SR, LabError, prepare_pair
+from app.transition_lab import LAB_SR, LabError, apply_cross_gain_to_stems, prepare_pair
 
 DEFAULT_FOLDER = Path.home() / "Downloads" / "Telegram Desktop"
 DUEL_DIR = settings.previews_dir.parent / "prototypes" / "duels" / "current"
@@ -60,7 +60,7 @@ def main() -> int:
         if not path_a.is_file() or not path_b.is_file():
             continue
         try:
-            pair = prepare_pair(path_a, path_b, bars=args.bars)
+            pair = prepare_pair(path_a, path_b, bars=args.bars, apply_cross_gain=False)
             chosen = (path_a, path_b)
             break
         except LabError:
@@ -77,10 +77,11 @@ def main() -> int:
         print(f"Stems indisponibles : {error}")
         return 2
 
+    gained_a, gained_b = apply_cross_gain_to_stems(raw_a, raw_b, pair)
     stems_a: dict[str, object] = {}
     stems_b: dict[str, object] = {}
     for name in STEM_NAMES:
-        stems_a[name], stems_b[name] = pair.place(raw_a[name], pair.stretch_b(raw_b[name]))
+        stems_a[name], stems_b[name] = pair.place(gained_a[name], pair.stretch_b(gained_b[name]))
 
     critic = _load_critic()
     taste = BradleyTerryTasteModel.load()

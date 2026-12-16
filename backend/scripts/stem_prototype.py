@@ -24,7 +24,14 @@ from app.config import settings
 from app.critic import CriticProfile, TransitionCritic
 from app.stem_mix import baseline_vocal_overlap, mix_stems, plan_stem_transition
 from app.stems import STEM_NAMES, StemUnavailable, separate_window
-from app.transition_lab import LAB_SR, LabError, mix_baseline, prepare_pair
+from app.transition_lab import (
+    LAB_SR,
+    LabError,
+    apply_cross_gain_to_pair,
+    apply_cross_gain_to_stems,
+    mix_baseline,
+    prepare_pair,
+)
 
 DEFAULT_FOLDER = Path.home() / "Downloads" / "Telegram Desktop"
 CANDIDATES = (
@@ -63,7 +70,7 @@ def main() -> int:
         if not path_a.is_file() or not path_b.is_file():
             continue
         try:
-            pair = prepare_pair(path_a, path_b, bars=args.bars)
+            pair = prepare_pair(path_a, path_b, bars=args.bars, apply_cross_gain=False)
         except LabError as error:
             print(f"Paire écartée ({path_a.stem} -> {path_b.stem}): {error}")
             continue
@@ -83,16 +90,17 @@ def main() -> int:
         return 2
     print(f"  séparation Demucs (2 fenêtres) : {time.perf_counter() - started:.1f}s")
 
+    gained_a, gained_b = apply_cross_gain_to_stems(raw_a, raw_b, pair)
     timeline_a: dict[str, object] = {}
     timeline_b: dict[str, object] = {}
     for name in STEM_NAMES:
-        timeline_a[name], timeline_b[name] = pair.place(raw_a[name], pair.stretch_b(raw_b[name]))
+        timeline_a[name], timeline_b[name] = pair.place(gained_a[name], pair.stretch_b(gained_b[name]))
     stems_a = {name: timeline_a[name] for name in STEM_NAMES}  # type: ignore[misc]
     stems_b = {name: timeline_b[name] for name in STEM_NAMES}  # type: ignore[misc]
 
     plan = plan_stem_transition(pair, stems_a, stems_b)  # type: ignore[arg-type]
     stem_mix = mix_stems(stems_a, stems_b, plan)  # type: ignore[arg-type]
-    baseline = mix_baseline(pair)
+    baseline = mix_baseline(apply_cross_gain_to_pair(pair))
     base_overlap = baseline_vocal_overlap(pair, stems_a, stems_b)  # type: ignore[arg-type]
 
     critic = _critic()

@@ -36,23 +36,34 @@ def main() -> int:
             req = json.loads(line)
             wav_path = Path(req["wav"])
             out_dir = Path(req["out"])
+            shifts = max(0, int(req.get("shifts", 0)))
+            use_fp16 = bool(req.get("fp16", True)) and device == "cuda"
             out_dir.mkdir(parents=True, exist_ok=True)
 
             audio, sr = sf.read(wav_path, dtype="float32", always_2d=True)
-            tensor = torch.from_numpy(audio.T).unsqueeze(0).to(device)
-            with torch.no_grad():
+            tensor = torch.from_numpy(np.ascontiguousarray(audio.T)).unsqueeze(0).to(device)
+            with torch.inference_mode(), torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_fp16):
                 separated = apply_model(
                     model,
                     tensor,
                     device=device,
-                    shifts=1,
+                    shifts=shifts,
                     split=True,
                     overlap=0.25,
                     progress=False,
                 )[0]
-            separated_np = separated.cpu().numpy()
+            separated_np = separated.float().cpu().numpy()
+            del tensor, separated
+            if device == "cuda":
+                torch.cuda.empty_cache()
             for idx, name in enumerate(sources):
-                sf.write(out_dir / f"{name}.wav", separated_np[idx].T, sr, subtype="FLOAT")
+                sf.write(
+                    out_dir / f"{name}.flac",
+                    separated_np[idx].T,
+                    sr,
+                    format="FLAC",
+                    subtype="PCM_24",
+                )
 
             sys.stdout.write(json.dumps({"ok": True}) + "\n")
         except Exception as error:  # noqa: BLE001

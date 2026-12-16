@@ -31,7 +31,7 @@ from app.self_play import (
 )
 from app.stem_mix import StemAction
 from app.stems import STEM_NAMES, StemUnavailable, separate_window
-from app.transition_lab import LabError, prepare_pair
+from app.transition_lab import LabError, apply_cross_gain_to_stems, prepare_pair
 
 
 def _load_critic(strict_factor: float = 1.0) -> TransitionCritic:
@@ -135,7 +135,7 @@ def main() -> int:
         if label in known_labels:
             continue
         try:
-            pair = prepare_pair(path_a, path_b, bars=args.bars)
+            pair = prepare_pair(path_a, path_b, bars=args.bars, apply_cross_gain=False)
         except (LabError, OSError, ValueError):
             continue
 
@@ -147,10 +147,11 @@ def main() -> int:
             print(f"Arrêt : {error}", flush=True)
             return 2
 
+        gained_a, gained_b = apply_cross_gain_to_stems(raw_a, raw_b, pair)
         stems_a: dict[str, object] = {}
         stems_b: dict[str, object] = {}
         for name in STEM_NAMES:
-            stems_a[name], stems_b[name] = pair.place(raw_a[name], pair.stretch_b(raw_b[name]))
+            stems_a[name], stems_b[name] = pair.place(gained_a[name], pair.stretch_b(gained_b[name]))
 
         pair_features = extract_pair_features(pair, stems_a, stems_b)  # type: ignore[arg-type]
         baseline = evaluate_candidate(
