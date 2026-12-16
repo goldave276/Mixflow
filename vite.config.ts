@@ -7,6 +7,9 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5173,
     strictPort: true,
+    watch: {
+      ignored: ['**/backend/**', '**/.venv*/**', '**/.cache/**', '**/data/**'],
+    },
   },
   preview: {
     host: '127.0.0.1',

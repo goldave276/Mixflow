@@ -1,4 +1,4 @@
-param(
+﻿param(
   [int]$Port = 18080,
   [string]$FrontendOrigin = '*'
 )
@@ -16,6 +16,10 @@ if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
   throw 'FFmpeg est requis pour analyser et rendre les previews audio. Ajoute ffmpeg au PATH puis relance.'
 }
 
+$env:OMP_NUM_THREADS = if ($env:OMP_NUM_THREADS) { $env:OMP_NUM_THREADS } else { '4' }
+$env:MKL_NUM_THREADS = if ($env:MKL_NUM_THREADS) { $env:MKL_NUM_THREADS } else { '4' }
+$env:OPENBLAS_NUM_THREADS = if ($env:OPENBLAS_NUM_THREADS) { $env:OPENBLAS_NUM_THREADS } else { '4' }
+$env:NUMEXPR_MAX_THREADS = if ($env:NUMEXPR_MAX_THREADS) { $env:NUMEXPR_MAX_THREADS } else { '4' }
 $env:MIXFLOW_ENABLE_CLAP = '0'
 $env:MIXFLOW_ALLOWED_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,$FrontendOrigin"
 

@@ -1,4 +1,4 @@
-param(
+﻿param(
   [string]$Time = "02:00",
   [int]$Pairs = 50,
   [int]$Candidates = 12,
@@ -29,10 +29,10 @@ $Action = New-ScheduledTaskAction `
 
 $Trigger = New-ScheduledTaskTrigger -Daily -At $Time
 $Settings = New-ScheduledTaskSettingsSet `
-  -AllowStartIfOnBatteries `
-  -DontStopIfGoingOnBatteries `
+  -DisallowStartIfOnBatteries `
+  -StopIfGoingOnBatteries `
   -StartWhenAvailable `
-  -ExecutionTimeLimit (New-TimeSpan -Hours 2)
+  -ExecutionTimeLimit (New-TimeSpan -Hours 1)
 
 Register-ScheduledTask `
   -TaskName $TaskName `

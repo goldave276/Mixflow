@@ -11,6 +11,7 @@ const backendRoot = path.join(repoRoot, 'backend');
 function parseCliArgs(argv) {
   let port = process.env.PORT || '18080';
   let frontendOrigin = process.env.FRONTEND_ORIGIN || '';
+  let devMode = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if ((arg === '--port' || arg === '-p') && argv[i + 1]) {
@@ -23,9 +24,11 @@ function parseCliArgs(argv) {
       i += 1;
     } else if (arg.startsWith('--origin=')) {
       frontendOrigin = arg.slice('--origin='.length);
+    } else if (arg === '--dev') {
+      devMode = true;
     }
   }
-  return { port, frontendOrigin };
+  return { port, frontendOrigin, devMode };
 }
 
 function commandExists(cmd, args = ['--version']) {
@@ -71,7 +74,7 @@ function resolvePythonExecutable() {
 }
 
 function main() {
-  const { port, frontendOrigin } = parseCliArgs(process.argv.slice(2));
+  const { port, frontendOrigin, devMode } = parseCliArgs(process.argv.slice(2));
   const pythonExe = resolvePythonExecutable();
 
   if (!commandExists('ffmpeg', ['-version'])) {
@@ -97,6 +100,10 @@ function main() {
 
   const childEnv = {
     ...process.env,
+    OMP_NUM_THREADS: process.env.OMP_NUM_THREADS || '4',
+    MKL_NUM_THREADS: process.env.MKL_NUM_THREADS || '4',
+    OPENBLAS_NUM_THREADS: process.env.OPENBLAS_NUM_THREADS || '4',
+    NUMEXPR_MAX_THREADS: process.env.NUMEXPR_MAX_THREADS || '4',
     MIXFLOW_ENABLE_CLAP: process.env.MIXFLOW_ENABLE_CLAP || '0',
     MIXFLOW_ALLOWED_ORIGINS: [...mergedOrigins].join(','),
   };
@@ -107,12 +114,30 @@ function main() {
   console.log(`Python  : ${pythonExe}`);
   console.log(`API     : http://127.0.0.1:${port}`);
   console.log(`Health  : http://127.0.0.1:${port}/health`);
+  console.log(`Reload  : ${devMode ? 'activé (--dev)' : 'désactivé'}`);
   console.log('Arrêt   : Ctrl+C');
   console.log('');
 
+  const uvicornArgs = [
+    '-m',
+    'uvicorn',
+    'app.main:app',
+    '--app-dir',
+    'backend',
+    '--host',
+    '127.0.0.1',
+    '--port',
+    String(port),
+    '--workers',
+    '1',
+  ];
+  if (devMode) {
+    uvicornArgs.push('--reload', '--reload-dir', 'backend/app');
+  }
+
   const child = spawn(
     pythonExe,
-    ['-m', 'uvicorn', 'app.main:app', '--app-dir', 'backend', '--host', '127.0.0.1', '--port', String(port), '--workers', '1', '--reload', '--reload-dir', 'backend/app'],
+    uvicornArgs,
     {
       cwd: repoRoot,
       env: childEnv,
