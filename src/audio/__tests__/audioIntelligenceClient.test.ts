@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   AudioIntelligenceClient,
   AudioIntelligenceError,
+  DUEL_ARCHETYPE_LABELS,
+  DUEL_REASON_TAGS,
   MAX_WAV_REPAIR_BYTES,
 } from '../ai/audioIntelligenceClient';
 
@@ -392,5 +394,76 @@ describe('AudioIntelligenceClient', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('génère un duel avec archetype_a/archetype_b et soumet reason_tags + archétypes au vote', async () => {
+    expect(DUEL_REASON_TAGS).toHaveLength(9);
+    expect(DUEL_ARCHETYPE_LABELS.filter_echo_out).toBe('Filter Echo Out');
+
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/v1/duels/generate')) {
+        return new Response(
+          JSON.stringify({
+            duel_id: 'duel-42',
+            pair: 'A.mp3 -> B.mp3',
+            mode: 'stems',
+            archetype_a: 'filter_echo_out',
+            archetype_b: 'loop_riser',
+            bars: 8,
+            duration_sec: 16,
+            risk: 50,
+            preview_a_url: '/v1/previews/a',
+            preview_b_url: '/v1/previews/b',
+            score_a: 0.81,
+            score_b: 0.77,
+            vocal_overlap_a: 0.05,
+            vocal_overlap_b: 0.12,
+            features_a: [1, 2],
+            features_b: [3, 4],
+          }),
+          { status: 200 }
+        );
+      }
+      expect(url).toBe('http://127.0.0.1:18080/v1/duels/vote');
+      expect(JSON.parse(String(init?.body))).toEqual({
+        pair: 'A.mp3 -> B.mp3',
+        duel_id: 'duel-42',
+        archetype_a: 'filter_echo_out',
+        archetype_b: 'loop_riser',
+        features_a: [1, 2],
+        features_b: [3, 4],
+        winner: 'a',
+        rating: 8,
+        comment: 'Transition très propre',
+        reason_tags: ['relais_reussi', 'entree_trop_longue'],
+      });
+      return new Response(
+        JSON.stringify({
+          taste_ready: true,
+          duel_count: 12,
+          policy_ready: false,
+          experience_count: 12,
+          stems_available: true,
+        }),
+        { status: 200 }
+      );
+    });
+
+    const client = new AudioIntelligenceClient('http://127.0.0.1:18080', fetchMock);
+    const duel = await client.generateDuel(new Blob(['a']), new Blob(['b']));
+    expect(duel.archetypeA).toBe('filter_echo_out');
+    expect(duel.archetypeB).toBe('loop_riser');
+    expect(duel.previewAUrl).toBe('http://127.0.0.1:18080/v1/previews/a');
+
+    const status = await client.voteDuel(
+      duel,
+      'a',
+      8,
+      'Transition très propre',
+      ['relais_reussi', 'entree_trop_longue']
+    );
+    expect(status.duelCount).toBe(12);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

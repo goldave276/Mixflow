@@ -93,10 +93,36 @@ export interface DuelStatus {
   readonly stemsAvailable: boolean;
 }
 
+export const DUEL_REASON_TAGS = [
+  { id: 'entree_trop_longue', label: 'Entrée trop longue' },
+  { id: 'voix_decalee', label: 'Voix décalée' },
+  { id: 'drums_decales', label: 'Drums décalés' },
+  { id: 'basses_empilees', label: 'Basses empilées' },
+  { id: 'trop_de_superposition', label: 'Trop de superposition' },
+  { id: 'coupe_brutale', label: 'Coupe brutale' },
+  { id: 'artefacts_stems', label: 'Artefacts stems' },
+  { id: 'juste_un_crossfade', label: 'Juste un crossfade' },
+  { id: 'relais_reussi', label: 'Relais réussi' },
+] as const;
+
+export type DuelReasonTag = (typeof DUEL_REASON_TAGS)[number]['id'];
+
+export const DUEL_ARCHETYPE_LABELS: Readonly<Record<string, string>> = {
+  bass_swap: 'Bass Swap',
+  drum_relay: 'Drum Relay',
+  filter_echo_out: 'Filter Echo Out',
+  loop_riser: 'Loop Riser',
+  break_cut: 'Break Cut',
+  stereo_bass_swap: 'Stéréo Bass Swap',
+  stereo_crossfade: 'Stéréo Crossfade',
+};
+
 export interface DuelPair {
   readonly duelId: string;
   readonly pair: string;
   readonly mode: 'stems' | 'stereo';
+  readonly archetypeA: string;
+  readonly archetypeB: string;
   readonly bars: number;
   readonly durationSec: number;
   readonly risk: number;
@@ -743,6 +769,14 @@ export class AudioIntelligenceClient {
           duelId: requiredString(value.duel_id, 'duel_id'),
           pair: requiredString(value.pair, 'pair'),
           mode: value.mode === 'stems' ? 'stems' : 'stereo',
+          archetypeA:
+            typeof value.archetype_a === 'string' && value.archetype_a
+              ? value.archetype_a
+              : 'bass_swap',
+          archetypeB:
+            typeof value.archetype_b === 'string' && value.archetype_b
+              ? value.archetype_b
+              : 'drum_relay',
           bars: requiredNumber(value.bars, 'bars'),
           durationSec: requiredNumber(value.duration_sec, 'duration_sec'),
           risk: requiredNumber(value.risk, 'risk'),
@@ -786,6 +820,7 @@ export class AudioIntelligenceClient {
     winner: 'a' | 'b' | 'tie' | 'neither',
     rating = 5,
     comment = '',
+    reasonTags: readonly DuelReasonTag[] = [],
     signal?: AbortSignal
   ): Promise<DuelStatus> {
     const response = await this.fetchImpl(`${this.baseUrl}/v1/duels/vote`, {
@@ -794,11 +829,14 @@ export class AudioIntelligenceClient {
       body: JSON.stringify({
         pair: duel.pair,
         duel_id: duel.duelId,
+        archetype_a: duel.archetypeA,
+        archetype_b: duel.archetypeB,
         features_a: duel.featuresA,
         features_b: duel.featuresB,
         winner,
         rating: Math.max(1, Math.min(10, Math.round(rating))),
         comment: comment.slice(0, 4000),
+        reason_tags: [...reasonTags],
       }),
       signal,
     });

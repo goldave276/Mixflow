@@ -4,6 +4,7 @@ import {
   AudioIntelligenceClient,
   type AudioIntelligencePreview,
   type DuelPair,
+  type DuelReasonTag,
   type DuelStatus,
 } from './audio/ai/audioIntelligenceClient';
 import {
@@ -126,6 +127,27 @@ function setLruPrewarmedBridge(
   cache.set(key, value);
 }
 
+function resolveDuelPairEntries(
+  queueEntries: readonly QueueEntry[],
+  currentIndex: number,
+  nextIndex: number,
+  offset: number
+): readonly [QueueEntry, QueueEntry] | null {
+  if (queueEntries.length < 2) return null;
+  if (offset === 0 && currentIndex >= 0 && nextIndex >= 0 && currentIndex !== nextIndex) {
+    const first = queueEntries[currentIndex];
+    const second = queueEntries[nextIndex];
+    if (first && second) return [first, second];
+  }
+  const baseIndex = currentIndex >= 0 ? currentIndex : 0;
+  const idxA = ((baseIndex + offset) % queueEntries.length + queueEntries.length) % queueEntries.length;
+  const idxB = (idxA + 1) % queueEntries.length;
+  if (idxA === idxB) return null;
+  const entryA = queueEntries[idxA];
+  const entryB = queueEntries[idxB];
+  return entryA && entryB ? [entryA, entryB] : null;
+}
+
 function createUniqueId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `${prefix}_${crypto.randomUUID()}`;
@@ -218,8 +240,17 @@ export function App() {
   const [stemsPrepReason, setStemsPrepReason] = useState<string | null>(null);
   const [activeDuel, setActiveDuel] = useState<DuelPair | null>(null);
   const [duelStatus, setDuelStatus] = useState<DuelStatus | null>(null);
+  const [duelRating, setDuelRating] = useState<number>(5);
+  const [duelComment, setDuelComment] = useState<string>('');
+  const [duelReasonTags, setDuelReasonTags] = useState<readonly DuelReasonTag[]>([]);
+  const [duelPrefetchState, setDuelPrefetchState] = useState<'idle' | 'prefetching' | 'ready'>('idle');
   const [isGeneratingDuel, setIsGeneratingDuel] = useState(false);
   const [isVotingDuel, setIsVotingDuel] = useState(false);
+  const duelPairOffsetRef = useRef<number>(0);
+  const prefetchedDuelRef = useRef<{ readonly duel: DuelPair; readonly offset: number } | null>(null);
+  const nextDuelControllerRef = useRef<AbortController | null>(null);
+  const generateDuelControllerRef = useRef<AbortController | null>(null);
+  const isVotingDuelRef = useRef<boolean>(false);
   const [riotStatus, setRiotStatus] = useState<RiotDjStatus | null>(null);
   const [riotBridgeEnabled, setRiotBridgeEnabled] = useState<boolean>(true);
   const [riotLiveConnected, setRiotLiveConnected] = useState<boolean>(false);
@@ -658,74 +689,255 @@ export function App() {
     void saveAutoMixConfig(next);
   };
 
-  const handleGenerateDuel = useCallback(async () => {
-    const currentEntry =
-      engineState.currentIndex >= 0 ? queueEntries[engineState.currentIndex] : undefined;
-    const nextEntry =
-      engineState.nextIndex >= 0 ? queueEntries[engineState.nextIndex] : undefined;
-    if (!currentEntry || !nextEntry) {
-      setGlobalError('Charge deux morceaux dans la playlist pour lancer un duel A/B.');
+  useEffect(() => {
+    setDuelRating(5);
+    setDuelComment('');
+    setDuelReasonTags([]);
+  }, [activeDuel?.duelId]);
+
+  useEffect(() => {
+    return () => {
+      nextDuelControllerRef.current?.abort();
+      nextDuelControllerRef.current = null;
+      setDuelPrefetchState('idle');
+    };
+  }, [activeDuel?.duelId]);
+
+  const handleToggleDuelReasonTag = useCallback((tag: DuelReasonTag) => {
+    setDuelReasonTags((prev) =>
+      prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag]
+    );
+  }, []);
+
+  const handleCloseDuel = useCallback(() => {
+    generateDuelControllerRef.current?.abort();
+    generateDuelControllerRef.current = null;
+    nextDuelControllerRef.current?.abort();
+    nextDuelControllerRef.current = null;
+    prefetchedDuelRef.current = null;
+    duelPairOffsetRef.current = 0;
+    setIsGeneratingDuel(false);
+    setDuelPrefetchState('idle');
+    setActiveDuel(null);
+  }, []);
+
+  const handleGenerateDuel = useCallback(
+    async (offsetOverride = 0) => {
+      const pair = resolveDuelPairEntries(
+        queueEntries,
+        engineState.currentIndex,
+        engineState.nextIndex,
+        offsetOverride
+      );
+      if (!pair) {
+        setGlobalError('Charge deux morceaux dans la playlist pour lancer un duel A/B.');
+        return;
+      }
+
+      const [entryA, entryB] = pair;
+      generateDuelControllerRef.current?.abort();
+      const controller = new AbortController();
+      generateDuelControllerRef.current = controller;
+      nextDuelControllerRef.current?.abort();
+      nextDuelControllerRef.current = null;
+      prefetchedDuelRef.current = null;
+      duelPairOffsetRef.current = offsetOverride;
+      setDuelPrefetchState('idle');
+      setIsGeneratingDuel(true);
+      setActiveDuel(null);
+      setGlobalError(null);
+      try {
+        const [blobA, blobB] = await Promise.all([
+          readAudioBlob(entryA.asset.opfsPath),
+          readAudioBlob(entryB.asset.opfsPath),
+        ]);
+        if (controller.signal.aborted) return;
+        if (!blobA || !blobB) {
+          throw new Error('Les fichiers audio locaux ne sont plus disponibles.');
+        }
+        const duel = await audioIntelligenceClient.generateDuel(blobA, blobB, {
+          fileNameA: entryA.asset.fileName,
+          fileNameB: entryB.asset.fileName,
+          minBars: 2,
+          maxBars: 64,
+          risk: config.transitionRisk,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        setActiveDuel(duel);
+      } catch (error) {
+        if (
+          controller.signal.aborted ||
+          (error instanceof DOMException && error.name === 'AbortError') ||
+          (error instanceof Error && error.name === 'AbortError')
+        ) {
+          return;
+        }
+        setGlobalError(
+          error instanceof Error
+            ? `Duel A/B indisponible : ${error.message}`
+            : 'Duel A/B indisponible.'
+        );
+      } finally {
+        if (generateDuelControllerRef.current === controller) {
+          generateDuelControllerRef.current = null;
+          setIsGeneratingDuel(false);
+        }
+      }
+    },
+    [
+      audioIntelligenceClient,
+      config.transitionRisk,
+      engineState.currentIndex,
+      engineState.nextIndex,
+      queueEntries,
+    ]
+  );
+
+  const handleNextDuel = useCallback(async () => {
+    const prefetched = prefetchedDuelRef.current;
+    if (prefetched) {
+      prefetchedDuelRef.current = null;
+      duelPairOffsetRef.current = prefetched.offset;
+      setDuelPrefetchState('idle');
+      setGlobalError(null);
+      setActiveDuel(prefetched.duel);
+      return;
+    }
+    await handleGenerateDuel(duelPairOffsetRef.current + 1);
+  }, [handleGenerateDuel]);
+
+  useEffect(() => {
+    if (!activeDuel) return;
+    if (stemsPrepState === 'preparing') {
+      if (nextDuelControllerRef.current) {
+        nextDuelControllerRef.current.abort();
+        nextDuelControllerRef.current = null;
+        setDuelPrefetchState('idle');
+      }
+      return;
+    }
+    if (prefetchedDuelRef.current !== null || nextDuelControllerRef.current !== null) {
       return;
     }
 
-    setIsGeneratingDuel(true);
-    setActiveDuel(null);
-    setGlobalError(null);
-    try {
-      const [blobA, blobB] = await Promise.all([
-        readAudioBlob(currentEntry.asset.opfsPath),
-        readAudioBlob(nextEntry.asset.opfsPath),
-      ]);
-      if (!blobA || !blobB) {
-        throw new Error('Les fichiers audio locaux ne sont plus disponibles.');
-      }
-      const duel = await audioIntelligenceClient.generateDuel(blobA, blobB, {
-        fileNameA: currentEntry.asset.fileName,
-        fileNameB: nextEntry.asset.fileName,
-        minBars: 2,
-        maxBars: 64,
-        risk: config.transitionRisk,
+    const nextOffset = duelPairOffsetRef.current + 1;
+    const nextPair = resolveDuelPairEntries(
+      queueEntries,
+      engineState.currentIndex,
+      engineState.nextIndex,
+      nextOffset
+    );
+    if (!nextPair) return;
+
+    const [entryA, entryB] = nextPair;
+    const controller = new AbortController();
+    nextDuelControllerRef.current = controller;
+    setDuelPrefetchState('prefetching');
+
+    void Promise.all([
+      readAudioBlob(entryA.asset.opfsPath),
+      readAudioBlob(entryB.asset.opfsPath),
+    ])
+      .then(([blobA, blobB]) => {
+        if (controller.signal.aborted || !blobA || !blobB) return null;
+        return audioIntelligenceClient.generateDuel(blobA, blobB, {
+          fileNameA: entryA.asset.fileName,
+          fileNameB: entryB.asset.fileName,
+          minBars: 2,
+          maxBars: 64,
+          risk: config.transitionRisk,
+          signal: controller.signal,
+        });
+      })
+      .then((duel) => {
+        if (controller.signal.aborted) return;
+        nextDuelControllerRef.current = null;
+        if (duel) {
+          prefetchedDuelRef.current = { duel, offset: nextOffset };
+          setDuelPrefetchState('ready');
+        } else {
+          setDuelPrefetchState('idle');
+        }
+      })
+      .catch(() => {
+        if (nextDuelControllerRef.current === controller) {
+          nextDuelControllerRef.current = null;
+        }
+        if (!controller.signal.aborted) {
+          setDuelPrefetchState('idle');
+        }
       });
-      setActiveDuel(duel);
-    } catch (error) {
-      setGlobalError(
-        error instanceof Error
-          ? `Duel A/B indisponible : ${error.message}`
-          : 'Duel A/B indisponible.'
-      );
-    } finally {
-      setIsGeneratingDuel(false);
-    }
   }, [
+    activeDuel,
     audioIntelligenceClient,
     config.transitionRisk,
     engineState.currentIndex,
     engineState.nextIndex,
     queueEntries,
+    stemsPrepState,
   ]);
 
   const handleVoteDuel = useCallback(
-    async (winner: 'a' | 'b' | 'tie' | 'neither', rating: number, comment: string) => {
-      if (!activeDuel) return;
+    async (
+      winner: 'a' | 'b' | 'tie' | 'neither',
+      rating: number,
+      comment: string,
+      reasonTags: readonly DuelReasonTag[] = []
+    ) => {
+      if (!activeDuel || isVotingDuelRef.current) return;
+      isVotingDuelRef.current = true;
       setIsVotingDuel(true);
       setGlobalError(null);
       try {
-        const status = await audioIntelligenceClient.voteDuel(activeDuel, winner, rating, comment);
+        const status = await audioIntelligenceClient.voteDuel(
+          activeDuel,
+          winner,
+          rating,
+          comment,
+          reasonTags
+        );
         setDuelStatus(status);
-        setActiveDuel(null);
-        if (winner === 'neither') {
-          void handleGenerateDuel();
+        const prefetched = prefetchedDuelRef.current;
+        if (prefetched) {
+          prefetchedDuelRef.current = null;
+          duelPairOffsetRef.current = prefetched.offset;
+          setDuelPrefetchState('idle');
+          setActiveDuel(prefetched.duel);
+        } else {
+          setActiveDuel(null);
+          if (winner === 'neither') {
+            void handleGenerateDuel(duelPairOffsetRef.current + 1);
+          }
         }
       } catch (error) {
         setGlobalError(
           error instanceof Error ? `Vote duel refusé : ${error.message}` : 'Vote duel refusé.'
         );
       } finally {
+        isVotingDuelRef.current = false;
         setIsVotingDuel(false);
       }
     },
     [activeDuel, audioIntelligenceClient, handleGenerateDuel]
   );
+
+  const duelShortcutContextRef = useRef({
+    activeDuel,
+    isVotingDuel,
+    duelRating,
+    duelComment,
+    duelReasonTags,
+    handleVoteDuel,
+  });
+  duelShortcutContextRef.current = {
+    activeDuel,
+    isVotingDuel,
+    duelRating,
+    duelComment,
+    duelReasonTags,
+    handleVoteDuel,
+  };
 
   const applySmartOrder = useCallback(
     (playlist: MixPlaylist, assetList: readonly LocalAudioAsset[]) => {
@@ -1122,6 +1334,7 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
+      const duelCtx = duelShortcutContextRef.current;
       const action = resolveKeyboardShortcut({
         key: event.key,
         code: event.code,
@@ -1130,6 +1343,9 @@ export function App() {
         altKey: event.altKey,
         shiftKey: event.shiftKey,
         repeat: event.repeat,
+        duelActive: Boolean(
+          duelCtx.activeDuel && !duelCtx.isVotingDuel && !isVotingDuelRef.current
+        ),
         targetTagName: target?.tagName ?? null,
         targetIsEditable: Boolean(target?.isContentEditable),
       });
@@ -1167,6 +1383,14 @@ export function App() {
           handleVolumeChange(nextVolume);
           break;
         }
+        case 'voteDuel':
+          void duelCtx.handleVoteDuel(
+            action.winner,
+            duelCtx.duelRating,
+            duelCtx.duelComment,
+            duelCtx.duelReasonTags
+          );
+          break;
       }
     };
 
@@ -1753,11 +1977,20 @@ export function App() {
           stemsPrepState={stemsPrepState}
           stemsPrepReason={stemsPrepReason}
           onGenerateDuel={() => void handleGenerateDuel()}
-          onVoteDuel={(winner, rating, comment) =>
-            void handleVoteDuel(winner, rating, comment)
+          onNextDuel={() => void handleNextDuel()}
+          onCloseDuel={handleCloseDuel}
+          onVoteDuel={(winner, rating, comment, reasonTags) =>
+            void handleVoteDuel(winner, rating, comment, reasonTags)
           }
           activeDuel={activeDuel}
           duelStatus={duelStatus}
+          duelRating={duelRating}
+          duelComment={duelComment}
+          duelReasonTags={duelReasonTags}
+          onDuelRatingChange={setDuelRating}
+          onDuelCommentChange={setDuelComment}
+          onToggleDuelReasonTag={handleToggleDuelReasonTag}
+          duelPrefetchState={duelPrefetchState}
           isGeneratingDuel={isGeneratingDuel}
           isVotingDuel={isVotingDuel}
           onSeek={(t) => engine.seekActive(t)}

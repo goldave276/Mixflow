@@ -1,22 +1,23 @@
 # MixFlow — progression
 
-Dernier audit : **16/12/2026 (Jalons M0 & M1 — Cahier des Charges v1.5)**
+Dernier audit : **16/12/2026 (Jalons M0, M1, M1b & M2 Code — Cahier des Charges v1.5)**
 
 ## Résumé
 
-MixFlow PWA (`mixflow-pwa v1.0.0`) est un lecteur audio offline-first à double deck Web Audio, analyse MIR Worker (`11 025 Hz`), séparation de stems CUDA (`htdemucs` via `backend/.venv-stems`), politique PyTorch/NumPy (`StemPolicyNet` 12 actions), critique DSP (`TransitionCritic`), préférence par paires (`BradleyTerryTasteModel`) et mémoire de gestes (`DuelGestureMemory`).
+MixFlow PWA (`mixflow-pwa v1.0.0`) est un lecteur audio offline-first à double deck Web Audio, analyse MIR Worker (`11 025 Hz` natif), séparation de stems CUDA FP16 (`htdemucs` FLAC 24-bit via `backend/.venv-stems`), politique NumPy pure (`StemPolicyNet` 12 actions sans `torch` au boot), critique DSP (`TransitionCritic` + `other_clash_db` / `hf_artefact_ratio`), 5 archétypes DJ discrets avec crossover Linkwitz-Riley `140 Hz`, préférence par paires (`BradleyTerryTasteModel`) et mémoire de gestes (`DuelGestureMemory`).
 
-Les phases **1 à 10, 11 (A/B), 12A et 12C** sont implémentées (12B partielle avant M3). Les jalons **M0** (migration NVMe `D:\`, purge caches `C:\`, plafonnement 4 threads, exclusion watcher Vite, sécurité batterie) et **M1** (stabilisation du diff en cours, verrou unique `ENGINE_SEMAPHORE(1)`, correctifs `main.py` / `transition_lab.py`, fermeture faille Critic `0.42`, garde-fou `21D` et durcissements QA/Sécurité) sont validés et poussés.
+Les jalons **M0** (`257cba8`), **M1** (`7180c42`), **M1b** (`0127524`, `580fcaa`, `1d4c75e`, `c45a32b`) et tout le socle code/tests/UI de **M2** sont validés et poussés sur `origin/main`. Prochaines étapes : campagne d'écoutes humaines A/B sur les 2 bancs disjoints (`20 + 30`), puis **M3** (découpage client ±12 s, LUFS `-14`, Worker GPU cloud) & **M4** (radar structurel appris + ONNX).
 
 ## Vérifications effectuées
 
 | Vérification | Résultat |
 | --- | --- |
 | `npm run typecheck` | OK (`0` erreur TypeScript strict) |
-| `npm test` | OK — **15 fichiers, 84 tests** (`3.01 s`) |
-| `npm run build` | OK — bundle production **`383.85 kB` / `115.96 kB` gzip** (`1.22 s`) |
-| Backend Python (`unittest`, `MIXFLOW_SLOW=1`) | OK — **63 tests** (`141.98 s`) |
-| Git | Socle M0 (`257cba8`) + M1 stabilisé et poussé sur `origin/main` |
+| `npm test` | OK — **15 fichiers, 89 tests** (`2.57 s`) |
+| `npm run build` | OK — bundle production **`389.97 kB` / `117.87 kB` gzip** (`1.19 s`) |
+| Backend Python rapide (`unittest`, sans `MIXFLOW_SLOW`) | OK — **86 tests** (`70` exécutés, `16` lents ignorés) en **`13.40 s`** |
+| Backend Python complet (`unittest`, `MIXFLOW_SLOW=1`) | OK — **86 tests / 86** (`77.28 s`) |
+| Git | `M0` (`257cba8`) → `M1` (`7180c42`) → `M1b` (`0127524`..`c45a32b`) → `M2` poussés sur `origin/main` |
 
 ## État par phase
 
@@ -24,30 +25,30 @@ Les phases **1 à 10, 11 (A/B), 12A et 12C** sont implémentées (12B partielle 
 | --- | --- | --- |
 | 1. Lecteur audio | Code OK · QA partielle | Volume maître persisté `localStorage`, `stop()`, 8 formats, handoff gapless hors AutoMix (`docs/QA_GAPLESS_LIMITS.md`). Reste : QA manuelle sur fichiers corrompus réels et écoute longue. |
 | 2. Playlist | Code OK · QA manuelle | Shuffle déterministe (mulberry32), repeat `off/all/one`, réordonnancement ↑/↓, création/ajout/suppression par lot. |
-| 3. Analyse MIR | Livré & mesuré | Worker MIR `11 025 Hz` (`89–257 ms` jusqu'à 8 min), plafond `80 Mo`, JSON compacté (`-70,3 %`). Reste M1b : décodage amont natif `AudioContext({ sampleRate: 11025 })`. |
+| 3. Analyse MIR | Livré & optimisé (M1b) | Worker MIR `11 025 Hz` avec décodage natif `AudioContext({ sampleRate: 11025 })`, plafond `80 Mo`, JSON compacté (`-70,3 %`). |
 | 4. Transitions & 6. Effets DJ | Refactoré · QA ouverte | EQ 3B/LPF/HPF/Echo/Reverb câblés dans `DualDeckEngine`, pont stems Python + `applyAiTransitionActions`. Validation auditive sans clipping restante. |
 | 5. Beat matching | Livré & mesuré | PLL/playback rate, octave-folding, ±6 % (`0.00–8.97 ms` de dérive sur 12 paires + 4 E2E dans `docs/QA_BEATMATCH_DRIFT.md`). |
-| 7. DJ Brain & 11. Stems | Livré · M2 Qualité à suivre | Transitions stems adaptatives jusqu'à 64 mesures, Open-Format, Auto-ordre Camelot, lookahead `B → C`. Chantier M2 : 5 archétypes discrets, crossover `140 Hz` et 2 bancs disjoints (20+30). |
+| 7. DJ Brain & 11. Stems | Livré · M2 Code prêt | Transitions stems jusqu'à 64 mesures, Open-Format, Auto-ordre Camelot, lookahead `B → C`, 5 archétypes discrets, crossover `140 Hz`, pré-filtrage `StemPlan` Top 4–6, carrure `4/8` mesures. Reste : campagne d'écoute A/B sur les 2 bancs disjoints (`20+30`). |
 | 8. IA v1 (Legacy) | Isolé (Legacy v1) | 210 retours `transition_feedback_dataset.jsonl` (5-fold GroupKFold ROC-AUC `0.6525`, F1-bad `0.7756`), isolé du flux stems v2. |
-| 9. Optimisation & 10/12C PWA | Livré | `sw.js` v2 offline-first, import/export M3U & JSON, thème Dark OLED `#07080d`, barre mobile 3 onglets, slider `transitionRisk`, 0 issue DevTools. |
-| 12A. PyTorch & Duels A/B | Livré · M1 stabilisé | `StemPolicyNet` (12 sorties), `DuelGestureMemory`, `BradleyTerryTasteModel`, notes `/10` + commentaires, `ENGINE_SEMAPHORE(1)`, plafond Critic `0.42`, garde-fou `21D`, `pending_duels.json` thread-safe. |
+| 9. Optimisation & 10/12C PWA | Livré & optimisé (M1b) | `sw.js` v2 offline-first, import/export M3U & JSON, thème Dark OLED `#07080d`, LRU `3` ponts dans `App.tsx`, retry `422` borné à `15 Mo`, 0 issue DevTools. |
+| 12A. PyTorch & Duels A/B | Livré · M2 Qualité prêt | `StemPolicyNet` NumPy pur (`0` `torch` au boot), `BradleyTerryTasteModel`, `DuelGestureMemory` + 9 `reason_tags`, raccourcis `1/2/3/4` (AZERTY inclus) + badges archétypes + pré-rendu duel suivant. |
 | 12B. Rapidité & Cloud | Partiel (gelé avant M3) | Option Opus 128k, limiteur doux `tanh`, export ONNX opset 17 prêts ; upload fenêtre client ±12 s, LUFS `-14` et Worker GPU cloud planifiés en M3. |
-| M0 & M1 (v1.5) | **Validés & livrés** | Migration SSD NVMe `D:\projet\music`, purge `+5 Go` sur `C:\`, `OMP/MKL=4`, grille unique `analyze_pair_grid` / `build_pair_windows`, correctifs `main.py` & Critic `0.42`. Suite : M1b (perfs/RAM/FLAC) puis M2 (qualité DJ). |
+| M0, M1, M1b & M2 (v1.5) | **M0/M1/M1b livrés · M2 code livré** | NVMe `D:\`, `+5 Go` libérés sur `C:\`, pipes RAM `pcm_f32le`, worker Demucs FP16 / FLAC 24-bit / LRU `5 Go` / kill 5 min, 5 archétypes + LR4 `140 Hz`, splitter SHA-256 `20/30`. Reste : campagne d'écoute humaine M2 puis M3/M4. |
 
 ## Architecture observée
 
-- UI et orchestration : `src/App.tsx`, `src/components/`.
+- UI et orchestration : `src/App.tsx`, `src/components/`, `src/utils/keyboardShortcuts.ts`.
 - Audio temps réel : `src/audio/dualDeckEngine.ts`, `src/audio/djFx.ts`.
 - Analyse : `src/audio/audioAnalyzer.ts`, `src/audio/mirAnalyzer.worker.ts`, `src/audio/engine/mir/`.
-- DSP & IA Stems (Python) : `backend/app/main.py`, `transition_lab.py`, `stems.py`, `stem_mix.py`, `critic.py`, `self_play.py`, `stem_policy_nn.py`, `renderer.py`.
+- DSP & IA Stems (Python) : `backend/app/main.py`, `transition_lab.py`, `stems.py`, `stem_mix.py`, `critic.py`, `self_play.py`, `stem_policy_nn.py`, `renderer.py`, `duel_banks.py`.
 - Persistance : `src/storage/libraryDb.ts`, `src/storage/opfsStore.ts`.
-- Tests : `src/**/__tests__/` (84 tests) & `backend/tests/` (63 tests).
+- Tests : `src/**/__tests__/` (89 tests) & `backend/tests/` (86 tests).
 
 ## Prochaine séquence (Feuille de route v1.5)
 
-1. **M1b** : vectorisation `fit_grid` (`×80`) + `resample_poly`, pipes RAM `pcm_f32le` sans clipping 16-bit, worker Demucs FP16 / FLAC 24-bit pré-gain / kill 5 min / LRU `5 Go`, cache enveloppes vocales (`×200`), inférence NumPy pure de `StemPolicyNet` (`-550 Mo`), MIR `11 025 Hz` natif + `MIXFLOW_SLOW=1`.
-2. **M2** : 5 archétypes discrets, crossover Linkwitz-Riley `140 Hz`, pré-filtrage `StemPlan` Top 4–6 diversifié, tags UI duels + raccourcis `1/2/3/4`, archivage et 2 bancs disjoints (`20 + 30`).
-3. **M3 & M4** : découpage client ±12 s, LUFS `-14`, Worker GPU cloud & runtime ONNX.
+1. **M2 (Validation humaine)** : exécuter la campagne d'écoute sur les 2 bancs disjoints (20 calibration + 30 validation verrouillée via `backend/scripts/split_duel_banks.py`, `<= 5` `neither` sur 30).
+2. **M3 (Cloud 12B)** : découpage client ±12 s avant upload, normalisation `-14 LUFS`, compensation pré-skip Opus, file Redis + Worker GPU cloud & cache S3/R2.
+3. **M4 (Cerveau V2)** : radar structurel appris (+ C), archétype dans vecteur appris, runtime ONNX (`< 5 ms`), traçabilité licences 100 %.
 
 ## Journal
 
@@ -685,3 +686,16 @@ Les phases **1 à 10, 11 (A/B), 12A et 12C** sont implémentées (12B partielle 
   - **Fermeture faille Critic `0.65` ([critic.py](file:///D:/projet/music/backend/app/critic.py))** : abaissement du plafond `grid_evaluated == 0.0` à `0.42` et contrôle explicite `grid_evaluated == 1.0` sur ponts beatmatchés `>= 16` temps.
   - **Garde-fou `21D` & Durcissements QA/Sécurité ([schemas.py](file:///D:/projet/music/backend/app/schemas.py), [self_play.py](file:///D:/projet/music/backend/app/self_play.py), [main.py](file:///D:/projet/music/backend/app/main.py))** : validation stricte `21D` finie sur `DuelGenerateResponse`, `DuelVoteRequest`, `record_duel` et fallback stéréo (tout en conservant le padding lecture `BradleyTerryTasteModel` sur anciens JSONL), handler `RequestValidationError` retournant HTTP `422` sur `NaN`/`Infinity`, verrou `PENDING_DUELS_LOCK` + écriture atomique sur `pending_duels.json`, `except BaseException` sur `_save_upload_to_temp` et isolation du repli `8` mesures dans `_generate_duel_sync`.
 - **Vérification** : `npm run typecheck` (`0` erreur), `npm test` (**15 fichiers / 84 tests** en `3.01 s`), `npm run build` (**`115.96 kB` gzip** en `1.22 s`) et `unittest` (`MIXFLOW_SLOW=1`, **63 tests OK** en `141.98 s`).
+
+### 16/12/2026 (Jalons M1b & M2 Code) — Performance ÷4–6, Sobriété PC, 5 Archétypes & Duels Qualité DJ
+
+- **M1b (`0127524`, `580fcaa`, `1d4c75e`, `c45a32b`) — Vitesse, RAM & VRAM** :
+  - `fit_grid` vectorisé NumPy (`_coherence_batch`) et `scipy.signal.resample_poly` dans [critic.py](file:///D:/projet/music/backend/app/critic.py).
+  - `_stretch_stereo` en pipes RAM `f32le` sans fichiers disque ni clipping 16-bit dans [renderer.py](file:///D:/projet/music/backend/app/renderer.py) avec parallélisation bornée 2×2.
+  - Worker Demucs FP16 (`autocast` + `inference_mode` + `shifts=0` + FLAC 24-bit) dans [demucs_worker.py](file:///D:/projet/music/backend/scripts/demucs_worker.py), verrou `_WORKER_LOCK` complet, purge LRU `5 Go`, timer inactivité 5 min et `POST /v1/system/unload-gpu` dans [stems.py](file:///D:/projet/music/backend/app/stems.py) / [main.py](file:///D:/projet/music/backend/app/main.py).
+  - Précalcul unique des enveloppes vocales (`plan_stem_transition`, [stem_mix.py](file:///D:/projet/music/backend/app/stem_mix.py)), inférence NumPy/SciPy pure de `StemPolicyNet` sans import `torch` au boot ([stem_policy_nn.py](file:///D:/projet/music/backend/app/stem_policy_nn.py), [self_play.py](file:///D:/projet/music/backend/app/self_play.py)), MIR `11 025 Hz` natif + garde-fou retry `15 Mo` + LRU `3` ponts ([audioAnalyzer.ts](file:///D:/projet/music/src/audio/audioAnalyzer.ts), [audioIntelligenceClient.ts](file:///D:/projet/music/src/audio/ai/audioIntelligenceClient.ts), [App.tsx](file:///D:/projet/music/src/App.tsx)), et gate `MIXFLOW_SLOW=1`.
+- **M2 (Code & UI) — 5 Archétypes, Crossover 140 Hz, Pré-filtrage, Tags Duels & Bancs Disjoints** :
+  - **5 Archétypes & LR4 `140 Hz` ([stem_mix.py](file:///D:/projet/music/backend/app/stem_mix.py), [self_play.py](file:///D:/projet/music/backend/app/self_play.py))** : `bass_swap` (crossover zéro-phase LR4 `140 Hz` + coupe `a_other=0` sur transition), `drum_relay`, `filter_echo_out`, `loop_riser`, `break_cut`, invariants durs, pré-filtrage `StemPlan` Top 4–6 diversifié (`max_render=6`), 3 archétypes sobres dès `risk == 0`, libération RAM de `cand.mix` hors Top 2/sains avec garde-fou `_ensure_candidate_mix` dans [main.py](file:///D:/projet/music/backend/app/main.py).
+  - **Critic & Carrure ([critic.py](file:///D:/projet/music/backend/app/critic.py), [transition_lab.py](file:///D:/projet/music/backend/app/transition_lab.py), [calibrate_critic.py](file:///D:/projet/music/backend/scripts/calibrate_critic.py))** : axes `other_clash_db` (`300–3500 Hz` à 22,05 kHz) et `hf_artefact_ratio` (`10–16 kHz` à 44,1 kHz) ; détection carrure 4/8 mesures basse/kick dans `_find_groove_bar_entry`.
+  - **Archivage, Tags `reason_tags`, Raccourcis `1/2/3/4` & Bancs SHA-256 ([schemas.py](file:///D:/projet/music/backend/app/schemas.py), [duel_banks.py](file:///D:/projet/music/backend/app/duel_banks.py), [split_duel_banks.py](file:///D:/projet/music/backend/scripts/split_duel_banks.py), [DeckPlayer.tsx](file:///D:/projet/music/src/components/DeckPlayer.tsx), [keyboardShortcuts.ts](file:///D:/projet/music/src/utils/keyboardShortcuts.ts), [App.tsx](file:///D:/projet/music/src/App.tsx))** : archivage des 20 duels historiques dans `archive_v2_pre_archetypes.jsonl`, badges archétypes + 9 tags en 1 clic, raccourcis `1/2/3/4` (AZERTY `Digit1..4` inclus), pré-rendu fluide du duel suivant et split SHA-256 sans titre commun (`<= 20%` paire/artiste).
+- **Vérification** : `npm run typecheck` (`0` erreur), `npm test` (**15 fichiers / 89 tests** en `2.57 s`), `npm run build` (**`117.87 kB` gzip** en `1.19 s`), suite rapide Python (**86 tests** en `13.40 s`, `16` skippés) et suite complète `MIXFLOW_SLOW=1` (**86/86 tests OK** en `77.28 s`).

@@ -10,7 +10,8 @@ export type KeyboardAction =
   | { readonly type: 'next' }
   | { readonly type: 'seekDelta'; readonly deltaSec: number }
   | { readonly type: 'volumeDelta'; readonly delta: number }
-  | { readonly type: 'toggleMute' };
+  | { readonly type: 'toggleMute' }
+  | { readonly type: 'voteDuel'; readonly winner: 'a' | 'b' | 'tie' | 'neither' };
 
 export interface KeyEventLike {
   readonly key: string;
@@ -20,6 +21,7 @@ export interface KeyEventLike {
   readonly altKey?: boolean;
   readonly shiftKey?: boolean;
   readonly repeat?: boolean;
+  readonly duelActive?: boolean;
   readonly targetTagName?: string | null;
   readonly targetIsEditable?: boolean;
 }
@@ -43,6 +45,13 @@ export function resolveKeyboardShortcut(event: KeyEventLike): KeyboardAction | n
 
   const key = event.key;
   const lower = key.toLowerCase();
+
+  if (event.duelActive && !event.repeat) {
+    if (key === '1' || event.code === 'Digit1') return { type: 'voteDuel', winner: 'a' };
+    if (key === '2' || event.code === 'Digit2') return { type: 'voteDuel', winner: 'b' };
+    if (key === '3' || event.code === 'Digit3') return { type: 'voteDuel', winner: 'tie' };
+    if (key === '4' || event.code === 'Digit4') return { type: 'voteDuel', winner: 'neither' };
+  }
 
   if (key === ' ' || event.code === 'Space') {
     if (event.repeat) return null;

@@ -60,6 +60,61 @@ describe('keyboardShortcuts — resolveKeyboardShortcut', () => {
       delta: 0.05,
     });
   });
+
+  it('résout 1/2/3/4 vers voteDuel uniquement quand duelActive est true et hors champ de saisie', () => {
+    expect(resolveKeyboardShortcut({ key: '1', duelActive: false })).toBeNull();
+    expect(resolveKeyboardShortcut({ key: '2' })).toBeNull();
+
+    expect(resolveKeyboardShortcut({ key: '1', duelActive: true })).toEqual({
+      type: 'voteDuel',
+      winner: 'a',
+    });
+    expect(resolveKeyboardShortcut({ key: '2', duelActive: true })).toEqual({
+      type: 'voteDuel',
+      winner: 'b',
+    });
+    expect(resolveKeyboardShortcut({ key: '3', duelActive: true })).toEqual({
+      type: 'voteDuel',
+      winner: 'tie',
+    });
+    expect(resolveKeyboardShortcut({ key: '4', duelActive: true })).toEqual({
+      type: 'voteDuel',
+      winner: 'neither',
+    });
+
+    expect(resolveKeyboardShortcut({ key: '1', duelActive: true, repeat: true })).toBeNull();
+    expect(
+      resolveKeyboardShortcut({ key: '1', duelActive: true, targetTagName: 'TEXTAREA' })
+    ).toBeNull();
+    expect(
+      resolveKeyboardShortcut({ key: '2', duelActive: true, targetTagName: 'INPUT' })
+    ).toBeNull();
+
+    // Clavier AZERTY français : touches du haut (&, é, ", ') envoient Digit1..Digit4
+    expect(
+      resolveKeyboardShortcut({ key: '&', code: 'Digit1', duelActive: true })
+    ).toEqual({ type: 'voteDuel', winner: 'a' });
+    expect(
+      resolveKeyboardShortcut({ key: 'é', code: 'Digit2', duelActive: true })
+    ).toEqual({ type: 'voteDuel', winner: 'b' });
+    expect(
+      resolveKeyboardShortcut({ key: '"', code: 'Digit3', duelActive: true })
+    ).toEqual({ type: 'voteDuel', winner: 'tie' });
+    expect(
+      resolveKeyboardShortcut({ key: "'", code: 'Digit4', duelActive: true })
+    ).toEqual({ type: 'voteDuel', winner: 'neither' });
+    expect(
+      resolveKeyboardShortcut({ key: '&', code: 'Digit1', duelActive: false })
+    ).toBeNull();
+    expect(
+      resolveKeyboardShortcut({
+        key: '&',
+        code: 'Digit1',
+        duelActive: true,
+        targetTagName: 'TEXTAREA',
+      })
+    ).toBeNull();
+  });
 });
 
 describe('keyboardShortcuts — computeMuteToggle', () => {

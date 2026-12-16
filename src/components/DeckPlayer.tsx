@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { EngineState } from '../audio/dualDeckEngine';
-import type {
-  DuelPair,
-  DuelStatus,
+import {
+  DUEL_ARCHETYPE_LABELS,
+  DUEL_REASON_TAGS,
+  type DuelPair,
+  type DuelReasonTag,
+  type DuelStatus,
 } from '../audio/ai/audioIntelligenceClient';
 import type { RepeatMode } from '../audio/queueOrder';
 
@@ -18,13 +21,23 @@ export interface DeckPlayerProps {
   readonly stemsPrepState: 'idle' | 'preparing' | 'ready' | 'fallback';
   readonly stemsPrepReason: string | null;
   readonly onGenerateDuel?: () => Promise<void> | void;
+  readonly onNextDuel?: () => Promise<void> | void;
+  readonly onCloseDuel: () => void;
   readonly onVoteDuel: (
     winner: 'a' | 'b' | 'tie' | 'neither',
     rating: number,
-    comment: string
+    comment: string,
+    reasonTags: readonly DuelReasonTag[]
   ) => Promise<void> | void;
   readonly activeDuel: DuelPair | null;
   readonly duelStatus?: DuelStatus | null;
+  readonly duelRating: number;
+  readonly duelComment: string;
+  readonly duelReasonTags: readonly DuelReasonTag[];
+  readonly onDuelRatingChange: (rating: number) => void;
+  readonly onDuelCommentChange: (comment: string) => void;
+  readonly onToggleDuelReasonTag: (tag: DuelReasonTag) => void;
+  readonly duelPrefetchState?: 'idle' | 'prefetching' | 'ready';
   readonly isGeneratingDuel?: boolean;
   readonly isVotingDuel: boolean;
   readonly onSeek: (timeSec: number) => void;
@@ -59,9 +72,19 @@ export function DeckPlayer({
   onJumpToTransition,
   stemsPrepState,
   stemsPrepReason,
+  onNextDuel,
+  onCloseDuel,
   onVoteDuel,
   activeDuel,
   duelStatus,
+  duelRating,
+  duelComment,
+  duelReasonTags,
+  onDuelRatingChange,
+  onDuelCommentChange,
+  onToggleDuelReasonTag,
+  duelPrefetchState = 'idle',
+  isGeneratingDuel = false,
   isVotingDuel,
   onSeek,
   onVolumeChange,
@@ -70,8 +93,6 @@ export function DeckPlayer({
   getFrequencyData,
 }: DeckPlayerProps) {
   const [isJumpingToTransition, setIsJumpingToTransition] = useState(false);
-  const [duelRating, setDuelRating] = useState(5);
-  const [duelComment, setDuelComment] = useState('');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeDeck = engineState.decks[engineState.activeDeck];
   const nextEntry =
@@ -84,13 +105,6 @@ export function DeckPlayer({
     activeDeck.state === 'ready';
   const volumePercent = Math.round(engineState.masterVolume * 100);
   const isMixing = Boolean(engineState.transition?.isActive);
-
-  useEffect(() => {
-    if (activeDuel) {
-      setDuelRating(5);
-      setDuelComment('');
-    }
-  }, [activeDuel?.duelId]);
   const progressRatio =
     activeDeck.durationSec > 0
       ? Math.min(1, Math.max(0, activeDeck.currentTimeSec / activeDeck.durationSec))
@@ -217,28 +231,81 @@ export function DeckPlayer({
 
       {activeDuel && (
         <div className="ai-preview-panel" role="region" aria-label="Duel A/B AutoMix">
-          <div>
-            <strong>⚔️ Duel A/B ({activeDuel.mode})</strong>
-            <span>
-              {' '}· {activeDuel.pair}
-              {' '}· {activeDuel.bars} mesures / {formatTime(activeDuel.durationSec)}
-              {' '}· risque {activeDuel.risk}%
-              {duelStatus
-                ? ` · Goût: ${duelStatus.duelCount} duels · Policy: ${duelStatus.experienceCount} exp.`
-                : ''}
-            </span>
+          <div className="quick-feedback-row">
+            <div>
+              <strong>⚔️ Duel A/B ({activeDuel.mode})</strong>
+              <span>
+                {' '}· {activeDuel.pair}
+                {' '}· {activeDuel.bars} mesures / {formatTime(activeDuel.durationSec)}
+                {' '}· risque {activeDuel.risk}%
+                {duelStatus
+                  ? ` · Goût: ${duelStatus.duelCount} duels · Policy: ${duelStatus.experienceCount} exp.`
+                  : ''}
+              </span>
+            </div>
+            <div className="quick-feedback-actions">
+              {duelPrefetchState === 'ready' && (
+                <span className="duel-prefetch-pill ready">⚡ Suivant prêt</span>
+              )}
+              {duelPrefetchState === 'prefetching' && (
+                <span className="duel-prefetch-pill">⏳ Pré-rendu suivant…</span>
+              )}
+              {onNextDuel && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={isGeneratingDuel || isVotingDuel}
+                  onClick={() => void onNextDuel()}
+                >
+                  ⏭️ Duel suivant
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={onCloseDuel}
+                aria-label="Fermer la session de duel"
+              >
+                ✕ Fermer
+              </button>
+            </div>
           </div>
           <div className="quick-feedback-row">
             <span className="quick-feedback-label">
-              Version A ({activeDuel.scoreA.toFixed(2)} · voc {activeDuel.vocalOverlapA.toFixed(2)})
+              Version A{' '}
+              <span className="duel-archetype-badge">
+                {DUEL_ARCHETYPE_LABELS[activeDuel.archetypeA] ?? activeDuel.archetypeA}
+              </span>{' '}
+              ({activeDuel.scoreA.toFixed(2)} · voc {activeDuel.vocalOverlapA.toFixed(2)})
             </span>
             <audio controls preload="none" src={activeDuel.previewAUrl} />
           </div>
           <div className="quick-feedback-row">
             <span className="quick-feedback-label">
-              Version B ({activeDuel.scoreB.toFixed(2)} · voc {activeDuel.vocalOverlapB.toFixed(2)})
+              Version B{' '}
+              <span className="duel-archetype-badge">
+                {DUEL_ARCHETYPE_LABELS[activeDuel.archetypeB] ?? activeDuel.archetypeB}
+              </span>{' '}
+              ({activeDuel.scoreB.toFixed(2)} · voc {activeDuel.vocalOverlapB.toFixed(2)})
             </span>
             <audio controls preload="none" src={activeDuel.previewBUrl} />
+          </div>
+          <div className="duel-tags-row" role="group" aria-label="Tags de diagnostic du duel">
+            {DUEL_REASON_TAGS.map((tag) => {
+              const selected = duelReasonTags.includes(tag.id);
+              return (
+                <button
+                  key={tag.id}
+                  type="button"
+                  className={selected ? 'duel-tag-chip active' : 'duel-tag-chip'}
+                  aria-pressed={selected}
+                  disabled={isVotingDuel}
+                  onClick={() => onToggleDuelReasonTag(tag.id)}
+                >
+                  {tag.label}
+                </button>
+              );
+            })}
           </div>
           <div className="quick-feedback-actions">
             <label className="quick-feedback-label" htmlFor="duel-rating">
@@ -252,13 +319,13 @@ export function DeckPlayer({
               max="10"
               step="1"
               value={duelRating}
-              onChange={(event) => setDuelRating(Number(event.target.value))}
+              onChange={(event) => onDuelRatingChange(Number(event.target.value))}
               aria-label="Note du duel sur 10"
             />
             <textarea
               className="textarea-input duel-comment-input"
               value={duelComment}
-              onChange={(event) => setDuelComment(event.target.value)}
+              onChange={(event) => onDuelCommentChange(event.target.value)}
               placeholder="Commentaire libre : énergie, voix, basses, surprise…"
               maxLength={4000}
               aria-label="Commentaire libre sur le duel"
@@ -267,33 +334,33 @@ export function DeckPlayer({
               type="button"
               className="btn btn-secondary btn-sm"
               disabled={isVotingDuel}
-              onClick={() => void onVoteDuel('a', duelRating, duelComment)}
+              onClick={() => void onVoteDuel('a', duelRating, duelComment, duelReasonTags)}
             >
-              👍 Préférer A
+              👍 Préférer A [1]
             </button>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
               disabled={isVotingDuel}
-              onClick={() => void onVoteDuel('b', duelRating, duelComment)}
+              onClick={() => void onVoteDuel('b', duelRating, duelComment, duelReasonTags)}
             >
-              👍 Préférer B
+              👍 Préférer B [2]
             </button>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
               disabled={isVotingDuel}
-              onClick={() => void onVoteDuel('tie', duelRating, duelComment)}
+              onClick={() => void onVoteDuel('tie', duelRating, duelComment, duelReasonTags)}
             >
-              🤝 Égalité
+              🤝 Égalité [3]
             </button>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
               disabled={isVotingDuel}
-              onClick={() => void onVoteDuel('neither', duelRating, duelComment)}
+              onClick={() => void onVoteDuel('neither', duelRating, duelComment, duelReasonTags)}
             >
-              👎 Je n&apos;aime pas
+              👎 Je n&apos;aime pas [4]
             </button>
           </div>
         </div>
