@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -178,7 +177,14 @@ def _has_ffmpeg_rubberband() -> bool:
     return _FFMPEG_HAS_RUBBERBAND
 
 
-def _stretch_stereo(audio: np.ndarray, rate: float, sample_rate: int = 44100) -> np.ndarray:
+def _stretch_stereo(
+    audio: np.ndarray,
+    rate: float,
+    sample_rate: int = 44100,
+    *,
+    threads: int = 4,
+) -> np.ndarray:
+    """Étire un signal stéréo via FFmpeg rubberband en pipe RAM `f32le` sans fichiers temporaires."""
     if abs(rate - 1.0) < 1e-4:
         return audio.copy()
     if (
@@ -189,30 +195,42 @@ def _stretch_stereo(audio: np.ndarray, rate: float, sample_rate: int = 44100) ->
         and float(np.max(np.abs(audio))) > 1e-6
     ):
         try:
-            with tempfile.TemporaryDirectory(prefix="mixflow_rb_") as tmp:
-                tmp_dir = Path(tmp)
-                in_wav = tmp_dir / "in.wav"
-                out_wav = tmp_dir / "out.wav"
-                sf.write(in_wav, audio.T, sample_rate, subtype="FLOAT")
-                res = subprocess.run(
-                    [
-                        "ffmpeg",
-                        "-y",
-                        "-v",
-                        "error",
-                        "-i",
-                        str(in_wav),
-                        "-filter:a",
-                        f"rubberband=tempo={rate:.6f}:transients=crisp:phase=laminar",
-                        str(out_wav),
-                    ],
-                    capture_output=True,
-                    check=False,
-                )
-                if res.returncode == 0 and out_wav.is_file():
-                    stretched, _ = sf.read(out_wav, dtype="float32", always_2d=True)
-                    if stretched.shape[0] > 0:
-                        return stretched.T.astype(np.float32)
+            n_channels = audio.shape[0]
+            raw_in = np.ascontiguousarray(audio.T, dtype="<f4").tobytes()
+            res = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-threads",
+                    str(max(1, int(threads))),
+                    "-f",
+                    "f32le",
+                    "-ar",
+                    str(sample_rate),
+                    "-ac",
+                    str(n_channels),
+                    "-i",
+                    "pipe:0",
+                    "-filter:a",
+                    f"rubberband=tempo={rate:.6f}:transients=crisp:phase=laminar",
+                    "-f",
+                    "f32le",
+                    "-c:a",
+                    "pcm_f32le",
+                    "pipe:1",
+                ],
+                input=raw_in,
+                capture_output=True,
+                check=False,
+            )
+            if res.returncode == 0 and len(res.stdout) >= n_channels * 4:
+                samples = np.frombuffer(res.stdout, dtype="<f4")
+                usable = samples.size - (samples.size % n_channels)
+                if usable >= n_channels:
+                    stretched = samples[:usable].reshape(-1, n_channels).T
+                    return np.ascontiguousarray(stretched, dtype=np.float32)
         except OSError:
             pass
     channels = [librosa.effects.time_stretch(channel, rate=rate) for channel in audio]

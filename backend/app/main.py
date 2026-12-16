@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import threading
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 from pathlib import Path
 
@@ -168,10 +169,20 @@ def _prepare_calibrated_stems(
 ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
     """Applique le pré-gain croisé sans muter les stems bruts, aligne et calibre les niveaux."""
     gained_a, gained_b = apply_cross_gain_to_stems(raw_a, raw_b, pair)
+    if abs(pair.rate - 1.0) >= 1e-4:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            stretched_b = dict(
+                zip(
+                    STEM_NAMES,
+                    pool.map(lambda name: pair.stretch_b(gained_b[name], threads=2), STEM_NAMES),
+                )
+            )
+    else:
+        stretched_b = {name: pair.stretch_b(gained_b[name]) for name in STEM_NAMES}
     stems_a: dict[str, np.ndarray] = {}
     stems_b: dict[str, np.ndarray] = {}
     for name in STEM_NAMES:
-        stems_a[name], stems_b[name] = pair.place(gained_a[name], pair.stretch_b(gained_b[name]))
+        stems_a[name], stems_b[name] = pair.place(gained_a[name], stretched_b[name])
     return calibrate_stem_levels(stems_a, stems_b, pair)
 
 

@@ -19,7 +19,7 @@ import librosa
 import numpy as np
 from scipy.signal import butter, sosfilt
 
-from .critic import HOP, _coherence, emphasis, fit_grid
+from .critic import HOP, _coherence, _coherence_batch, emphasis, fit_grid
 from .renderer import (
     RenderError,
     _decode_channels,
@@ -68,9 +68,9 @@ class PairWindows:
     def total_n(self) -> int:
         return self.beat(self.lead_beats + self.trans_beats + self.tail_beats)
 
-    def stretch_b(self, audio: np.ndarray) -> np.ndarray:
+    def stretch_b(self, audio: np.ndarray, threads: int = 4) -> np.ndarray:
         """Ramène un signal de B (vitesse native) sur la grille de A, aligné sur la transition."""
-        stretched = _stretch_stereo(audio, self.rate, sample_rate=self.sr)
+        stretched = _stretch_stereo(audio, self.rate, sample_rate=self.sr, threads=threads)
         return _slice_or_pad(stretched, 0.0, (self.trans_beats + self.tail_beats) * self.period_a, self.sr)
 
     def place(self, a_audio: np.ndarray, b_stretched: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -288,7 +288,7 @@ def _find_groove_bar_entry(mono_b: np.ndarray, downbeat_b: float, period_b: floa
             )
             o_f = emphasis(librosa.onset.onset_strength(S=mel, sr=BEAT_TRACK_SR, hop_length=HOP))
             coh = abs(_coherence(o_f, p_f, 0))
-            noise = max(abs(_coherence(o_f, float(fp), 0)) for fp in foreign)
+            noise = float(np.max(np.abs(_coherence_batch(o_f, foreign, 0))))
             if coh / max(noise, 1e-4) < 1.1:
                 break
             chosen_idx = idx

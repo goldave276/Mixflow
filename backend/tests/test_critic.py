@@ -4,7 +4,15 @@ import unittest
 
 import numpy as np
 
-from app.critic import CriticProfile, TransitionCritic, calibrate_profile, measure
+from app.critic import (
+    CriticProfile,
+    TransitionCritic,
+    _coherence,
+    _coherence_batch,
+    calibrate_profile,
+    fit_grid,
+    measure,
+)
 
 SR = 22050
 BPM = 100.0
@@ -153,6 +161,53 @@ class CriticTests(unittest.TestCase):
 
         evaluated = self.critic.score_raw({**raw, "grid_evaluated": 1.0})
         self.assertEqual(evaluated.scores["rhythm"], 1.0, evaluated.to_json())
+
+    def test_coherence_batch_and_fit_grid_match_scalar_reference(self) -> None:
+        rng = np.random.default_rng(19)
+        onset = (rng.random(420) ** 2).astype(np.float64)
+        base_period = 24.5
+        offset = 37
+        periods = base_period * (1.0 + np.linspace(-0.06, 0.06, 241))
+
+        batch = _coherence_batch(onset, periods, offset=offset)
+        scalar = np.asarray([_coherence(onset, float(p), offset=offset) for p in periods], dtype=np.complex128)
+        np.testing.assert_allclose(batch, scalar, atol=1e-12, rtol=1e-12)
+
+        best_period, n0, conf, noise = fit_grid(onset, offset, base_period)
+        ref_period, ref_val = base_period, 0j
+        for cand in periods:
+            val = _coherence(onset, float(cand), offset)
+            if abs(val) > abs(ref_val):
+                ref_period, ref_val = float(cand), val
+        ref_n0 = (-float(np.angle(ref_val)) * ref_period / (2.0 * np.pi)) % ref_period
+        ref_noise = max(abs(_coherence(onset, float(p), offset)) for p in ref_period * np.linspace(1.37, 1.45, 81))
+        self.assertAlmostEqual(best_period, ref_period, places=12)
+        self.assertAlmostEqual(n0, ref_n0, places=12)
+        self.assertAlmostEqual(conf, abs(ref_val), places=12)
+        self.assertAlmostEqual(noise, ref_noise, places=12)
+
+        self.assertEqual(fit_grid(np.zeros(64, dtype=np.float64), offset, base_period), (base_period, 0.0, 0.0, 0.0))
+
+    def test_measure_resamples_8k_via_resample_poly(self) -> None:
+        sr_8k = 8000
+        seconds = 32.0
+        n = int(seconds * sr_8k)
+        t = np.arange(n, dtype=np.float64) / sr_8k
+        kick_len = int(0.10 * sr_8k)
+        kt = np.arange(kick_len, dtype=np.float64) / sr_8k
+        kick = np.sin(2.0 * np.pi * (45.0 + 70.0 * np.exp(-kt * 35.0)) * kt) * np.exp(-kt * 25.0)
+        sig = 0.25 * np.sin(2.0 * np.pi * 55.0 * t)
+        for beat in range(int(seconds / BEAT)):
+            start = int(beat * BEAT * sr_8k)
+            if start + kick_len < n:
+                sig[start : start + kick_len] += 0.7 * kick
+        audio = np.stack([sig, sig]).astype(np.float32)
+
+        raw = measure(audio, sr_8k)
+        self.assertTrue(all(np.isfinite(val) for val in raw.values()), raw)
+        self.assertEqual(raw["grid_evaluated"], 1.0, raw)
+        report = self.critic.score_raw(raw)
+        self.assertGreater(report.overall, 0.7, report.to_json())
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ ses démonstrations définit l'enveloppe « normale ».
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -151,6 +152,18 @@ def _coherence(weights: np.ndarray, period: float, offset: int = 0) -> complex:
     return complex(np.sum(weights * np.exp(-2j * np.pi * index / period)) / total)
 
 
+def _coherence_batch(onset: np.ndarray, periods: np.ndarray, offset: int = 0) -> np.ndarray:
+    """Calcule la cohérence de phase complexe sur un vecteur de périodes candidates."""
+    weights = np.asarray(onset, dtype=np.float64).ravel()
+    cand_periods = np.asarray(periods, dtype=np.float64).ravel()
+    total = float(np.sum(weights))
+    if total <= 1e-9 or weights.size == 0 or cand_periods.size == 0:
+        return np.zeros(cand_periods.shape, dtype=np.complex128)
+    index = np.arange(weights.size, dtype=np.float64) + offset
+    phases = np.exp(-2j * np.pi * index[:, None] / cand_periods[None, :])
+    return (weights @ phases) / total
+
+
 def _base_period_frames(onset: np.ndarray) -> float:
     bpm = float(
         np.asarray(
@@ -173,15 +186,17 @@ def fit_grid(onset: np.ndarray, offset: int, base_period: float) -> tuple[float,
     une grille n'est crédible que si sa confiance dépasse nettement ce plancher.
     """
     candidates = base_period * (1.0 + np.linspace(-0.06, 0.06, 241))
-    best_period, best_value = base_period, 0j
-    for period in candidates:
-        value = _coherence(onset, float(period), offset)
-        if abs(value) > abs(best_value):
-            best_period, best_value = float(period), value
+    values = _coherence_batch(onset, candidates, offset)
+    mags = np.abs(values)
+    best_idx = int(np.argmax(mags))
+    if float(mags[best_idx]) <= 0.0:
+        return float(base_period), 0.0, 0.0, 0.0
+    best_period = float(candidates[best_idx])
+    best_value = complex(values[best_idx])
     n0 = (-float(np.angle(best_value)) * best_period / (2.0 * np.pi)) % best_period
     foreign = best_period * np.linspace(1.37, 1.45, 81)
-    noise = max(abs(_coherence(onset, float(period), offset)) for period in foreign)
-    return best_period, n0, float(abs(best_value)), float(noise)
+    noise = float(np.max(np.abs(_coherence_batch(onset, foreign, offset))))
+    return best_period, n0, float(mags[best_idx]), noise
 
 
 def _select_best_harmonic_period(onset: np.ndarray, base_period: float) -> float:
@@ -301,9 +316,8 @@ def measure(audio: np.ndarray, sample_rate: int) -> dict[str, float]:
     if sample_rate == 2 * ANALYSIS_SR:
         stereo = resample_poly(stereo, 1, 2, axis=-1).astype(np.float32)
     elif sample_rate != ANALYSIS_SR:
-        stereo = np.stack(
-            [librosa.resample(channel, orig_sr=sample_rate, target_sr=ANALYSIS_SR) for channel in stereo]
-        ).astype(np.float32)
+        g = math.gcd(sample_rate, ANALYSIS_SR)
+        stereo = resample_poly(stereo, ANALYSIS_SR // g, sample_rate // g, axis=-1).astype(np.float32)
     mono = np.mean(stereo, axis=0).astype(np.float32)
 
     trim_frames = int(EDGE_TRIM_SEC / 0.5)
