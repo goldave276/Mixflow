@@ -95,6 +95,42 @@ function downsampleBufferToMono(audioBuffer: AudioBuffer): {
   const channels = audioBuffer.numberOfChannels;
   const sourceLength = audioBuffer.length;
   const sourceRate = audioBuffer.sampleRate;
+
+  if (sourceRate === TARGET_ANALYSIS_SAMPLE_RATE) {
+    if (channels <= 0) {
+      return { samples: new Float32Array(sourceLength), sampleRate: TARGET_ANALYSIS_SAMPLE_RATE };
+    }
+    if (channels === 1) {
+      return {
+        samples: new Float32Array(audioBuffer.getChannelData(0)),
+        sampleRate: TARGET_ANALYSIS_SAMPLE_RATE,
+      };
+    }
+    if (channels === 2) {
+      const left = audioBuffer.getChannelData(0);
+      const right = audioBuffer.getChannelData(1);
+      const out = new Float32Array(sourceLength);
+      for (let i = 0; i < sourceLength; i++) {
+        out[i] = ((left[i] ?? 0) + (right[i] ?? 0)) * 0.5;
+      }
+      return { samples: out, sampleRate: TARGET_ANALYSIS_SAMPLE_RATE };
+    }
+    const out = new Float32Array(sourceLength);
+    const channelData: Float32Array[] = [];
+    for (let c = 0; c < channels; c++) {
+      channelData.push(audioBuffer.getChannelData(c));
+    }
+    const invChannels = 1 / channels;
+    for (let i = 0; i < sourceLength; i++) {
+      let sum = 0;
+      for (let c = 0; c < channels; c++) {
+        sum += channelData[c]?.[i] ?? 0;
+      }
+      out[i] = sum * invChannels;
+    }
+    return { samples: out, sampleRate: TARGET_ANALYSIS_SAMPLE_RATE };
+  }
+
   const step = Math.max(1, Math.floor(sourceRate / TARGET_ANALYSIS_SAMPLE_RATE));
   const outSampleRate = sourceRate / step;
   const outLength = Math.floor(sourceLength / step);
@@ -187,7 +223,7 @@ export async function analyzeAudioBlob(blob: Blob): Promise<{
       return { durationSec, analysis: buildFallbackAnalysis(durationSec) };
     }
 
-    decodeCtx = new AudioCtx();
+    decodeCtx = new AudioCtx({ sampleRate: TARGET_ANALYSIS_SAMPLE_RATE });
     const decoded = await decodeCtx.decodeAudioData(arrayBuffer);
     const durationSec = Number(decoded.duration.toFixed(2));
     const { samples, sampleRate } = downsampleBufferToMono(decoded);

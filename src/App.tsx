@@ -89,6 +89,42 @@ import {
 } from './storage/playbackPrefs';
 
 const LOCAL_LIBRARY_PLAYLIST_ID = 'pl_local_library';
+const MAX_PREWARMED_BRIDGES = 3;
+
+interface PrewarmedBridgeEntry {
+  readonly bridge: StemsBridgePayload;
+  readonly transitionPlan: AudioIntelligencePreview['transitionPlan'];
+}
+
+function getLruPrewarmedBridge(
+  cache: Map<string, PrewarmedBridgeEntry>,
+  key: string
+): PrewarmedBridgeEntry | undefined {
+  const entry = cache.get(key);
+  if (!entry) return undefined;
+  cache.delete(key);
+  cache.set(key, entry);
+  return entry;
+}
+
+function setLruPrewarmedBridge(
+  cache: Map<string, PrewarmedBridgeEntry>,
+  attemptedPairs: Set<string>,
+  key: string,
+  value: PrewarmedBridgeEntry
+): void {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else {
+    while (cache.size >= MAX_PREWARMED_BRIDGES) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      attemptedPairs.delete(oldestKey);
+      cache.delete(oldestKey);
+    }
+  }
+  cache.set(key, value);
+}
 
 function createUniqueId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -202,15 +238,7 @@ export function App() {
   );
   const pendingAutoPlayItemIdRef = useRef<string | null>(null);
   const autoPreviewPairsRef = useRef<Set<string>>(new Set());
-  const prewarmedBridgesRef = useRef<
-    Map<
-      string,
-      {
-        readonly bridge: StemsBridgePayload;
-        readonly transitionPlan: AudioIntelligencePreview['transitionPlan'];
-      }
-    >
-  >(new Map());
+  const prewarmedBridgesRef = useRef<Map<string, PrewarmedBridgeEntry>>(new Map());
 
   const refreshQuota = useCallback(async () => {
     const quota = await getStorageQuota();
@@ -480,10 +508,15 @@ export function App() {
       void requestStemsBridgeForPair(nextEntry, followingEntry, lookaheadController.signal)
         .then(({ preview, bridge }) => {
           if (bridge) {
-            prewarmedBridgesRef.current.set(nextKey, {
-              bridge,
-              transitionPlan: preview.transitionPlan,
-            });
+            setLruPrewarmedBridge(
+              prewarmedBridgesRef.current,
+              autoPreviewPairsRef.current,
+              nextKey,
+              {
+                bridge,
+                transitionPlan: preview.transitionPlan,
+              }
+            );
           } else {
             autoPreviewPairsRef.current.delete(nextKey);
           }
@@ -494,7 +527,7 @@ export function App() {
     };
 
     const pairKey = [currentEntry.itemId, nextEntry.itemId].join(':');
-    const cached = prewarmedBridgesRef.current.get(pairKey);
+    const cached = getLruPrewarmedBridge(prewarmedBridgesRef.current, pairKey);
     if (cached) {
       if (cached.transitionPlan) {
         engine.setAuthoritativeAiPlan(
@@ -544,10 +577,15 @@ export function App() {
     void requestStemsBridgeForPair(currentEntry, nextEntry, controller.signal)
       .then(async ({ preview, bridge }) => {
         if (bridge) {
-          prewarmedBridgesRef.current.set(pairKey, {
-            bridge,
-            transitionPlan: preview.transitionPlan,
-          });
+          setLruPrewarmedBridge(
+            prewarmedBridgesRef.current,
+            autoPreviewPairsRef.current,
+            pairKey,
+            {
+              bridge,
+              transitionPlan: preview.transitionPlan,
+            }
+          );
         }
         if (cancelled) return;
         const liveState = engine.getState();

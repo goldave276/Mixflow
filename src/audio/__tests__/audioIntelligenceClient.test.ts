@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   AudioIntelligenceClient,
   AudioIntelligenceError,
+  MAX_WAV_REPAIR_BYTES,
 } from '../ai/audioIntelligenceClient';
 
 function analyzePayload() {
@@ -300,5 +301,96 @@ describe('AudioIntelligenceClient', () => {
       preferenceGoodProbability: prediction.goodProbability ?? undefined,
     });
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('répare en WAV via AudioContext lors d’un retry 422 sur petits blobs', async () => {
+    const decodeAudioDataMock = vi.fn().mockResolvedValue({
+      numberOfChannels: 1,
+      length: 2,
+      sampleRate: 44100,
+      getChannelData: () => new Float32Array([0.25, -0.25]),
+    });
+    const closeMock = vi.fn().mockResolvedValue(undefined);
+    const audioContextCtorSpy = vi.fn();
+
+    class MockAudioContext {
+      public constructor() {
+        audioContextCtorSpy();
+      }
+      public decodeAudioData = decodeAudioDataMock;
+      public close = closeMock;
+    }
+
+    vi.stubGlobal('window', { AudioContext: MockAudioContext });
+
+    try {
+      let attempt = 0;
+      const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
+        attempt += 1;
+        if (attempt === 1) {
+          return new Response(
+            JSON.stringify({ detail: 'ffmpeg invalid data found when processing input' }),
+            { status: 422 }
+          );
+        }
+        const form = init?.body as FormData;
+        const repairedA = form.get('track_a') as File | null;
+        const repairedB = form.get('track_b') as File | null;
+        expect(repairedA?.name).toBe('track-a-repaired.wav');
+        expect(repairedB?.name).toBe('track-b-repaired.wav');
+        expect(repairedA?.type).toBe('audio/wav');
+        return new Response(JSON.stringify(previewPayload()), { status: 200 });
+      });
+
+      const client = new AudioIntelligenceClient('http://127.0.0.1:18080', fetchMock);
+      const result = await client.renderPreview(
+        new Blob([new Uint8Array([1, 2])], { type: 'audio/mpeg' }),
+        new Blob([new Uint8Array([3, 4])], { type: 'audio/mpeg' })
+      );
+
+      expect(result.previewId).toBe('preview-123');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(audioContextCtorSpy).toHaveBeenCalledTimes(2);
+      expect(decodeAudioDataMock).toHaveBeenCalledTimes(2);
+      expect(closeMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('refuse le retry 422 sans ouvrir AudioContext si un blob dépasse MAX_WAV_REPAIR_BYTES', async () => {
+    const audioContextCtorSpy = vi.fn();
+    class MockAudioContext {
+      public constructor() {
+        audioContextCtorSpy();
+      }
+      public decodeAudioData = vi.fn();
+      public close = vi.fn().mockResolvedValue(undefined);
+    }
+    vi.stubGlobal('window', { AudioContext: MockAudioContext });
+
+    try {
+      expect(MAX_WAV_REPAIR_BYTES).toBe(15 * 1024 * 1024);
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        new Response(
+          JSON.stringify({ detail: 'ffmpeg invalid data found when processing input' }),
+          { status: 422 }
+        )
+      );
+      const oversizedBlob = new Blob([new Uint8Array([1, 2])], { type: 'audio/mpeg' });
+      Object.defineProperty(oversizedBlob, 'size', { value: MAX_WAV_REPAIR_BYTES + 1 });
+      const oversizedArrayBuffer = vi.spyOn(oversizedBlob, 'arrayBuffer');
+      const smallBlob = new Blob([new Uint8Array([1, 2])], { type: 'audio/mpeg' });
+
+      const client = new AudioIntelligenceClient('http://127.0.0.1:18080', fetchMock);
+      await expect(client.renderPreview(oversizedBlob, smallBlob)).rejects.toThrow(
+        'Fichier trop volumineux (> 15 Mo) pour le ré-encodage WAV navigateur.'
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(audioContextCtorSpy).not.toHaveBeenCalled();
+      expect(oversizedArrayBuffer).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

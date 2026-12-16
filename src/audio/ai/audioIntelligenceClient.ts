@@ -327,7 +327,15 @@ function encodePcm16Wav(audio: AudioBuffer): Blob {
   return new Blob([buffer], { type: 'audio/wav' });
 }
 
+export const MAX_WAV_REPAIR_BYTES = 15 * 1024 * 1024;
+
+const WAV_REPAIR_OVERSIZE_MESSAGE =
+  'Fichier trop volumineux (> 15 Mo) pour le ré-encodage WAV navigateur.';
+
 async function normalizeBlobForPreview(blob: Blob): Promise<Blob> {
+  if (blob.size > MAX_WAV_REPAIR_BYTES) {
+    throw new Error(WAV_REPAIR_OVERSIZE_MESSAGE);
+  }
   if (typeof window === 'undefined' || typeof window.AudioContext !== 'function') {
     throw new Error('Décodage audio navigateur indisponible pour réparer le fichier.');
   }
@@ -583,6 +591,9 @@ export class AudioIntelligenceClient {
       );
     } catch (error) {
       if (!shouldRetryPreviewAsWav(error)) throw error;
+      if (trackA.size > MAX_WAV_REPAIR_BYTES || trackB.size > MAX_WAV_REPAIR_BYTES) {
+        throw new Error(WAV_REPAIR_OVERSIZE_MESSAGE);
+      }
       const [wavA, wavB] = await Promise.all([
         normalizeBlobForPreview(trackA),
         normalizeBlobForPreview(trackB),

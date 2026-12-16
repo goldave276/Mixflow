@@ -86,6 +86,7 @@ class MockWorker {
 
 let workerHandler: (worker: MockWorker, payload: AnalyzerWorkerRequest) => void;
 let postMessageSpy: ReturnType<typeof vi.fn>;
+let audioContextOptionsSpy: ReturnType<typeof vi.fn>;
 let decodeAudioDataMock: ReturnType<typeof vi.fn>;
 let closeAudioCtxMock: ReturnType<typeof vi.fn>;
 let audioBehavior: { mode: 'metadata'; duration: number } | { mode: 'error' };
@@ -99,6 +100,9 @@ function installWindowWithAudioContext(hasAudioContext: boolean): void {
   }
 
   class MockAudioContext {
+    public constructor(options?: AudioContextOptions) {
+      audioContextOptionsSpy(options);
+    }
     public decodeAudioData = decodeAudioDataMock;
     public close = closeAudioCtxMock;
   }
@@ -110,6 +114,7 @@ describe('audioAnalyzer — cache mémoire, décodage Worker et fallback navigat
   beforeEach(() => {
     sharedAnalysisCache.clear();
     postMessageSpy = vi.fn();
+    audioContextOptionsSpy = vi.fn();
     workerHandler = (worker, payload) => {
       postMessageSpy(payload);
       queueMicrotask(() => {
@@ -193,6 +198,7 @@ describe('audioAnalyzer — cache mémoire, décodage Worker et fallback navigat
     expect(first.analysis.analysisKind).toBe('mir');
     expect(first.analysis.bpm).toBe(128);
     expect(needsReanalysis(first.analysis)).toBe(false);
+    expect(audioContextOptionsSpy).toHaveBeenCalledWith({ sampleRate: 11025 });
     expect(decodeAudioDataMock).toHaveBeenCalledTimes(1);
     expect(postMessageSpy).toHaveBeenCalledTimes(1);
     expect(closeAudioCtxMock).toHaveBeenCalledTimes(1);
@@ -308,5 +314,31 @@ describe('audioAnalyzer — cache mémoire, décodage Worker et fallback navigat
     expect(result.analysis.analysisVersion).toBe(ANALYSIS_VERSION);
     expect(result.analysis.analysisKind).toBe('fallback');
     expect(result.analysis.mir).toBeUndefined();
+  });
+
+  it('effectue un downmix stéréo direct (L+R)*0.5 quand AudioBuffer est déjà à 11025 Hz', async () => {
+    const left = new Float32Array([0.8, -0.4, 0.2, 0.0]);
+    const right = new Float32Array([0.2, 0.4, -0.6, -0.8]);
+    decodeAudioDataMock.mockResolvedValueOnce({
+      duration: 0.00036,
+      numberOfChannels: 2,
+      length: 4,
+      sampleRate: 11025,
+      getChannelData: (channel: number) => (channel === 0 ? left : right),
+    });
+
+    const blob = new Blob([new Uint8Array([21, 22, 23, 24])], { type: 'audio/mpeg' });
+    await analyzeAudioBlob(blob);
+
+    expect(audioContextOptionsSpy).toHaveBeenCalledWith({ sampleRate: 11025 });
+    expect(postMessageSpy).toHaveBeenCalledTimes(1);
+    const payload = postMessageSpy.mock.calls[0]?.[0] as AnalyzerWorkerRequest;
+    expect(payload.sampleRate).toBe(11025);
+    expect(payload.samples).toHaveLength(4);
+    expect(payload.samples[0]).toBeCloseTo(0.5, 5);
+    expect(payload.samples[1]).toBeCloseTo(0.0, 5);
+    expect(payload.samples[2]).toBeCloseTo(-0.2, 5);
+    expect(payload.samples[3]).toBeCloseTo(-0.4, 5);
+    expect(closeAudioCtxMock).toHaveBeenCalledTimes(1);
   });
 });
