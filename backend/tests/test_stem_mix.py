@@ -6,16 +6,20 @@ import numpy as np
 
 from app.harmony import harmonic_compatibility
 from app.stem_mix import (
+    CROSSOVER_HZ,
     ENVELOPE_HOP_SEC,
+    SOBER_ARCHETYPES,
     CreativeTool,
     StemAction,
     _frame_envelope,
+    _lr4_split,
     _vocal_boundary_cost_from_env,
     _vocal_overlap_from_env,
     calibrate_stem_levels,
     baseline_vocal_overlap,
     build_stem_plan,
     mix_stems,
+    passes_archetype_invariants,
     plan_stem_transition,
     vocal_boundary_cost,
     vocal_overlap,
@@ -383,6 +387,136 @@ class StemMixTests(unittest.TestCase):
             vocal_boundary_cost(pair, stems_a["vocals"], stems_b["vocals"], 16.0, 18.0, 4.0),
             places=15,
         )
+
+    def test_lr4_split_separates_140hz_and_bass_swap_cuts_a_other(self) -> None:
+        n = SR * 4
+        t = np.arange(n, dtype=np.float32) / SR
+        low_tone = 0.5 * np.sin(2.0 * np.pi * 60.0 * t)
+        high_tone = 0.5 * np.sin(2.0 * np.pi * 1200.0 * t)
+        sig = np.stack([low_tone + high_tone, low_tone + high_tone]).astype(np.float32)
+        low, high = _lr4_split(sig, SR, CROSSOVER_HZ)
+        self.assertGreater(float(np.sqrt(np.mean(low**2))), 0.30)
+        self.assertGreater(float(np.sqrt(np.mean(high**2))), 0.30)
+        corr_low = float(np.mean(low[0] * low_tone))
+        corr_high_leak = abs(float(np.mean(low[0] * high_tone)))
+        self.assertGreater(corr_low, 10.0 * max(corr_high_leak, 1e-6))
+        np.testing.assert_allclose(low + high, sig, atol=1e-5)
+
+        pair = _pair()
+        stems_a, stems_b = _stems(pair, 61)
+        # Remplir other de A avec un sub à 60 Hz pour vérifier aussi le filtre < 140 Hz sur other.
+        t_pair = np.arange(pair.total_n, dtype=np.float32) / SR
+        stems_a["other"] = np.stack([0.4 * np.sin(2.0 * np.pi * 60.0 * t_pair)] * 2).astype(np.float32)
+        stems_b["other"] = np.stack([0.4 * np.sin(2.0 * np.pi * 60.0 * t_pair)] * 2).astype(np.float32)
+        plan = build_stem_plan(
+            pair,
+            stems_a,
+            stems_b,
+            StemAction(other_overlap=0.35),
+            harmony_score=0.90,
+            transition_mode="bass_swap",
+        )
+        self.assertEqual(plan.archetype, "bass_swap")
+        trans_slice = plan.gains_a["other"][pair.lead_n : pair.lead_n + pair.trans_n]
+        self.assertLess(float(np.max(np.abs(trans_slice))), 1e-6)
+        mixed = mix_stems(stems_a, stems_b, plan)
+        self.assertEqual(mixed.shape, (2, pair.total_n))
+
+    def test_five_archetype_invariants_reject_illegal_combinations(self) -> None:
+        pair = _pair()
+        stems_a, stems_b = _stems(pair, 67)
+        # Forcer des voix propres pour isoler les invariants par archétype.
+        stems_a["vocals"][:, pair.lead_n + pair.beat(4) :] = 0.0
+        stems_b["vocals"][:, : pair.lead_n + pair.beat(20)] = 0.0
+
+        clean_act = StemAction(
+            drums_swap_width=2.0,
+            bass_swap_width=2.0,
+            other_overlap=0.35,
+            a_vocal_out_pos=0.25,
+            b_vocal_in_pos=0.65,
+            a_hpf_sweep=0.60,
+            a_echo_throw=0.60,
+            b_lpf_intro=0.60,
+            loop_a_beats=0.0,
+        )
+        plan_bass = build_stem_plan(pair, stems_a, stems_b, clean_act, harmony_score=0.85, transition_mode="bass_swap")
+        self.assertTrue(passes_archetype_invariants(pair, clean_act, plan_bass, "bass_swap", harmony_score=0.85))
+        self.assertFalse(passes_archetype_invariants(pair, clean_act, plan_bass, "bass_swap", harmony_score=0.40))
+        self.assertFalse(passes_archetype_invariants(pair, clean_act, plan_bass, "bass_swap", tension_cut_beats=1.0))
+
+        wide_drums = StemAction(**{**clean_act.__dict__, "drums_swap_width": 6.0})
+        plan_drum = build_stem_plan(pair, stems_a, stems_b, wide_drums, transition_mode="drum_relay")
+        self.assertTrue(passes_archetype_invariants(pair, clean_act, plan_drum, "drum_relay"))
+        self.assertFalse(passes_archetype_invariants(pair, wide_drums, plan_drum, "drum_relay"))
+
+        no_fx = StemAction(**{**clean_act.__dict__, "a_hpf_sweep": 0.1, "a_echo_throw": 0.1})
+        plan_echo = build_stem_plan(pair, stems_a, stems_b, clean_act, transition_mode="filter_echo_out")
+        self.assertTrue(passes_archetype_invariants(pair, clean_act, plan_echo, "filter_echo_out"))
+        self.assertFalse(passes_archetype_invariants(pair, no_fx, plan_echo, "filter_echo_out"))
+
+        loop_act = StemAction(**{**clean_act.__dict__, "loop_a_beats": 4.0})
+        plan_loop = build_stem_plan(pair, stems_a, stems_b, loop_act, harmony_score=0.85, transition_mode="loop_riser")
+        self.assertTrue(passes_archetype_invariants(pair, loop_act, plan_loop, "loop_riser", harmony_score=0.85))
+        self.assertFalse(passes_archetype_invariants(pair, clean_act, plan_loop, "loop_riser", harmony_score=0.85))
+
+        plan_break = build_stem_plan(pair, stems_a, stems_b, clean_act, tension_cut_beats=1.0, transition_mode="break_cut")
+        self.assertTrue(passes_archetype_invariants(pair, clean_act, plan_break, "break_cut", tension_cut_beats=1.0))
+        self.assertFalse(passes_archetype_invariants(pair, clean_act, plan_break, "break_cut", tension_cut_beats=0.0))
+
+    def test_find_groove_bar_entry_rejects_two_bar_tag_and_keeps_four_bar_groove(self) -> None:
+        sr = BEAT_TRACK_SR
+        period_b = 0.5  # 120 BPM => 1 mesure = 2.0 s
+        bar_sec = 4.0 * period_b
+        total_bars = 16
+        n = int(total_bars * bar_sec * sr)
+        t_all = np.arange(n, dtype=np.float32) / sr
+
+        def _kick_bar(
+            start_bar: int,
+            bars_len: int,
+            out: np.ndarray,
+            *,
+            with_bass: bool = True,
+            amp: float = 1.0,
+        ) -> None:
+            for beat in range(start_bar * 4, (start_bar + bars_len) * 4):
+                pos = int(beat * period_b * sr)
+                k_len = int(0.11 * sr)
+                if pos + k_len < n:
+                    kt = np.arange(k_len, dtype=np.float32) / sr
+                    if with_bass:
+                        out[pos : pos + k_len] += amp * 0.75 * np.sin(2.0 * np.pi * (48.0 + 70.0 * np.exp(-kt * 32.0)) * kt) * np.exp(-kt * 22.0)
+                    # Percussion haute (> 180 Hz) sur chaque contretemps.
+                    h_pos = pos + int(0.5 * period_b * sr)
+                    h_len = int(0.03 * sr)
+                    if h_pos + h_len < n:
+                        ht = np.arange(h_len, dtype=np.float32) / sr
+                        out[h_pos : h_pos + h_len] += amp * 0.45 * np.sin(2.0 * np.pi * 1900.0 * ht) * np.exp(-ht * 60.0)
+            if with_bass:
+                s = int(start_bar * bar_sec * sr)
+                e = min(n, int((start_bar + bars_len) * bar_sec * sr))
+                out[s:e] += amp * 0.30 * np.sin(2.0 * np.pi * 65.0 * t_all[s:e])
+
+        # Cas 1 : tag/intro de 2 mesures (mesures 6-7) avant le drop (mesure 8) avec mesures 4-5 vides => reste à 16.0 s.
+        sig_two_bar_tag = np.zeros(n, dtype=np.float32)
+        _kick_bar(6, 2, sig_two_bar_tag, with_bass=True, amp=0.45)
+        _kick_bar(8, 8, sig_two_bar_tag, with_bass=True, amp=1.0)
+        entry_tag = _find_groove_bar_entry(sig_two_bar_tag, 0.0, period_b)
+        self.assertGreaterEqual(entry_tag, 8.0 * bar_sec - 0.1)
+
+        # Cas 2 : vraie intro rythmée carrée de 4 mesures (mesures 4-7) avant le drop à mesure 8 => recul à 8.0 s.
+        sig_four_bar = np.zeros(n, dtype=np.float32)
+        _kick_bar(4, 12, sig_four_bar, with_bass=True)
+        entry_four = _find_groove_bar_entry(sig_four_bar, 0.0, period_b)
+        self.assertAlmostEqual(entry_four, 4.0 * bar_sec, delta=0.1)
+
+        # Cas 3 : 4 mesures de hi-hats seuls sans basse ni kick <= 180 Hz => refusé, reste sur le drop.
+        sig_hats_only = np.zeros(n, dtype=np.float32)
+        _kick_bar(4, 4, sig_hats_only, with_bass=False)
+        _kick_bar(8, 8, sig_hats_only, with_bass=True)
+        entry_hats = _find_groove_bar_entry(sig_hats_only, 0.0, period_b)
+        self.assertGreaterEqual(entry_hats, 8.0 * bar_sec - 0.1)
 
 
 if __name__ == "__main__":

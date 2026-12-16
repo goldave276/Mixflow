@@ -228,58 +228,67 @@ def _window_rms(mono: np.ndarray, start_sec: float, duration_sec: float) -> floa
 
 
 def _find_groove_bar_entry(mono_b: np.ndarray, downbeat_b: float, period_b: float) -> float:
-    """Première mesure de B avec groove percussif soutenu (remonte avant le drop si intro rythmée propre)."""
+    """Première mesure de B avec groove percussif soutenu (paliers carrures 4/8 mesures avant le drop)."""
     bar_sec = 4.0 * period_b
     avail_sec = mono_b.size / BEAT_TRACK_SR
     max_sec = max(downbeat_b, avail_sec - 4.0 * bar_sec)
     hp_sos = butter(4, 180.0, btype="high", fs=BEAT_TRACK_SR, output="sos")
+    lp_sos = butter(4, 180.0, btype="low", fs=BEAT_TRACK_SR, output="sos")
     mono_b_hp = sosfilt(hp_sos, mono_b).astype(np.float32)
-    bars: list[tuple[float, float, float, float]] = []
+    mono_b_low = sosfilt(lp_sos, mono_b).astype(np.float32)
+    bars: list[tuple[float, float, float, float, float]] = []
     pos = downbeat_b
     while pos <= max(downbeat_b, max_sec):
         win_sec = min(4.0 * bar_sec, max(2.0 * bar_sec, avail_sec - pos))
         bar_rms = _window_rms(mono_b, pos, bar_sec)
         win_rms = _window_rms(mono_b, pos, win_sec)
         bar_hp = _window_rms(mono_b_hp, pos, bar_sec)
-        bars.append((pos, bar_rms, win_rms, bar_hp))
+        bar_low = _window_rms(mono_b_low, pos, bar_sec)
+        bars.append((pos, bar_rms, win_rms, bar_hp, bar_low))
         pos += bar_sec
     if not bars:
         return downbeat_b
-    peak_bar = max(b for _, b, _, _ in bars)
-    peak_win = max(w for _, _, w, _ in bars)
+    peak_bar = max(b for _, b, _, _, _ in bars)
+    peak_win = max(w for _, _, w, _, _ in bars)
     drop_idx: int | None = None
-    for idx, (_, bar_rms, win_rms, _) in enumerate(bars):
+    for idx, (_, bar_rms, win_rms, _, _) in enumerate(bars):
         if bar_rms >= 0.72 * peak_bar and win_rms >= 0.72 * peak_win:
             drop_idx = idx
             break
     if drop_idx is None:
-        for idx, (_, bar_rms, win_rms, _) in enumerate(bars):
+        for idx, (_, bar_rms, win_rms, _, _) in enumerate(bars):
             if bar_rms >= 0.60 * peak_bar and win_rms >= 0.70 * peak_win:
                 drop_idx = idx
                 break
     if drop_idx is None:
-        for pos, _, win_rms, _ in bars:
+        for pos, _, win_rms, _, _ in bars:
             if win_rms >= 0.72 * peak_win:
                 return pos
-        for pos, _, win_rms, _ in bars:
+        for pos, _, win_rms, _, _ in bars:
             if win_rms >= 0.55 * peak_win:
                 return pos
         return downbeat_b
 
-    # Si le morceau a déjà un groove batterie propre avant le drop (ex. intro DJ 4-8 mesures),
-    # entrer avant le drop évite de tomber en plein milieu d'un refrain chanté.
+    # Reculer uniquement par blocs de carrure stricts (4 puis 8 mesures) sans déborder sur le drop,
+    # pour rejeter les tags de 2 mesures ou les intros sans percussions/kick soutenus.
     chosen_idx = drop_idx
     if drop_idx >= 4:
         drop_hp = max(bars[drop_idx][3], 1e-6)
+        drop_low = max(bars[drop_idx][4], 1e-6)
         p_f = period_b * BEAT_TRACK_SR / HOP
         foreign = p_f * np.linspace(1.37, 1.45, 41)
-        for step_back in range(1, min(9, drop_idx + 1)):
-            idx = drop_idx - step_back
-            cand_pos, _, _, cand_hp = bars[idx]
-            if cand_hp < 0.35 * drop_hp:
+        for step_back in (4, 8):
+            if drop_idx < step_back:
                 break
+            idx = drop_idx - step_back
+            block_end_idx = drop_idx - (step_back - 4)
+            block = bars[idx:block_end_idx]
+            if min(item[3] for item in block) < 0.30 * drop_hp:
+                break
+            cand_pos = block[0][0]
+            end_pos = bars[block_end_idx][0]
             s_i = max(0, int(cand_pos * BEAT_TRACK_SR))
-            e_i = min(mono_b.size, int((cand_pos + 4.0 * bar_sec) * BEAT_TRACK_SR))
+            e_i = min(mono_b.size, int(end_pos * BEAT_TRACK_SR))
             if e_i - s_i < int(2.0 * bar_sec * BEAT_TRACK_SR):
                 break
             mel = librosa.power_to_db(
@@ -290,6 +299,20 @@ def _find_groove_bar_entry(mono_b: np.ndarray, downbeat_b: float, period_b: floa
             coh = abs(_coherence(o_f, p_f, 0))
             noise = float(np.max(np.abs(_coherence_batch(o_f, foreign, 0))))
             if coh / max(noise, 1e-4) < 1.1:
+                break
+            mean_low = float(np.mean([item[4] for item in block]))
+            if mean_low < 0.08 * drop_low:
+                break
+            mel_low = librosa.power_to_db(
+                librosa.feature.melspectrogram(
+                    y=mono_b_low[s_i:e_i], sr=BEAT_TRACK_SR, n_fft=1024, hop_length=HOP, n_mels=16, fmax=250.0
+                ),
+                ref=1.0,
+            )
+            o_low = emphasis(librosa.onset.onset_strength(S=mel_low, sr=BEAT_TRACK_SR, hop_length=HOP))
+            coh_low = abs(_coherence(o_low, p_f, 0))
+            noise_low = float(np.max(np.abs(_coherence_batch(o_low, foreign, 0))))
+            if mean_low < 0.28 * drop_low and (coh_low / max(noise_low, 1e-4)) < 1.25:
                 break
             chosen_idx = idx
     return bars[chosen_idx][0]

@@ -21,6 +21,10 @@ from .transition_lab import PairWindows, finalize, ramp
 ENVELOPE_HOP_SEC = 0.25
 VOCAL_RAMP_BEATS = 4.0
 GRID_STEP_BEATS = 2
+CROSSOVER_HZ = 140.0
+SOBER_ARCHETYPES = ("bass_swap", "drum_relay", "filter_echo_out")
+CREATIVE_ARCHETYPES = ("loop_riser", "break_cut")
+DISCRETE_ARCHETYPES = SOBER_ARCHETYPES + CREATIVE_ARCHETYPES
 
 
 @dataclass(frozen=True)
@@ -171,6 +175,26 @@ class StemPlan:
     period_a: float = 0.5
     lead_n: int = 0
     trans_n: int = 0
+    archetype: str = "blend"
+
+
+def _lr4_split(
+    signal: np.ndarray,
+    sr: int,
+    cutoff_hz: float = CROSSOVER_HZ,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Sépare un signal stéréo en deux bandes Linkwitz-Riley 4e ordre (`low + high == signal`)."""
+    arr = np.asarray(signal, dtype=np.float32)
+    if arr.shape[1] == 0:
+        return arr.copy(), np.zeros_like(arr)
+    safe_fc = float(np.clip(cutoff_hz, 20.0, 0.45 * sr))
+    sos = butter(2, safe_fc, btype="low", fs=sr, output="sos")
+    if arr.shape[1] > 24:
+        low = sosfiltfilt(sos, arr, axis=-1).astype(np.float32)
+    else:
+        low = sosfilt(np.vstack([sos, sos]), arr, axis=-1).astype(np.float32)
+    high = (arr - low).astype(np.float32)
+    return low, high
 
 
 def _robust_stem_rms(signal: np.ndarray, start: int, end: int) -> float:
@@ -439,6 +463,7 @@ def build_stem_plan(
     """Construit un `StemPlan` complet à partir d'un `StemAction` borné."""
     act = action.clamped()
     total_beats = float(pair.trans_beats)
+    is_discrete = transition_mode in DISCRETE_ARCHETYPES
     drums_mid = act.drums_swap_pos * total_beats
     bass_mid = act.bass_swap_pos * total_beats
     if not pair.tempo_matched:
@@ -448,6 +473,8 @@ def build_stem_plan(
     else:
         drums_width = act.drums_swap_width
         bass_width = act.bass_swap_width
+        if transition_mode == "drum_relay":
+            drums_width = min(drums_width, 4.0)
         # Le tempo peut être juste tout en laissant un relais tomber entre
         # deux temps forts. Pour garder B calé musicalement, les échanges de
         # drums/basse tombent toujours sur une frontière de mesure.
@@ -467,9 +494,15 @@ def build_stem_plan(
             bass_mid = _choose_stem_handoff_beat(
                 pair, stems_a["bass"], stems_b["bass"], bass_mid
             )
-    if tension_cut_beats > 0.0 and total_beats >= 12.0:
-        cut = float(np.clip(tension_cut_beats, 0.5, 2.0))
-        drop_beat = float(np.clip(round(drums_mid / 4.0) * 4.0, 4.0, total_beats - 4.0))
+    effective_cut = tension_cut_beats
+    if transition_mode == "break_cut" and total_beats >= 8.0:
+        effective_cut = float(np.clip(tension_cut_beats if tension_cut_beats >= 0.5 else 1.0, 0.5, 2.0))
+    elif transition_mode == "bass_swap":
+        effective_cut = 0.0
+
+    if effective_cut > 0.0 and (total_beats >= 12.0 or (transition_mode == "break_cut" and total_beats >= 8.0)):
+        cut = float(np.clip(effective_cut, 0.5, 2.0))
+        drop_beat = float(np.clip(round(drums_mid / 4.0) * 4.0, 4.0, max(4.0, total_beats - 4.0)))
         cut_start = max(0.0, drop_beat - cut)
         fade_out_end = min(drop_beat, cut_start + 0.15)
         swap_in = _beats_to_ramp(pair, max(0.0, drop_beat - 0.15), min(total_beats, drop_beat + 0.15))
@@ -491,12 +524,24 @@ def build_stem_plan(
         swap_in = _beats_to_ramp(pair, drums_mid, min(total_beats, drums_mid + drums_width))
         bass_a = 1.0 - _beats_to_ramp(pair, max(0.0, bass_mid - bass_width), bass_mid)
         swap_bass = _beats_to_ramp(pair, bass_mid, min(total_beats, bass_mid + bass_width))
+    elif transition_mode == "bass_swap":
+        swap_in = _beats_to_ramp(
+            pair,
+            max(0.0, drums_mid - drums_width * 0.5),
+            min(total_beats, drums_mid + drums_width * 0.5),
+        )
+        # Échange net des basses centré sur la frontière de mesure `bass_mid`.
+        half_bass = min(0.25, 0.25 * bass_width)
+        swap_bass = _beats_to_ramp(
+            pair,
+            max(0.0, bass_mid - half_bass),
+            min(total_beats, bass_mid + half_bass),
+        )
+        drums_a = 1.0 - swap_in
+        bass_a = 1.0 - swap_bass
     else:
         # Tempo compatible : les positions et largeurs choisies par l'action
-        # restent indépendantes pour drums et basse. Il n'existe plus de
-        # relais spécial caché selon la durée ou le mode : l'exploration IA
-        # peut donc réellement choisir entre un échange serré, un chevauchement
-        # progressif ou deux relais décalés.
+        # restent indépendantes pour drums et basse.
         swap_in = _beats_to_ramp(
             pair,
             max(0.0, drums_mid - drums_width * 0.5),
@@ -557,6 +602,33 @@ def build_stem_plan(
                 min(total_beats, handoff + 0.65 * overlap_span),
             )
 
+    if transition_mode == "bass_swap":
+        # Coupe stricte de `a_other` sur [lead_n : lead_n + trans_n] avec micro-fondu anti-clic 40 ms.
+        fade_n = min(pair.lead_n, max(1, int(round(0.040 * pair.sr))))
+        if fade_n > 0 and pair.lead_n > 0:
+            gain_a_other = (1.0 - ramp(pair.total_n, pair.lead_n - fade_n, pair.lead_n)).astype(np.float32)
+        else:
+            gain_a_other = np.ones(pair.total_n, dtype=np.float32)
+        if pair.lead_n < pair.total_n:
+            gain_a_other[pair.lead_n :] = 0.0
+    elif transition_mode == "drum_relay":
+        # Extinction nette de `a_other` sur le dernier bloc avant le drop B.
+        fade_end = max(min(4.0, total_beats * 0.5), drums_mid)
+        fade_start = max(0.0, fade_end - min(4.0, 0.25 * total_beats))
+        gain_a_other = (1.0 - _beats_to_ramp(pair, fade_start, fade_end)).astype(np.float32)
+        drop_idx = min(pair.total_n, pair.lead_n + pair.beat(fade_end))
+        gain_a_other[drop_idx:] = 0.0
+    elif transition_mode == "break_cut" and total_beats >= 8.0:
+        drop_beat = float(np.clip(round(drums_mid / 4.0) * 4.0, 4.0, max(4.0, total_beats - 4.0)))
+        cut = float(np.clip(effective_cut, 0.5, 2.0))
+        cut_start = max(0.0, drop_beat - cut)
+        gain_a_other = (1.0 - _beats_to_ramp(pair, cut_start, min(drop_beat, cut_start + 0.15))).astype(np.float32)
+        drop_idx = min(pair.total_n, pair.lead_n + pair.beat(drop_beat))
+        gain_a_other[drop_idx:] = 0.0
+    else:
+        gain_a_other = np.sqrt(1.0 - other_out)
+    gain_b_other = np.sqrt(other_in)
+
     a_out = act.a_vocal_out_pos * total_beats
     b_in = act.b_vocal_in_pos * total_beats
     if pair.tempo_matched:
@@ -567,10 +639,24 @@ def build_stem_plan(
         vocal_grid = 4.0
         a_out = float(np.clip(round(a_out / vocal_grid) * vocal_grid, 0.0, total_beats))
         b_in = float(np.clip(round(b_in / vocal_grid) * vocal_grid, 0.0, total_beats))
-    # Les voix restent une décision indépendante de la rythmique. Le mode
-    # créatif peut proposer un outil vocal, mais ne force ni chevauchement ni
-    # silence : les positions de l'action et le coût vocal tranchent.
+    # Les voix restent une décision indépendante de la rythmique.
     forced_echo = act.a_echo_throw
+    forced_hpf = act.a_hpf_sweep
+    forced_b_lpf = act.b_lpf_intro
+    forced_loop = act.loop_a_beats
+    if is_discrete:
+        if transition_mode == "filter_echo_out":
+            forced_hpf = max(forced_hpf, 0.45)
+            forced_echo = max(forced_echo, 0.45)
+            forced_loop = 0.0
+        elif transition_mode == "loop_riser":
+            if total_beats >= 12.0:
+                forced_loop = forced_loop if forced_loop >= 2.0 else (4.0 if total_beats >= 24.0 else 2.0)
+            forced_b_lpf = max(forced_b_lpf, 0.45)
+            forced_hpf = max(forced_hpf, 0.40)
+        elif transition_mode in ("bass_swap", "drum_relay", "break_cut"):
+            forced_loop = 0.0
+
     if a_out - b_in > 8.0:
         # Empêche un long conflit chaotique (> 8 temps), tout en autorisant un chevauchement contrôlé <= 8 temps.
         if b_in >= 4.0:
@@ -593,28 +679,84 @@ def build_stem_plan(
         gains_a={
             "drums": drums_a,
             "bass": bass_a,
-            "other": np.sqrt(1.0 - other_out),
+            "other": gain_a_other,
             "vocals": gain_voc_a,
         },
         gains_b={
             "drums": swap_in,
             "bass": swap_bass,
-            "other": np.sqrt(other_in),
+            "other": gain_b_other,
             "vocals": gain_voc_b,
         },
         a_vocal_out_beat=a_out,
         b_vocal_in_beat=b_in,
         vocal_overlap=overlap,
         vocal_boundary_cost=boundary_cost,
-        a_hpf_sweep=act.a_hpf_sweep,
+        a_hpf_sweep=forced_hpf,
         a_echo_throw=forced_echo,
-        b_lpf_intro=act.b_lpf_intro,
-        loop_a_beats=act.loop_a_beats,
+        b_lpf_intro=forced_b_lpf,
+        loop_a_beats=forced_loop,
         sr=pair.sr,
         period_a=pair.period_a,
         lead_n=pair.lead_n,
         trans_n=pair.trans_n,
+        archetype=transition_mode,
     )
+
+
+def passes_archetype_invariants(
+    pair: PairWindows,
+    action: StemAction,
+    plan: StemPlan,
+    archetype: str,
+    *,
+    harmony_score: float | None = None,
+    tension_cut_beats: float = 0.0,
+) -> bool:
+    """Vérifie les invariants musicaux durs d'un archétype M2 (voix, tempo, FX, harmonie)."""
+    if plan.vocal_overlap > 0.02:
+        return False
+    if archetype == "bass_swap":
+        return (
+            pair.tempo_matched
+            and plan.loop_a_beats == 0.0
+            and action.loop_a_beats == 0.0
+            and tension_cut_beats == 0.0
+            and action.other_overlap <= 0.45
+            and (harmony_score is None or harmony_score >= 0.55)
+        )
+    if archetype == "drum_relay":
+        max_drums_width = 4.0 if pair.tempo_matched else 2.0
+        return (
+            plan.loop_a_beats == 0.0
+            and action.loop_a_beats == 0.0
+            and action.drums_swap_width <= max_drums_width
+        )
+    if archetype == "filter_echo_out":
+        return (
+            action.a_hpf_sweep >= 0.45
+            and action.a_echo_throw >= 0.45
+            and plan.a_hpf_sweep >= 0.45
+            and plan.a_echo_throw >= 0.45
+            and plan.loop_a_beats == 0.0
+            and action.loop_a_beats == 0.0
+        )
+    if archetype == "loop_riser":
+        return (
+            pair.tempo_matched
+            and pair.trans_beats >= 12
+            and action.loop_a_beats >= 2.0
+            and plan.loop_a_beats >= 2.0
+            and (harmony_score is None or harmony_score >= 0.62)
+        )
+    if archetype == "break_cut":
+        return (
+            pair.trans_beats >= 8
+            and 0.5 <= tension_cut_beats <= 2.0
+            and action.loop_a_beats == 0.0
+            and plan.loop_a_beats == 0.0
+        )
+    return True
 
 
 def plan_stem_transition(
@@ -970,8 +1112,62 @@ def mix_stems(
         plan.a_echo_throw,
     )
 
-    mix += a_drums * plan.gains_a["drums"] + b_drums * plan.gains_b["drums"]
-    mix += stems_a["bass"] * plan.gains_a["bass"] + stems_b["bass"] * plan.gains_b["bass"]
+    if plan.trans_n > 0:
+        # Coupe le sous-grave < 140 Hz des stems `other` sur la fenêtre de transition.
+        t0 = max(0, plan.lead_n)
+        t1 = min(total_n, plan.lead_n + plan.trans_n)
+        if t1 > t0:
+            _, a_other_hp = _lr4_split(a_other, plan.sr, CROSSOVER_HZ)
+            _, b_other_hp = _lr4_split(b_other, plan.sr, CROSSOVER_HZ)
+            a_other[:, t0:t1] = a_other_hp[:, t0:t1]
+            b_other[:, t0:t1] = b_other_hp[:, t0:t1]
+            edge_n = min(max(1, int(round(0.015 * plan.sr))), t0)
+            if edge_n > 1:
+                w = np.linspace(0.0, 1.0, edge_n, dtype=np.float32)[None, :]
+                a_other[:, t0 - edge_n : t0] = (
+                    a_other[:, t0 - edge_n : t0] * (1.0 - w) + a_other_hp[:, t0 - edge_n : t0] * w
+                )
+                b_other[:, t0 - edge_n : t0] = (
+                    b_other[:, t0 - edge_n : t0] * (1.0 - w) + b_other_hp[:, t0 - edge_n : t0] * w
+                )
+            tail_n = min(max(1, int(round(0.015 * plan.sr))), total_n - t1)
+            if tail_n > 1:
+                w_tail = np.linspace(1.0, 0.0, tail_n, dtype=np.float32)[None, :]
+                a_other[:, t1 : t1 + tail_n] = (
+                    a_other[:, t1 : t1 + tail_n] * (1.0 - w_tail) + a_other_hp[:, t1 : t1 + tail_n] * w_tail
+                )
+                b_other[:, t1 : t1 + tail_n] = (
+                    b_other[:, t1 : t1 + tail_n] * (1.0 - w_tail) + b_other_hp[:, t1 : t1 + tail_n] * w_tail
+                )
+
+    a_drums_low, a_drums_high = _lr4_split(a_drums, plan.sr, CROSSOVER_HZ)
+    b_drums_low, b_drums_high = _lr4_split(b_drums, plan.sr, CROSSOVER_HZ)
+    a_bass_low, a_bass_high = _lr4_split(stems_a["bass"], plan.sr, CROSSOVER_HZ)
+    b_bass_low, b_bass_high = _lr4_split(stems_b["bass"], plan.sr, CROSSOVER_HZ)
+
+    a_drums_low_gain = np.clip(
+        plan.gains_a["drums"] * (1.0 - plan.gains_b["drums"] * plan.gains_b["bass"]),
+        0.0,
+        1.0,
+    ).astype(np.float32)
+    b_drums_low_gain = np.clip(
+        plan.gains_b["drums"] * (1.0 - plan.gains_a["drums"] * plan.gains_a["bass"]),
+        0.0,
+        1.0,
+    ).astype(np.float32)
+
+    mix += a_drums_low * a_drums_low_gain + a_drums_high * plan.gains_a["drums"]
+    mix += b_drums_low * b_drums_low_gain + b_drums_high * plan.gains_b["drums"]
+    if plan.archetype == "bass_swap" and plan.trans_n > 0:
+        beat_n = max(1, int(round(plan.period_a * plan.sr)))
+        crossings = np.where(plan.gains_b["bass"] >= 0.5)[0]
+        switch_idx = int(crossings[0]) if crossings.size > 0 else (plan.lead_n + plan.trans_n // 2)
+        high_ramp = ramp(total_n, max(0, switch_idx - beat_n), min(total_n, switch_idx + beat_n))
+        mix += a_bass_low * plan.gains_a["bass"] + b_bass_low * plan.gains_b["bass"]
+        mix += a_bass_high * (1.0 - high_ramp) + b_bass_high * high_ramp
+    else:
+        mix += (a_bass_low + a_bass_high) * plan.gains_a["bass"]
+        mix += (b_bass_low + b_bass_high) * plan.gains_b["bass"]
     mix += a_other * plan.gains_a["other"] + b_other * plan.gains_b["other"]
     mix += voc_a_out + b_vocals * plan.gains_b["vocals"]
     return finalize(mix)

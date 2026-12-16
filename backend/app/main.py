@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import math
 import os
@@ -51,7 +52,7 @@ from .self_play import (
     search_best_transition,
     transition_signature,
 )
-from .stem_mix import CreativeTool, StemAction, StemPlan, calibrate_stem_levels
+from .stem_mix import CreativeTool, StemAction, StemPlan, calibrate_stem_levels, mix_stems
 from .stem_policy_nn import extract_temporal_envelopes
 from .stems import STEM_NAMES, StemUnavailable, separate_window, stems_available, unload_stems_worker
 from .transition_lab import (
@@ -162,6 +163,18 @@ def _slice_or_separate_short_pair(
     return separate_window(short_pair.a_raw, short_pair.sr), separate_window(short_pair.b_raw, short_pair.sr)
 
 
+def _ensure_candidate_mix(
+    candidate: CandidateResult,
+    stems_a: dict[str, np.ndarray],
+    stems_b: dict[str, np.ndarray],
+) -> CandidateResult:
+    """Reconstruit le buffer audio si le candidat retenu a eu son `mix` libéré en mémoire."""
+    if candidate.mix.size > 0:
+        return candidate
+    rebuilt_mix = mix_stems(stems_a, stems_b, candidate.plan, tool_chain=candidate.tool_chain)
+    return dataclasses.replace(candidate, mix=rebuilt_mix)
+
+
 def _prepare_calibrated_stems(
     raw_a: Mapping[str, np.ndarray],
     raw_b: Mapping[str, np.ndarray],
@@ -225,6 +238,8 @@ def _snapshot_pending_duels_locked() -> dict[str, object]:
                 "transition_mode": cand_a.transition_mode,
                 "transition_beats": cand_a.transition_beats,
             },
+            "archetype_a": cand_a.transition_mode,
+            "archetype_b": cand_b.transition_mode,
             "b": {
                 "action": cand_b.action.to_full_vector().tolist(),
                 "score": cand_b.total_score,
@@ -888,6 +903,8 @@ def _try_render_stem_preview(
             )
             if short_best.report.scores["rhythm"] > best.report.scores["rhythm"] + 0.10:
                 pair = short_pair
+                stems_a = short_stems_a
+                stems_b = short_stems_b
                 best = short_best
                 ranked = short_ranked
         except (LabError, StemUnavailable, OSError, ValueError):
@@ -910,7 +927,7 @@ def _try_render_stem_preview(
     ]
     if not clean:
         return None, "Aucun candidat Stems ne respecte les garde-fous de rythme, basse, niveau et voix."
-    best = clean[0]
+    best = _ensure_candidate_mix(clean[0], stems_a, stems_b)
     stem_history_tracker.record(
         transition_signature(
             pair,
@@ -931,6 +948,11 @@ def _try_render_stem_preview(
         "from_deck": "A",
         "to_deck": "B",
         "strategy": {
+            "bass_swap": "sub_swap_sculpt",
+            "drum_relay": "beatmatch_blend" if pair.tempo_matched else "instant_cut",
+            "filter_echo_out": "echo_out",
+            "loop_riser": "loop_transition",
+            "break_cut": "instant_cut",
             "relay_cut": "instant_cut",
             "stutter_drop": "stutter_drop",
             "echo_freeze": "echo_freeze_throw",
@@ -1117,10 +1139,15 @@ def _generate_duel_sync(
                     and item.transition_mode != best.transition_mode
                 ),
                 next(
-                    (item for item in ranked[1:] if item.report.scores["rhythm"] >= 0.50),
-                    ranked[1] if len(ranked) > 1 else ranked[0],
+                    (item for item in ranked[1:] if item.transition_mode != best.transition_mode),
+                    next(
+                        (item for item in ranked[1:] if item.report.scores["rhythm"] >= 0.50),
+                        ranked[1] if len(ranked) > 1 else ranked[0],
+                    ),
                 ),
             )
+            best = _ensure_candidate_mix(best, stems_a, stems_b)
+            challenger = _ensure_candidate_mix(challenger, stems_a, stems_b)
             pair_label = f"{label_a} -> {label_b}"
             pf = extract_pair_features(pair, stems_a, stems_b)
             env = extract_temporal_envelopes(stems_a, stems_b, pair.lead_n, pair.lead_n + pair.trans_n)
@@ -1148,6 +1175,8 @@ def _generate_duel_sync(
                 score_b=round(challenger.total_score, 4),
                 vocal_overlap_a=round(best.plan.vocal_overlap, 4),
                 vocal_overlap_b=round(challenger.plan.vocal_overlap, 4),
+                archetype_a=best.transition_mode,
+                archetype_b=challenger.transition_mode,
                 features_a=best.outcome_features,
                 features_b=challenger.outcome_features,
             )
@@ -1181,6 +1210,8 @@ def _generate_duel_sync(
         score_b=round(rep_b.overall, 4),
         vocal_overlap_a=0.0,
         vocal_overlap_b=0.0,
+        archetype_a="stereo_bass_swap",
+        archetype_b="stereo_crossfade",
         features_a=feat_a,
         features_b=feat_b,
     )
@@ -1259,14 +1290,29 @@ async def vote_duel_endpoint(payload: DuelVoteRequest) -> DuelStatusResponse:
     # frontend de reconstruire cette information.
     pending = _pop_pending_duel(payload.duel_id, payload.pair)
     transition_kwargs: dict[str, Any] = {}
+    archetype_a = payload.archetype_a
+    archetype_b = payload.archetype_b
     if pending is not None:
         _, _, cand_a, cand_b = pending
+        archetype_a = archetype_a or cand_a.transition_mode
+        archetype_b = archetype_b or cand_b.transition_mode
         transition_kwargs = {
             "transition_a": _candidate_transition_record(cand_a),
             "transition_b": _candidate_transition_record(cand_b),
         }
+    if archetype_a is not None:
+        transition_kwargs["archetype_a"] = archetype_a
+    if archetype_b is not None:
+        transition_kwargs["archetype_b"] = archetype_b
+    if payload.reason_tags:
+        transition_kwargs["reason_tags"] = list(payload.reason_tags)
 
-    if payload.rating is None and not payload.comment and not transition_kwargs:
+    if (
+        payload.rating is None
+        and not payload.comment
+        and not payload.reason_tags
+        and not transition_kwargs
+    ):
         # Compatibilité avec les intégrations/test doubles de l'ancien contrat.
         await run_in_threadpool(
             record_duel,

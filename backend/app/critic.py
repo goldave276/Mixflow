@@ -34,6 +34,8 @@ PRIOR_PROFILE: dict[str, tuple[float, float]] = {
     "tempo_gap_pct": (1.5, 4.0),
     "bass_spike_db": (1.5, 4.0),
     "loudness_dev_db": (4.0, 8.0),
+    "other_clash_db": (1.5, 3.5),
+    "hf_artefact_ratio": (0.04, 0.12),
     "clip_fraction": (0.0002, 0.002),
     "phase_issue": (0.0, 0.5),
 }
@@ -41,11 +43,12 @@ PRIOR_PROFILE: dict[str, tuple[float, float]] = {
 UNCALIBRATED = frozenset({"grid_shift", "tempo_gap_pct"})
 
 WEIGHTS: dict[str, float] = {
-    "rhythm": 0.30,
-    "bass": 0.25,
-    "loudness": 0.25,
-    "headroom": 0.10,
-    "stereo": 0.10,
+    "rhythm": 0.28,
+    "bass": 0.22,
+    "loudness": 0.22,
+    "clarity": 0.12,
+    "headroom": 0.08,
+    "stereo": 0.08,
 }
 
 
@@ -130,18 +133,24 @@ def emphasis(onset: np.ndarray) -> np.ndarray:
     return np.clip(onset - float(np.mean(onset)), 0.0, None) ** 2
 
 
-def _trim_silence(stereo: np.ndarray, sample_rate: int, floor_db: float = -60.0) -> np.ndarray:
-    """Retire le silence numérique en tête/queue (padding conteneur), pas les trous internes."""
+def _trim_bounds(stereo: np.ndarray, sample_rate: int, floor_db: float = -60.0) -> tuple[int, int]:
+    """Retourne les bornes utiles sans silence numérique en tête/queue."""
     mono = np.mean(stereo, axis=0)
     frame = max(1, int(0.1 * sample_rate))
     count = mono.size // frame
     if count < 3:
-        return stereo
+        return 0, stereo.shape[1]
     energy = np.mean(mono[: count * frame].reshape(count, frame) ** 2, axis=1)
     audible = np.where(10.0 * np.log10(energy + 1e-12) > floor_db)[0]
     if audible.size == 0:
-        return stereo
-    return stereo[:, audible[0] * frame : (audible[-1] + 1) * frame]
+        return 0, stereo.shape[1]
+    return int(audible[0] * frame), int((audible[-1] + 1) * frame)
+
+
+def _trim_silence(stereo: np.ndarray, sample_rate: int, floor_db: float = -60.0) -> np.ndarray:
+    """Retire le silence numérique en tête/queue (padding conteneur), pas les trous internes."""
+    start, end = _trim_bounds(stereo, sample_rate, floor_db)
+    return stereo[:, start:end]
 
 
 def _coherence(weights: np.ndarray, period: float, offset: int = 0) -> complex:
@@ -308,16 +317,74 @@ def _rhythm_metrics(mono: np.ndarray) -> tuple[float, float, float, float]:
     return spread, grid_shift, tempo_gap, grid_ok
 
 
-def measure(audio: np.ndarray, sample_rate: int) -> dict[str, float]:
+def _resample_to_analysis(signal: np.ndarray, sample_rate: int) -> np.ndarray:
+    """Rééchantillonne proprement un signal vers ANALYSIS_SR via filtre polyphase."""
+    if sample_rate == 2 * ANALYSIS_SR:
+        return resample_poly(signal, 1, 2, axis=-1).astype(np.float32)
+    if sample_rate != ANALYSIS_SR:
+        g = math.gcd(sample_rate, ANALYSIS_SR)
+        return resample_poly(signal, ANALYSIS_SR // g, sample_rate // g, axis=-1).astype(np.float32)
+    return signal.astype(np.float32, copy=False)
+
+
+def _interior_excess_db(signal_22k: np.ndarray, low_hz: float, high_hz: float | None = None) -> float:
+    """Mesure la hausse P90 intérieure (dB) face aux solo bords sur une bande fréquentielle."""
+    if high_hz is None:
+        band_filter = butter(4, low_hz, btype="low", fs=ANALYSIS_SR, output="sos")
+    else:
+        safe_hi = min(high_hz, 0.45 * ANALYSIS_SR)
+        band_filter = butter(4, (low_hz, safe_hi), btype="bandpass", fs=ANALYSIS_SR, output="sos")
+    band_db = _frame_rms_db(sosfilt(band_filter, signal_22k).astype(np.float32), ANALYSIS_SR, 1.0, 0.5)
+    trim_frames = int(EDGE_TRIM_SEC / 0.5)
+    if band_db.size > 2 * trim_frames + 2:
+        band_db = band_db[trim_frames:-trim_frames]
+    if band_db.size < 8:
+        return 0.0
+    smooth = np.convolve(band_db, np.ones(3) / 3.0, mode="valid")
+    q = max(2, smooth.size // 4)
+    p90_int = float(np.percentile(smooth[q:-q], 90))
+    if p90_int <= -55.0:
+        return 0.0
+    solo_ref = float(max(np.median(smooth[:q]), np.median(smooth[-q:]), -55.0))
+    return float(max(0.0, p90_int - solo_ref))
+
+
+def _measure_hf_artefact_ratio(mono_native: np.ndarray, sample_rate: int) -> float:
+    """Mesure l'excès relatif P90 intérieur vs bords dans la bande 10-16 kHz (signal >= 34 kHz)."""
+    if sample_rate < 34000 or mono_native.size < sample_rate * 4:
+        return 0.0
+    high_hz = min(16000.0, 0.45 * sample_rate)
+    if high_hz <= 10500.0:
+        return 0.0
+    hf_filter = butter(4, (10000.0, high_hz), btype="bandpass", fs=sample_rate, output="sos")
+    hf_db = _frame_rms_db(sosfilt(hf_filter, mono_native).astype(np.float32), sample_rate, 1.0, 0.5)
+    trim_frames = int(EDGE_TRIM_SEC / 0.5)
+    if hf_db.size > 2 * trim_frames + 2:
+        hf_db = hf_db[trim_frames:-trim_frames]
+    if hf_db.size < 8:
+        return 0.0
+    hf_amp = np.power(10.0, hf_db / 20.0)
+    q = max(2, hf_amp.size // 4)
+    med_edge = float(max(np.median(hf_amp[:q]), np.median(hf_amp[-q:])))
+    p90_int = float(np.percentile(hf_amp[q:-q], 90))
+    return float(max(0.0, p90_int - med_edge) / (med_edge + 0.12))
+
+
+def measure(
+    audio: np.ndarray,
+    sample_rate: int,
+    *,
+    other_a: np.ndarray | None = None,
+    other_b: np.ndarray | None = None,
+    other_gains: tuple[np.ndarray | float, np.ndarray | float] | None = None,
+) -> dict[str, float]:
     """Mesures brutes (plus petit = meilleur) sur un signal stéréo mixé."""
     stereo = _as_stereo(audio)
     clip_fraction = float(np.mean(np.abs(stereo) >= 0.995))
-    stereo = _trim_silence(stereo, sample_rate)
-    if sample_rate == 2 * ANALYSIS_SR:
-        stereo = resample_poly(stereo, 1, 2, axis=-1).astype(np.float32)
-    elif sample_rate != ANALYSIS_SR:
-        g = math.gcd(sample_rate, ANALYSIS_SR)
-        stereo = resample_poly(stereo, ANALYSIS_SR // g, sample_rate // g, axis=-1).astype(np.float32)
+    s0, s1 = _trim_bounds(stereo, sample_rate)
+    stereo = stereo[:, s0:s1]
+    hf_artefact_ratio = _measure_hf_artefact_ratio(np.mean(stereo, axis=0).astype(np.float32), sample_rate)
+    stereo = _resample_to_analysis(stereo, sample_rate)
     mono = np.mean(stereo, axis=0).astype(np.float32)
 
     trim_frames = int(EDGE_TRIM_SEC / 0.5)
@@ -330,17 +397,28 @@ def measure(audio: np.ndarray, sample_rate: int) -> dict[str, float]:
         max(np.percentile(total_db, 95) - np.median(total_db), np.median(interior) - np.min(interior))
     )
 
-    low_filter = butter(4, 150.0, btype="low", fs=ANALYSIS_SR, output="sos")
-    bass_db = _frame_rms_db(sosfilt(low_filter, mono).astype(np.float32), ANALYSIS_SR, 1.0, 0.5)
-    if bass_db.size > 2 * trim_frames + 2:
-        bass_db = bass_db[trim_frames:-trim_frames]
-    if bass_db.size >= 8:
-        smooth = np.convolve(bass_db, np.ones(3) / 3.0, mode="valid")
-        q = max(2, smooth.size // 4)
-        solo_ref = float(max(np.median(smooth[:q]), np.median(smooth[-q:])))
-        bass_spike = float(max(0.0, np.percentile(smooth[q:-q], 90) - solo_ref))
+    bass_spike = _interior_excess_db(mono, 150.0)
+
+    if other_a is not None and other_b is not None and other_gains is not None:
+        oa_mono = np.mean(_as_stereo(other_a), axis=0)
+        ob_mono = np.mean(_as_stereo(other_b), axis=0)
+        ga_arr = np.asarray(other_gains[0], dtype=np.float32)
+        gb_arr = np.asarray(other_gains[1], dtype=np.float32)
+        end_idx = min(s1, oa_mono.size, ob_mono.size)
+        if ga_arr.ndim > 0:
+            end_idx = min(end_idx, ga_arr.size)
+        if gb_arr.ndim > 0:
+            end_idx = min(end_idx, gb_arr.size)
+        if end_idx > s0:
+            ga_slice: np.ndarray | float = ga_arr[s0:end_idx] if ga_arr.ndim > 0 else float(ga_arr)
+            gb_slice: np.ndarray | float = gb_arr[s0:end_idx] if gb_arr.ndim > 0 else float(gb_arr)
+            other_mix_native = (oa_mono[s0:end_idx] * ga_slice + ob_mono[s0:end_idx] * gb_slice).astype(np.float32)
+            other_mix_22k = _resample_to_analysis(other_mix_native, sample_rate)
+            other_clash_db = _interior_excess_db(other_mix_22k, 300.0, 3500.0)
+        else:
+            other_clash_db = _interior_excess_db(mono, 300.0, 3500.0)
     else:
-        bass_spike = 0.0
+        other_clash_db = _interior_excess_db(mono, 300.0, 3500.0)
 
     left, right = stereo[0], stereo[1]
     window = ANALYSIS_SR
@@ -361,6 +439,8 @@ def measure(audio: np.ndarray, sample_rate: int) -> dict[str, float]:
         "grid_evaluated": grid_ok,
         "bass_spike_db": max(0.0, bass_spike),
         "loudness_dev_db": loudness_dev,
+        "other_clash_db": max(0.0, other_clash_db),
+        "hf_artefact_ratio": max(0.0, hf_artefact_ratio),
         "clip_fraction": clip_fraction,
         "phase_issue": phase_issue,
     }
@@ -389,6 +469,13 @@ class TransitionCritic:
             "rhythm": rhythm_score,
             "bass": _score(raw["bass_spike_db"], limits["bass_spike_db"]),
             "loudness": _score(raw["loudness_dev_db"], limits["loudness_dev_db"]),
+            "clarity": min(
+                _score(raw.get("other_clash_db", 0.0), limits.get("other_clash_db", PRIOR_PROFILE["other_clash_db"])),
+                _score(
+                    raw.get("hf_artefact_ratio", 0.0),
+                    limits.get("hf_artefact_ratio", PRIOR_PROFILE["hf_artefact_ratio"]),
+                ),
+            ),
             "headroom": _score(raw["clip_fraction"], limits["clip_fraction"]),
             "stereo": _score(raw["phase_issue"], limits["phase_issue"]),
         }
@@ -397,8 +484,16 @@ class TransitionCritic:
         overall = 0.5 * min(scores.values()) + 0.5 * weighted
         return CriticReport(float(overall), scores, dict(raw), self.profile.source)
 
-    def score(self, audio: np.ndarray, sample_rate: int) -> CriticReport:
-        return self.score_raw(measure(audio, sample_rate))
+    def score(
+        self,
+        audio: np.ndarray,
+        sample_rate: int,
+        *,
+        other_a: np.ndarray | None = None,
+        other_b: np.ndarray | None = None,
+        other_gains: tuple[np.ndarray | float, np.ndarray | float] | None = None,
+    ) -> CriticReport:
+        return self.score_raw(measure(audio, sample_rate, other_a=other_a, other_b=other_b, other_gains=other_gains))
 
     @staticmethod
     def load(path: Path) -> "TransitionCritic":
@@ -422,7 +517,7 @@ def calibrate_profile(raw_measurements: list[dict[str, float]]) -> CriticProfile
             # références : on garde l'a priori plutôt que d'élargir sur du bruit.
             limits[key] = (prior_tolerance, prior_scale)
             continue
-        values = np.asarray([item[key] for item in raw_measurements], dtype=np.float64)
+        values = np.asarray([item.get(key, prior_tolerance) for item in raw_measurements], dtype=np.float64)
         observed = float(np.percentile(values, 85)) * 1.15
         limits[key] = (max(observed, prior_tolerance * 0.5), prior_scale)
     return CriticProfile(limits=limits, source="calibrated", references=len(raw_measurements))

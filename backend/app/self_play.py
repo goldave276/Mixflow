@@ -13,9 +13,10 @@ Trois briques séparées et légères :
 from __future__ import annotations
 
 import json
+import shutil
 import uuid
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
@@ -28,12 +29,16 @@ from .config import settings
 from .critic import CriticReport, TransitionCritic
 from .harmony import harmonic_compatibility
 from .stem_mix import (
+    CREATIVE_ARCHETYPES,
+    DISCRETE_ARCHETYPES,
+    SOBER_ARCHETYPES,
     CreativeTool,
     StemAction,
     StemPlan,
     _choose_stem_handoff_beat,
     build_stem_plan,
     mix_stems,
+    passes_archetype_invariants,
     plan_stem_transition,
 )
 from .stem_policy_nn import (
@@ -167,6 +172,31 @@ def _comment_issue_tags(comment: str) -> set[str]:
     return tags
 
 
+DUEL_REASON_TAGS: tuple[str, ...] = (
+    "entree_trop_longue",
+    "voix_decalee",
+    "drums_decales",
+    "basses_empilees",
+    "trop_de_superposition",
+    "coupe_brutale",
+    "artefacts_stems",
+    "juste_un_crossfade",
+    "relais_reussi",
+)
+
+_REASON_TAG_TO_STEM: dict[str, tuple[str, ...]] = {
+    "entree_trop_longue": ("other", "vocals"),
+    "voix_decalee": ("vocals",),
+    "drums_decales": ("drums",),
+    "basses_empilees": ("bass",),
+    "trop_de_superposition": ("other", "vocals"),
+    "coupe_brutale": ("drums", "tools"),
+    "artefacts_stems": ("tools",),
+    "juste_un_crossfade": ("other", "bass"),
+    "relais_reussi": ("drums", "bass"),
+}
+
+
 def _gesture_keys(
     *,
     transition_mode: str,
@@ -296,6 +326,12 @@ class DuelGestureMemory:
                 rating = 6.0
             weight = float(np.clip(0.45 + 0.10 * rating, 0.45, 1.45))
             comment_tags = _comment_issue_tags(str(duel.get("comment", "")))
+            raw_reason_tags = duel.get("reason_tags", ())
+            reason_tags = (
+                tuple(str(tag) for tag in raw_reason_tags if str(tag) in DUEL_REASON_TAGS)
+                if isinstance(raw_reason_tags, (list, tuple))
+                else ()
+            )
             for side in ("a", "b"):
                 decision = duel.get(f"transition_{side}")
                 if not isinstance(decision, dict):
@@ -303,8 +339,9 @@ class DuelGestureMemory:
                 tools = decision.get("creative_tools", decision.get("tools", []))
                 if not isinstance(tools, list):
                     tools = []
+                mode_name = str(decision.get("transition_mode", duel.get(f"archetype_{side}", "relay_cut")))
                 keys = _gesture_keys(
-                    transition_mode=str(decision.get("transition_mode", "relay_cut")),
+                    transition_mode=mode_name,
                     tools=tools,
                     tension_cut_beats=float(decision.get("tension_cut_beats", 0.0)),
                     transition_beats=float(decision.get("transition_beats", 0.0)),
@@ -320,6 +357,20 @@ class DuelGestureMemory:
                     for tag in comment_tags:
                         if f"has_tool_stem:{tag}" in keys:
                             self._add(f"comment_stem:{tag}", signal, weight * 0.8)
+                for tag in reason_tags:
+                    if tag == "relais_reussi":
+                        if signal > 0.0:
+                            self._add(f"tag:{tag}", 1.0, weight * 0.7)
+                            self._add(f"mode_tag:{mode_name}:{tag}", 1.0, weight * 0.9)
+                            for stem_hint in _REASON_TAG_TO_STEM[tag]:
+                                self._add(f"reason_stem:{stem_hint}", 1.0, weight * 0.5)
+                    elif signal < 0.0:
+                        self._add(f"tag:{tag}", -1.0, weight * 0.7)
+                        self._add(f"mode_tag:{mode_name}:{tag}", -1.0, weight * 0.9)
+                        for stem_hint in _REASON_TAG_TO_STEM.get(tag, ()):
+                            self._add(f"reason_stem:{stem_hint}", -1.0, weight * 0.6)
+                            if f"has_tool_stem:{stem_hint}" in keys:
+                                self._add(f"comment_stem:{stem_hint}", -1.0, weight * 0.8)
 
     def score(self, candidate: CandidateResult) -> float:
         keys = _gesture_keys(
@@ -329,8 +380,22 @@ class DuelGestureMemory:
             transition_beats=candidate.transition_beats,
             action=candidate.action.to_full_vector(),
         )
+        candidate_keys = list(keys)
+        for tag in DUEL_REASON_TAGS:
+            candidate_keys.append(f"mode_tag:{candidate.transition_mode}:{tag}")
+            candidate_keys.append(f"tag:{tag}")
+        if candidate.action.bass_swap_width > 2.5:
+            candidate_keys.append("reason_stem:bass")
+        if candidate.action.drums_swap_width > 2.5 or candidate.transition_mode == "drum_relay":
+            candidate_keys.append("reason_stem:drums")
+        if candidate.action.other_overlap > 0.45:
+            candidate_keys.append("reason_stem:other")
+        if candidate.action.vocal_ramp_beats > 4.0:
+            candidate_keys.append("reason_stem:vocals")
+        if candidate.tool_chain or candidate.tension_cut_beats >= 0.5:
+            candidate_keys.append("reason_stem:tools")
         values: list[float] = []
-        for key in keys:
+        for key in candidate_keys:
             if key.startswith("has_tool_stem:"):
                 tag = key.split(":", 1)[1]
                 keys_to_read = (key, f"comment_stem:{tag}")
@@ -421,12 +486,19 @@ def build_transition_mode_tools(
     total = float(max(8.0, pair.trans_beats))
     drop = float(np.clip(action.drums_swap_pos, 0.25, 0.75)) * total
     vocal_out = float(np.clip(action.a_vocal_out_pos, 0.20, 0.90)) * total
-    if mode == "stutter_drop":
+    if mode in ("bass_swap", "drum_relay"):
+        return ()
+    if mode == "filter_echo_out":
         return (
-            # Le nom historique du mode est conservé pour compatibilité, mais
-            # le geste n'utilise plus de stutter : il retirait trop de matière
-            # aux drums sur les duels afrobeat. On crée une respiration courte,
-            # puis on laisse la voix porter le passage.
+            CreativeTool("reverse_throw", "a_vocals", max(0.0, vocal_out - 1.0), 1.0, 0.80),
+        )
+    if mode == "loop_riser":
+        return (
+            CreativeTool("silence_cut", "a_drums", max(0.0, drop - 0.5), 0.5, 0.82),
+        )
+    if mode in ("break_cut", "stutter_drop"):
+        return (
+            # Respiration courte avant l'impact, puis relais net des percussions.
             CreativeTool("silence_cut", "a_drums", max(0.0, drop - 0.5), 0.5, 0.86),
             CreativeTool("silence_cut", "a_other", drop, 0.75, 0.78),
             CreativeTool("reverse_throw", "a_vocals", max(0.0, vocal_out - 1.0), 1.0, 0.68),
@@ -471,7 +543,13 @@ def evaluate_candidate(
     )
     normalized_tools = tuple(tool.clamped(pair.trans_beats) for tool in tool_chain)
     mix = mix_stems(stems_a, stems_b, plan, tool_chain=normalized_tools)
-    report = critic.score(mix, pair.sr)
+    report = critic.score(
+        mix,
+        pair.sr,
+        other_a=stems_a["other"],
+        other_b=stems_b["other"],
+        other_gains=(plan.gains_a["other"], plan.gains_b["other"]),
+    )
     outcome = extract_outcome_features(plan, report, clamped, normalized_tools)
     taste = taste_model.score(outcome) if taste_model is not None else 0.5
 
@@ -830,6 +908,75 @@ class TransitionHistoryTracker:
         return list(self._history)
 
 
+@dataclass(frozen=True)
+class _PlannedCandidate:
+    idx: int
+    action: StemAction
+    transition_mode: str
+    tool_chain: tuple[CreativeTool, ...]
+    tension_cut_beats: float
+    plan: StemPlan
+    invariants_ok: bool
+    structural_cost: float
+
+
+def _adapt_action_for_archetype(
+    pair: PairWindows,
+    action: StemAction,
+    archetype: str,
+    candidate_index: int,
+) -> tuple[StemAction, float]:
+    """Pré-adapte l'action et la respiration de coupure aux invariants de l'archétype."""
+    if archetype == "bass_swap":
+        adapted = replace(
+            action,
+            loop_a_beats=0.0,
+            other_overlap=min(action.other_overlap, 0.45),
+            bass_swap_width=min(action.bass_swap_width, 2.0),
+        ).clamped()
+        return adapted, 0.0
+    if archetype == "drum_relay":
+        max_drums_width = 4.0 if pair.tempo_matched else 2.0
+        adapted = replace(
+            action,
+            loop_a_beats=0.0,
+            drums_swap_width=min(action.drums_swap_width, max_drums_width),
+        ).clamped()
+        return adapted, 0.0
+    if archetype == "filter_echo_out":
+        adapted = replace(
+            action,
+            loop_a_beats=0.0,
+            a_hpf_sweep=max(action.a_hpf_sweep, 0.55),
+            a_echo_throw=max(action.a_echo_throw, 0.55),
+        ).clamped()
+        return adapted, 0.0
+    if archetype == "loop_riser":
+        loop_beats = action.loop_a_beats if action.loop_a_beats >= 2.0 else (4.0 if pair.trans_beats >= 16 and candidate_index % 2 == 0 else 2.0)
+        adapted = replace(
+            action,
+            loop_a_beats=loop_beats,
+            b_lpf_intro=max(action.b_lpf_intro, 0.50),
+            a_hpf_sweep=max(action.a_hpf_sweep, 0.45),
+        ).clamped()
+        return adapted, 0.0
+    if archetype == "break_cut":
+        adapted = replace(action, loop_a_beats=0.0).clamped()
+        cut_beats = 1.0 if (candidate_index % 2 == 0 and pair.trans_beats >= 12) else 0.5
+        return adapted, cut_beats
+    return action.clamped(), 0.0
+
+
+def _is_healthy_candidate(pair: PairWindows, cand: CandidateResult) -> bool:
+    """Critère rapide de santé audio pour décider d'un repêchage éventuel."""
+    return (
+        cand.plan.vocal_overlap <= 0.05
+        and cand.report.scores["headroom"] >= 0.7
+        and cand.report.scores["bass"] >= 0.35
+        and (not pair.tempo_matched or cand.report.scores["rhythm"] >= 0.55)
+    )
+
+
 def search_best_transition(
     pair: PairWindows,
     stems_a: dict[str, np.ndarray],
@@ -840,6 +987,7 @@ def search_best_transition(
     taste_model: BradleyTerryTasteModel | None = None,
     gesture_memory: DuelGestureMemory | None = None,
     n_candidates: int = 16,
+    max_render: int = 6,
     seed: int = 42,
     originality: float = 0.0,
     risk: float = 0.0,
@@ -929,7 +1077,10 @@ def search_best_transition(
         StemAction.from_vector(anchor_vec),
         center,
     ]
-    for idx in range(max(0, n_candidates - len(actions))):
+    requested_candidates = max(1, int(n_candidates))
+    render_cap = max(1, min(int(max_render), requested_candidates))
+    pool_n = max(15, requested_candidates) if requested_candidates >= 8 else max(requested_candidates, 6)
+    for idx in range(max(0, pool_n - len(actions))):
         if effective_originality > 0.0 and idx % 3 == 2:
             # Exploration créative : les deux relais restent indépendants et
             # peuvent volontairement s'éloigner si l'audio le justifie.
@@ -970,51 +1121,130 @@ def search_best_transition(
                 loop_a_beats=float(rng.choice((0.0, 2.0, 4.0))) if pair.trans_beats >= 24 else 0.0,
             ).clamped()
         actions.append(act)
-    actions = actions[: max(1, n_candidates)]
+    actions = actions[:pool_n]
 
     creative_risk = max(
         float(np.clip(float(risk) / 100.0, 0.0, 1.0)),
         float(np.clip(effective_originality, 0.0, 1.0)),
     ) * 100.0
-    evaluated = []
-    mode_options = ("relay_cut", "stutter_drop", "echo_freeze", "rhythmic_gate")
+    mode_options = DISCRETE_ARCHETYPES if creative_risk >= 35.0 else SOBER_ARCHETYPES
     mode_order = [str(value) for value in rng.permutation(mode_options)]
-    for candidate_index, act in enumerate(actions):
-        transition_mode = (
-            mode_order[candidate_index % len(mode_order)]
-            if creative_risk >= 35.0
-            else "relay_cut"
+
+    # Étape 1 (< 2 ms) : construire uniquement les StemPlan et pré-filtrer par invariants & coût structurel.
+    planned_specs: list[_PlannedCandidate] = []
+    for candidate_index, base_act in enumerate(actions):
+        transition_mode = mode_order[candidate_index % len(mode_order)]
+        act, relay_cut = _adapt_action_for_archetype(pair, base_act, transition_mode, candidate_index)
+        tools = tuple(tool.clamped(pair.trans_beats) for tool in build_transition_mode_tools(pair, act, transition_mode))
+        plan = build_stem_plan(
+            pair,
+            stems_a,
+            stems_b,
+            act,
+            tension_cut_beats=relay_cut,
+            harmony_score=harmony_score,
+            transition_mode=transition_mode,
         )
-        mode_tools = build_transition_mode_tools(pair, act, transition_mode)
-        # Un mode doit porter une intention audio lisible. Empiler une chaîne
-        # aléatoire sur le mode choisi produisait notamment des `stutter` dans
-        # un `relay_cut`, avec des drums artificiellement hachés. Les outils
-        # génériques restent disponibles pour l'exploration directe, mais un
-        # duel utilise désormais soit le geste du mode, soit aucun effet.
-        tools = tuple(mode_tools)
-        relay_cut = 0.0
-        if pair.tempo_matched and creative_risk >= 35.0:
-            # Les profils à faible overlap deviennent un relais rythmique réel :
-            # le drop reste court pour ne pas transformer chaque transition en
-            # coupure brutale.
-            if act.other_overlap <= 0.42:
-                relay_cut = 1.0 if candidate_index % 2 == 0 else 0.5
-            elif act.loop_a_beats >= 2.0 and candidate_index % 3 == 0:
-                relay_cut = 0.5
+        invariants_ok = passes_archetype_invariants(
+            pair,
+            act,
+            plan,
+            transition_mode,
+            harmony_score=harmony_score,
+            tension_cut_beats=relay_cut,
+        )
+        structural_cost = float(plan.vocal_overlap + 0.25 * plan.vocal_boundary_cost)
+        planned_specs.append(
+            _PlannedCandidate(
+                idx=candidate_index,
+                action=act,
+                transition_mode=transition_mode,
+                tool_chain=tools,
+                tension_cut_beats=relay_cut,
+                plan=plan,
+                invariants_ok=invariants_ok,
+                structural_cost=structural_cost,
+            )
+        )
+
+    strict_valid = sorted(
+        (spec for spec in planned_specs if spec.plan.vocal_overlap <= 0.02 and spec.invariants_ok),
+        key=lambda spec: spec.structural_cost,
+    )
+    relaxed_valid = sorted(
+        (spec for spec in planned_specs if spec.invariants_ok and spec.plan.vocal_overlap > 0.02),
+        key=lambda spec: spec.structural_cost,
+    )
+    fallback_rest = sorted(
+        (spec for spec in planned_specs if not spec.invariants_ok),
+        key=lambda spec: spec.structural_cost,
+    )
+    ordered_pool = [*strict_valid, *relaxed_valid, *fallback_rest]
+
+    target_count = (
+        max(min(4, render_cap, len(strict_valid)), min(render_cap, len(strict_valid)))
+        if len(strict_valid) >= 4
+        else min(render_cap, len(ordered_pool))
+    )
+    selected_specs: list[_PlannedCandidate] = []
+    selected_ids: set[int] = set()
+    seen_modes: set[str] = set()
+
+    # Couvrir d'abord un maximum d'archétypes distincts parmi les candidats stricts, puis le reste ordonné.
+    for bucket in (strict_valid, ordered_pool):
+        for spec in bucket:
+            if len(selected_specs) >= target_count:
+                break
+            if spec.idx in selected_ids or spec.transition_mode in seen_modes:
+                continue
+            selected_specs.append(spec)
+            selected_ids.add(spec.idx)
+            seen_modes.add(spec.transition_mode)
+    for bucket in (strict_valid, ordered_pool):
+        for spec in bucket:
+            if len(selected_specs) >= target_count:
+                break
+            if spec.idx in selected_ids:
+                continue
+            selected_specs.append(spec)
+            selected_ids.add(spec.idx)
+
+    reserve_plans = [spec for spec in ordered_pool if spec.idx not in selected_ids]
+
+    # Étape 2 : rendu audio (mix_stems + Critic + Bradley-Terry) uniquement sur le Top diversifié.
+    evaluated: list[CandidateResult] = []
+    for spec in selected_specs:
         evaluated.append(
             evaluate_candidate(
                 pair,
                 stems_a,
                 stems_b,
-                act,
+                spec.action,
                 critic,
                 taste_model,
                 harmony_score=harmony_score,
-                tool_chain=tools,
-                tension_cut_beats=relay_cut,
-                transition_mode=transition_mode,
+                tool_chain=spec.tool_chain,
+                tension_cut_beats=spec.tension_cut_beats,
+                transition_mode=spec.transition_mode,
             )
         )
+    healthy_count = sum(1 for item in evaluated if _is_healthy_candidate(pair, item))
+    if healthy_count < 2 and reserve_plans and requested_candidates >= 8:
+        for spec in reserve_plans[:2]:
+            evaluated.append(
+                evaluate_candidate(
+                    pair,
+                    stems_a,
+                    stems_b,
+                    spec.action,
+                    critic,
+                    taste_model,
+                    harmony_score=harmony_score,
+                    tool_chain=spec.tool_chain,
+                    tension_cut_beats=spec.tension_cut_beats,
+                    transition_mode=spec.transition_mode,
+                )
+            )
     def _intent_bonus(item: CandidateResult) -> float:
         # Bonus léger d'intention RIOT ; ne contourne jamais les pénalités du Critic.
         bonus = 0.0
@@ -1077,6 +1307,75 @@ def search_best_transition(
         ),
         reverse=True,
     )
+    if len(pool) >= 2:
+        # Prioriser un challenger d'archétype distinct qui reste sain rythmiquement et sur la basse/niveau.
+        challenger_idx = next(
+            (
+                i
+                for i in range(1, len(pool))
+                if pool[i].transition_mode != pool[0].transition_mode
+                and pool[i].report.scores["rhythm"] >= 0.50
+                and pool[i].report.scores["bass"] >= 0.65
+                and pool[i].report.scores["loudness"] >= 0.65
+            ),
+            next(
+                (
+                    i
+                    for i in range(1, len(pool))
+                    if pool[i].transition_mode != pool[0].transition_mode
+                    and pool[i].report.scores["rhythm"] >= 0.50
+                ),
+                next(
+                    (i for i in range(1, len(pool)) if pool[i].transition_mode != pool[0].transition_mode),
+                    None,
+                ),
+            ),
+        )
+        if challenger_idx is not None and challenger_idx != 1:
+            challenger = pool.pop(challenger_idx)
+            pool.insert(1, challenger)
+    if len(pool) > render_cap:
+        kept_indices: list[int] = [0]
+        seen_modes_trim: set[str] = {pool[0].transition_mode}
+        if len(pool) > 1:
+            kept_indices.append(1)
+            seen_modes_trim.add(pool[1].transition_mode)
+        for idx in range(2, len(pool)):
+            if len(kept_indices) >= render_cap:
+                break
+            mode_name = pool[idx].transition_mode
+            if mode_name not in seen_modes_trim:
+                kept_indices.append(idx)
+                seen_modes_trim.add(mode_name)
+        for idx in range(2, len(pool)):
+            if len(kept_indices) >= render_cap:
+                break
+            if idx not in kept_indices:
+                kept_indices.append(idx)
+        kept_set = set(kept_indices)
+        pool = [item for idx, item in enumerate(pool) if idx in kept_set]
+
+    # Garder les buffers de pool[0] et pool[1] + celui du meilleur candidat passant tous les garde-fous Critic
+    # au cas où pool[0] serait rejeté en aval par _try_render_stem_preview.
+    keep_mix_indices: set[int] = {0, 1}
+    guard_idx = next(
+        (
+            idx
+            for idx, item in enumerate(pool)
+            if item.report.scores["rhythm"] >= 0.65
+            and item.report.scores["bass"] >= 0.65
+            and item.report.scores["loudness"] >= 0.65
+            and item.plan.vocal_overlap <= 0.02
+        ),
+        None,
+    )
+    if guard_idx is not None:
+        keep_mix_indices.add(guard_idx)
+    empty_mix = np.empty((2, 0), dtype=np.float32)
+    pool = [
+        item if idx in keep_mix_indices else replace(item, mix=empty_mix)
+        for idx, item in enumerate(pool)
+    ]
     return pool[0], pool
 
 
@@ -1106,6 +1405,9 @@ def record_duel(
     comment: str = "",
     transition_a: dict[str, Any] | None = None,
     transition_b: dict[str, Any] | None = None,
+    archetype_a: str | None = None,
+    archetype_b: str | None = None,
+    reason_tags: Sequence[str] = (),
     duels_path: Path = DUELS_PATH,
     model_path: Path = TASTE_MODEL_PATH,
 ) -> BradleyTerryTasteModel:
@@ -1120,6 +1422,15 @@ def record_duel(
     arr_b = np.asarray(features_b, dtype=np.float64)
     if not (np.all(np.isfinite(arr_a)) and np.all(np.isfinite(arr_b))):
         raise ValueError("features_a et features_b ne doivent contenir ni NaN ni Inf")
+    normalized_tags: list[str] = []
+    seen_tags: set[str] = set()
+    for raw_tag in reason_tags:
+        tag = str(raw_tag)
+        if tag not in DUEL_REASON_TAGS:
+            raise ValueError(f"Tag de retour duel invalide: {tag}")
+        if tag not in seen_tags:
+            seen_tags.add(tag)
+            normalized_tags.append(tag)
     record: dict[str, Any] = {
         "id": uuid.uuid4().hex[:12],
         "recorded_at": datetime.now(timezone.utc).isoformat(),
@@ -1134,11 +1445,65 @@ def record_duel(
         record["transition_a"] = transition_a
     if transition_b is not None:
         record["transition_b"] = transition_b
+    if archetype_a is not None:
+        record["archetype_a"] = str(archetype_a)
+    if archetype_b is not None:
+        record["archetype_b"] = str(archetype_b)
+    if normalized_tags:
+        record["reason_tags"] = normalized_tags
     append_jsonl(duels_path, record)
     model = BradleyTerryTasteModel()
     model.fit(load_jsonl(duels_path))
     model.save(model_path)
     return model
+
+
+def archive_pre_archetypes_duels(
+    *,
+    duels_path: Path = DUELS_PATH,
+    archive_path: Path | None = None,
+    models_dir: Path | None = None,
+) -> int:
+    """Archive les duels et modèles pré-archétypes M2 afin de repartir sur une base propre."""
+    target_archive = archive_path or duels_path.with_name("archive_v2_pre_archetypes.jsonl")
+    target_dir = models_dir or duels_path.parent / "archive_v2_pre_archetypes"
+    rows = load_jsonl(duels_path)
+    legacy_rows = [
+        row
+        for row in rows
+        if not (isinstance(row.get("archetype_a"), str) and row.get("archetype_a"))
+        and not (isinstance(row.get("archetype_b"), str) and row.get("archetype_b"))
+    ]
+    kept_rows = [
+        row
+        for row in rows
+        if (isinstance(row.get("archetype_a"), str) and row.get("archetype_a"))
+        or (isinstance(row.get("archetype_b"), str) and row.get("archetype_b"))
+    ]
+    if legacy_rows:
+        target_archive.parent.mkdir(parents=True, exist_ok=True)
+        existing_ids = {str(item.get("id", "")) for item in load_jsonl(target_archive)}
+        with target_archive.open("a", encoding="utf-8") as handle:
+            for row in legacy_rows:
+                row_id = str(row.get("id", ""))
+                if row_id and row_id in existing_ids:
+                    continue
+                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+        if kept_rows:
+            duels_path.write_text(
+                "\n".join(json.dumps(row, ensure_ascii=False) for row in kept_rows) + "\n",
+                encoding="utf-8",
+            )
+        else:
+            duels_path.unlink(missing_ok=True)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for artifact_name in ("taste_model.json", "stem_policy.json", "self_play_experiences.jsonl"):
+            src = duels_path.parent / artifact_name
+            if src.is_file():
+                dst = target_dir / artifact_name
+                if not dst.exists():
+                    shutil.move(str(src), str(dst))
+    return len(legacy_rows)
 
 
 def record_experience(

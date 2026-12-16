@@ -4,16 +4,19 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from unittest.mock import patch
+
 import numpy as np
 import soundfile as sf
 from fastapi.testclient import TestClient
 
 from app import main as main_app
+from app import self_play as self_play_mod
 from app.audio import analyze_audio_file, decode_audio_file
 from app.dataset import TransitionFeedbackStore
 from app.learning import PairPreferenceModel
 from app.main import app
-from app.schemas import PairPreferenceExample
+from app.schemas import PairPreferenceExample, TransitionPlanPayload
 from app.transition_learning import TransitionPreferenceModel
 
 
@@ -434,6 +437,61 @@ class AudioPipelineTests(unittest.TestCase):
             else:
                 self.assertTrue(served.headers["content-type"].startswith("audio/wav"))
             out_path.unlink(missing_ok=True)
+
+    def test_duel_vote_forwards_archetypes_and_reason_tags_over_http(self) -> None:
+        root = Path(self._backend_tmp.name)
+        duels_path = root / "duels.jsonl"
+        taste_path = root / "taste.json"
+        for strategy in ("sub_swap_sculpt", "beatmatch_blend", "instant_cut", "echo_out", "loop_transition"):
+            plan = TransitionPlanPayload(
+                schema="mixflow.transition-plan.v1",
+                from_deck="A",
+                to_deck="B",
+                strategy=strategy,
+                bars=8,
+                duration_sec=16.0,
+                outgoing_start_sec=60.0,
+                incoming_start_sec=8.0,
+                target_playback_rate=1.0,
+                echo_delay_sec=0.25,
+                confidence=0.85,
+                vocal_collision_probability=0.01,
+                reason="test",
+            )
+            self.assertEqual(plan.strategy, strategy)
+
+        valid_21d = [0.02, 0.9, 0.9, 0.9, 1.0, 0.9, 0.5, 2.0, 0.5, 2.0, 0.6, 0.5, 0.5, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        with (
+            patch.object(main_app, "PENDING_DUELS_PATH", root / "pending_duels.json"),
+            patch.dict(main_app.PENDING_DUEL_EXPERIENCES, {}, clear=True),
+            patch.dict(main_app.PENDING_DUEL_ALIASES, {}, clear=True),
+            patch.object(
+                main_app,
+                "record_duel",
+                lambda pair, fa, fb, w, **kw: self_play_mod.record_duel(
+                    pair, fa, fb, w, duels_path=duels_path, model_path=taste_path, **kw
+                ),
+            ),
+        ):
+            client = TestClient(app)
+            resp = client.post(
+                "/v1/duels/vote",
+                json={
+                    "pair": "A -> B",
+                    "features_a": valid_21d,
+                    "features_b": valid_21d,
+                    "winner": "a",
+                    "archetype_a": "bass_swap",
+                    "archetype_b": "filter_echo_out",
+                    "reason_tags": ["relais_reussi", "juste_un_crossfade"],
+                },
+            )
+            self.assertEqual(resp.status_code, 200, resp.text)
+            rows = self_play_mod.load_jsonl(duels_path)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["archetype_a"], "bass_swap")
+            self.assertEqual(rows[0]["archetype_b"], "filter_echo_out")
+            self.assertEqual(rows[0]["reason_tags"], ["relais_reussi", "juste_un_crossfade"])
 
 
 if __name__ == "__main__":

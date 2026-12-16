@@ -266,6 +266,19 @@ def _validate_finite_features(values: list[float]) -> list[float]:
     return values
 
 
+DuelReasonTag = Literal[
+    "entree_trop_longue",
+    "voix_decalee",
+    "drums_decales",
+    "basses_empilees",
+    "trop_de_superposition",
+    "coupe_brutale",
+    "artefacts_stems",
+    "juste_un_crossfade",
+    "relais_reussi",
+]
+
+
 class DuelGenerateResponse(BaseModel):
     duel_id: str
     pair: str
@@ -279,6 +292,8 @@ class DuelGenerateResponse(BaseModel):
     score_b: float
     vocal_overlap_a: float
     vocal_overlap_b: float
+    archetype_a: str
+    archetype_b: str
     features_a: list[float] = Field(min_length=21, max_length=21)
     features_b: list[float] = Field(min_length=21, max_length=21)
 
@@ -298,6 +313,9 @@ class DuelVoteRequest(BaseModel):
     winner: Literal["a", "b", "tie", "neither"]
     rating: int | None = Field(default=None, ge=1, le=10)
     comment: str = Field(default="", max_length=4000)
+    archetype_a: str | None = Field(default=None, max_length=64)
+    archetype_b: str | None = Field(default=None, max_length=64)
+    reason_tags: list[DuelReasonTag] = Field(default_factory=list, max_length=9)
 
     @field_validator("features_a", "features_b")
     @classmethod

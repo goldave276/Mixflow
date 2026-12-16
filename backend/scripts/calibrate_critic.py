@@ -14,8 +14,9 @@ import json
 from pathlib import Path
 
 from app.config import settings
-from app.critic import ANALYSIS_SR, TransitionCritic, calibrate_profile, measure
+from app.critic import TransitionCritic, calibrate_profile, measure
 from app.renderer import RenderError, decode_stereo
+from app.transition_lab import LAB_SR
 
 
 def main() -> int:
@@ -40,12 +41,12 @@ def main() -> int:
     raws: list[dict[str, float]] = []
     for path in paths:
         try:
-            audio = decode_stereo(path, ANALYSIS_SR)
+            audio = decode_stereo(path, LAB_SR)
         except (RenderError, OSError, ValueError) as error:
             print(f"Ignorée: {path.name} ({error})")
             continue
         names.append(path.name)
-        raws.append(measure(audio, ANALYSIS_SR))
+        raws.append(measure(audio, LAB_SR))
 
     print("\n== Mesures brutes par référence ==")
     for name, raw in zip(names, raws, strict=True):

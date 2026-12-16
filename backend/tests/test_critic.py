@@ -209,6 +209,59 @@ class CriticTests(unittest.TestCase):
         report = self.critic.score_raw(raw)
         self.assertGreater(report.overall, 0.7, report.to_json())
 
+    def test_other_clash_db_and_hf_artefact_ratio_44k_vs_8k(self) -> None:
+        sr_44k = 44100
+        seconds = 16.0
+        n = int(seconds * sr_44k)
+        t = np.arange(n, dtype=np.float64) / sr_44k
+        rng = np.random.default_rng(31)
+
+        # Fond rythmique propre à 44.1 kHz avec hi-hats constants (aucun artefact HF).
+        base = 0.25 * np.sin(2.0 * np.pi * 65.0 * t) + 0.04 * rng.standard_normal(n)
+        for beat in range(int(seconds / BEAT)):
+            pos = int(beat * BEAT * sr_44k)
+            k_len = int(0.09 * sr_44k)
+            if pos + k_len < n:
+                kt = np.arange(k_len, dtype=np.float64) / sr_44k
+                base[pos : pos + k_len] += 0.55 * np.sin(2.0 * np.pi * (45.0 + 70.0 * np.exp(-kt * 35.0)) * kt) * np.exp(-kt * 25.0)
+        clean_44k = np.stack([base, base]).astype(np.float32)
+        clean_rep = self.critic.score(clean_44k, sr_44k)
+        self.assertLess(clean_rep.raw["hf_artefact_ratio"], 0.04, clean_rep.to_json())
+        self.assertGreater(clean_rep.scores["clarity"], 0.85, clean_rep.to_json())
+
+        # Injection d'un sifflement métallique 12.5 kHz uniquement dans la zone centrale.
+        hf_artefact = base.copy()
+        mid_s, mid_e = int(5.0 * sr_44k), int(11.0 * sr_44k)
+        hf_artefact[mid_s:mid_e] += 0.22 * np.sin(2.0 * np.pi * 12500.0 * t[mid_s:mid_e])
+        bad_hf_rep = self.critic.score(np.stack([hf_artefact, hf_artefact]).astype(np.float32), sr_44k)
+        self.assertGreater(bad_hf_rep.raw["hf_artefact_ratio"], 0.12, bad_hf_rep.to_json())
+        self.assertLess(bad_hf_rep.scores["clarity"], clean_rep.scores["clarity"] - 0.3, bad_hf_rep.to_json())
+
+        # À 8 kHz (< 34 kHz), hf_artefact_ratio doit être neutre (0.0).
+        raw_8k = measure(np.stack([base[: 8000 * 16], base[: 8000 * 16]]).astype(np.float32), 8000)
+        self.assertEqual(raw_8k["hf_artefact_ratio"], 0.0)
+
+        # Mesure de other_clash_db sur stems other (300-3500 Hz) avec superposition vs relais propre.
+        sr_22k = 22050
+        n22 = int(16.0 * sr_22k)
+        t22 = np.arange(n22, dtype=np.float64) / sr_22k
+        other_a = np.stack([0.28 * np.sin(2.0 * np.pi * 740.0 * t22)] * 2).astype(np.float32)
+        other_b = np.stack([0.28 * np.sin(2.0 * np.pi * 1120.0 * t22)] * 2).astype(np.float32)
+        q22 = n22 // 4
+        ga_clean = np.ones(n22, dtype=np.float32)
+        ga_clean[q22:] = 0.0
+        gb_clean = np.zeros(n22, dtype=np.float32)
+        gb_clean[q22:] = 1.0
+        ga_clash = np.ones(n22, dtype=np.float32)
+        ga_clash[-q22:] = 0.0
+        gb_clash = np.ones(n22, dtype=np.float32)
+        gb_clash[:q22] = 0.0
+
+        dummy_mix = (other_a + other_b) * 0.2
+        raw_clean_other = measure(dummy_mix, sr_22k, other_a=other_a, other_b=other_b, other_gains=(ga_clean, gb_clean))
+        raw_clash_other = measure(dummy_mix, sr_22k, other_a=other_a, other_b=other_b, other_gains=(ga_clash, gb_clash))
+        self.assertGreater(raw_clash_other["other_clash_db"], raw_clean_other["other_clash_db"] + 2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

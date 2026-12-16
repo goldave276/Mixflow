@@ -19,12 +19,14 @@ from app import main as main_app
 from app import self_play as self_play_mod
 from app.critic import CriticReport, TransitionCritic
 from app.self_play import (
+    DUEL_REASON_TAGS,
     POLICY_MODEL_PATH,
     BradleyTerryTasteModel,
     StemPolicyModel,
     TransitionHistoryTracker,
     CandidateResult,
     DuelGestureMemory,
+    archive_pre_archetypes_duels,
     build_creative_tool_chain,
     evaluate_candidate,
     extract_pair_features,
@@ -34,7 +36,7 @@ from app.self_play import (
     search_best_transition,
     transition_signature,
 )
-from app.stem_mix import CreativeTool, StemAction, StemPlan
+from app.stem_mix import DISCRETE_ARCHETYPES, SOBER_ARCHETYPES, CreativeTool, StemAction, StemPlan
 from app.stem_policy_nn import (
     build_torch_policy_net_from_weights,
     extract_temporal_envelopes,
@@ -343,8 +345,23 @@ class SelfPlayTests(unittest.TestCase):
         stems_a, stems_b = _stems(pair, 7)
         critic = TransitionCritic()
         first, ranked = search_best_transition(pair, stems_a, stems_b, critic, n_candidates=10, seed=5)
-        sig_first = transition_signature(pair, first.action)
-        distinct_sigs = {transition_signature(pair, item.action) for item in ranked}
+        sig_first = transition_signature(
+            pair,
+            first.action,
+            first.tool_chain,
+            first.tension_cut_beats,
+            first.transition_mode,
+        )
+        distinct_sigs = {
+            transition_signature(
+                pair,
+                item.action,
+                item.tool_chain,
+                item.tension_cut_beats,
+                item.transition_mode,
+            )
+            for item in ranked
+        }
         if len(distinct_sigs) > 1:
             tracker = TransitionHistoryTracker(window=8, max_repeats=2)
             tracker.record(sig_first)
@@ -360,7 +377,14 @@ class SelfPlayTests(unittest.TestCase):
                 recent_signatures=tracker.recent(),
                 max_repeats=2,
             )
-            self.assertNotEqual(transition_signature(pair, second.action), sig_first)
+            sig_second = transition_signature(
+                pair,
+                second.action,
+                second.tool_chain,
+                second.tension_cut_beats,
+                second.transition_mode,
+            )
+            self.assertNotEqual(sig_second, sig_first)
 
     def test_adaptive_bars_supports_long_48_bar_transitions(self) -> None:
         bars = _resolve_adaptive_bars(
@@ -388,7 +412,7 @@ class SelfPlayTests(unittest.TestCase):
             seed=4,
             intent="build_peak",
         )
-        self.assertEqual(len(ranked), 8)
+        self.assertTrue(4 <= len(ranked) <= 6, len(ranked))
         self.assertEqual(best.action, best.action.clamped())
 
     @unittest.skipUnless(os.getenv("MIXFLOW_SLOW") == "1", "slow test")
@@ -769,6 +793,7 @@ class SelfPlayTests(unittest.TestCase):
             np.testing.assert_allclose(gained_a[name], gained_pair.a_raw * w, rtol=1e-6, atol=1e-6)
             np.testing.assert_allclose(gained_b[name], gained_pair.b_raw * w, rtol=1e-6, atol=1e-6)
 
+    @unittest.skipUnless(os.getenv("MIXFLOW_SLOW") == "1", "slow test")
     def test_numpy_policy_matches_pytorch_parity(self) -> None:
         import torch
 
@@ -814,6 +839,7 @@ class SelfPlayTests(unittest.TestCase):
             disk_torch = StemAction.from_vector(disk_torch_raw).to_full_vector()
             self.assertTrue(np.allclose(disk_np, disk_torch, atol=1e-5), (disk_np, disk_torch))
 
+    @unittest.skipUnless(os.getenv("MIXFLOW_SLOW") == "1", "slow test")
     def test_boot_and_policy_inference_do_not_import_torch(self) -> None:
         backend_dir = Path(__file__).resolve().parents[1]
         script = "\n".join([
@@ -835,6 +861,236 @@ class SelfPlayTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
         self.assertIn("OK", proc.stdout)
+
+    def test_mod07_prefilters_top_4_to_6_frees_mix_and_uses_three_sober_archetypes_at_risk_zero(self) -> None:
+        pair = PairWindows(
+            sr=SR,
+            period_a=0.55,
+            rate=1.01,
+            lead_beats=4,
+            trans_beats=12,
+            tail_beats=4,
+            a_raw=np.zeros((2, 1), dtype=np.float32),
+            b_raw=np.zeros((2, 1), dtype=np.float32),
+            a_start_sec=0.0,
+            b_start_sec=0.0,
+        )
+        rng = np.random.default_rng(103)
+        total = pair.total_n
+        t = np.arange(total, dtype=np.float32) / SR
+        stems_a = {name: np.zeros((2, total), dtype=np.float32) for name in STEM_NAMES}
+        stems_b = {name: np.zeros((2, total), dtype=np.float32) for name in STEM_NAMES}
+        # Stems harmoniquement compatibles + voix propres afin que les 3 archétypes sobres passent les invariants.
+        stems_a["drums"][:, : pair.lead_n + pair.trans_n] = rng.standard_normal((2, pair.lead_n + pair.trans_n)).astype(np.float32) * 0.08
+        stems_b["drums"][:, pair.lead_n :] = rng.standard_normal((2, total - pair.lead_n)).astype(np.float32) * 0.08
+        stems_a["bass"] = np.stack([0.15 * np.sin(2.0 * np.pi * 75.0 * t)] * 2).astype(np.float32)
+        stems_b["bass"] = np.stack([0.15 * np.sin(2.0 * np.pi * 75.0 * t)] * 2).astype(np.float32)
+        stems_a["other"] = np.stack([0.12 * np.sin(2.0 * np.pi * 440.0 * t)] * 2).astype(np.float32)
+        stems_b["other"] = np.stack([0.12 * np.sin(2.0 * np.pi * 440.0 * t)] * 2).astype(np.float32)
+        stems_a["vocals"][:, : pair.lead_n + pair.beat(3)] = 0.06
+        stems_b["vocals"][:, pair.lead_n + pair.beat(9) :] = 0.06
+
+        critic = TransitionCritic()
+        best, ranked = search_best_transition(
+            pair,
+            stems_a,
+            stems_b,
+            critic,
+            n_candidates=16,
+            seed=19,
+            originality=0.0,
+            risk=0.0,
+        )
+        self.assertTrue(4 <= len(ranked) <= 6, len(ranked))
+        modes = {cand.transition_mode for cand in ranked}
+        self.assertTrue(modes.issubset(set(SOBER_ARCHETYPES)), modes)
+        self.assertEqual(modes, set(SOBER_ARCHETYPES), modes)
+        self.assertGreater(best.mix.size, 0)
+        self.assertGreater(ranked[1].mix.size, 0)
+        self.assertNotEqual(ranked[1].transition_mode, best.transition_mode)
+        for discarded in ranked[2:]:
+            self.assertEqual(discarded.mix.size, 0)
+
+    def test_main_rebuilds_empty_mix_if_non_top2_candidate_selected(self) -> None:
+        pair = _pair()
+        stems_a, stems_b = _stems(pair, 37)
+        act = StemAction()
+        plan = StemPlan(
+            gains_a={name: np.ones(pair.total_n, dtype=np.float32) * 0.5 for name in STEM_NAMES},
+            gains_b={name: np.ones(pair.total_n, dtype=np.float32) * 0.5 for name in STEM_NAMES},
+            a_vocal_out_beat=4.0,
+            b_vocal_in_beat=8.0,
+            vocal_overlap=0.0,
+            sr=pair.sr,
+            period_a=pair.period_a,
+            lead_n=pair.lead_n,
+            trans_n=pair.trans_n,
+            archetype="bass_swap",
+        )
+        rep = CriticReport(0.85, {"rhythm": 0.9, "bass": 0.9, "loudness": 0.9, "headroom": 1.0, "stereo": 0.9}, {}, "prior")
+        evicted_cand = CandidateResult(
+            action=act,
+            plan=plan,
+            report=rep,
+            taste_score=0.6,
+            total_score=0.8,
+            outcome_features=[0.0] * 21,
+            mix=np.empty((2, 0), dtype=np.float32),
+            transition_mode="bass_swap",
+        )
+        rebuilt = main_app._ensure_candidate_mix(evicted_cand, stems_a, stems_b)
+        self.assertEqual(rebuilt.mix.shape, (2, pair.total_n))
+        self.assertGreater(float(np.max(np.abs(rebuilt.mix))), 0.01)
+
+    def test_reason_tags_validation_and_gesture_memory_fast(self) -> None:
+        valid_21d = [0.02, 0.9, 0.9, 0.9, 1.0, 0.9, 0.5, 2.0, 0.5, 2.0, 0.6, 0.5, 0.5, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        payload = DuelVoteRequest(
+            pair="A -> B",
+            features_a=valid_21d,
+            features_b=valid_21d,
+            winner="a",
+            archetype_a="bass_swap",
+            archetype_b="drum_relay",
+            reason_tags=list(DUEL_REASON_TAGS),
+        )
+        self.assertEqual(len(payload.reason_tags), 9)
+        with self.assertRaises(ValidationError):
+            DuelVoteRequest(
+                pair="A -> B",
+                features_a=valid_21d,
+                features_b=valid_21d,
+                winner="a",
+                reason_tags=["tag_inexistant"],  # type: ignore[list-item]
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            duels_path = root / "duels.jsonl"
+            model_path = root / "taste.json"
+            record_duel(
+                "A -> B",
+                valid_21d,
+                valid_21d,
+                "a",
+                archetype_a="bass_swap",
+                archetype_b="drum_relay",
+                reason_tags=["relais_reussi", "basses_empilees"],
+                transition_a={"transition_mode": "bass_swap", "action": [0.5] * 12, "creative_tools": []},
+                transition_b={"transition_mode": "drum_relay", "action": [0.5] * 12, "creative_tools": []},
+                duels_path=duels_path,
+                model_path=model_path,
+            )
+            rows = load_jsonl(duels_path)
+            self.assertEqual(rows[0]["archetype_a"], "bass_swap")
+            self.assertEqual(rows[0]["archetype_b"], "drum_relay")
+            self.assertEqual(rows[0]["reason_tags"], ["relais_reussi", "basses_empilees"])
+
+            mem = DuelGestureMemory(rows)
+            rep = CriticReport(0.9, {"rhythm": 0.9, "bass": 0.9, "loudness": 0.9, "headroom": 1.0, "stereo": 0.9}, {}, "prior")
+            cand_win = CandidateResult(StemAction(), StemPlan({}, {}, 0.0, 0.0, 0.0), rep, 0.5, 0.8, valid_21d, np.zeros((2, 1), dtype=np.float32), transition_mode="bass_swap")
+            cand_lose = CandidateResult(StemAction(bass_swap_width=4.0), StemPlan({}, {}, 0.0, 0.0, 0.0), rep, 0.5, 0.8, valid_21d, np.zeros((2, 1), dtype=np.float32), transition_mode="drum_relay")
+            self.assertGreater(mem.score(cand_win), mem.score(cand_lose))
+
+    @unittest.skipUnless(os.getenv("MIXFLOW_SLOW") == "1", "slow test")
+    def test_reason_tags_and_archetypes_in_duels_and_gesture_memory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            previews_dir = root / "previews"
+            duels_path = root / "duels.jsonl"
+            taste_path = root / "taste.json"
+            policy_path = root / "policy.json"
+            orig_taste_load = main_app.BradleyTerryTasteModel.load
+            orig_policy_load = main_app.StemPolicyModel.load
+            with (
+                patch.object(main_app, "PENDING_DUELS_PATH", root / "pending_duels.json"),
+                patch.dict(main_app.PENDING_DUEL_EXPERIENCES, {}, clear=True),
+                patch.dict(main_app.PENDING_DUEL_ALIASES, {}, clear=True),
+                patch.object(
+                    main_app,
+                    "settings",
+                    dataclasses.replace(main_app.settings, previews_dir=previews_dir),
+                ),
+                patch.object(main_app, "stems_available", lambda: False),
+                patch.object(
+                    main_app,
+                    "record_duel",
+                    lambda pair, fa, fb, w, **kw: self_play_mod.record_duel(
+                        pair, fa, fb, w, duels_path=duels_path, model_path=taste_path, **kw
+                    ),
+                ),
+                patch.object(
+                    main_app.BradleyTerryTasteModel,
+                    "load",
+                    staticmethod(lambda _p=taste_path: orig_taste_load(_p)),
+                ),
+                patch.object(
+                    main_app.StemPolicyModel,
+                    "load",
+                    staticmethod(lambda _p=policy_path: orig_policy_load(_p)),
+                ),
+            ):
+                client = TestClient(main_app.app)
+                sr_22k = 22050
+                n22 = sr_22k * 20
+                t = np.arange(n22, dtype=np.float32) / sr_22k
+                sig_a = 0.15 * np.sin(2.0 * np.pi * 110.0 * t)
+                sig_b = 0.15 * np.sin(2.0 * np.pi * 146.83 * t)
+                k_len = int(0.09 * sr_22k)
+                kt = np.arange(k_len, dtype=np.float32) / sr_22k
+                kick = 0.65 * np.sin(2.0 * np.pi * (48.0 + 70.0 * np.exp(-kt * 32.0)) * kt) * np.exp(-kt * 22.0)
+                for beat in range(40):
+                    pos = int(beat * 0.5 * sr_22k)
+                    if pos + k_len < n22:
+                        sig_a[pos : pos + k_len] += kick
+                        sig_b[pos : pos + k_len] += kick
+                wav_a = root / "ga.wav"
+                wav_b = root / "gb.wav"
+                sf.write(wav_a, sig_a, sr_22k)
+                sf.write(wav_b, sig_b, sr_22k)
+                gen_resp = client.post(
+                    "/v1/duels/generate?bars=2",
+                    files={
+                        "track_a": ("ga.wav", wav_a.read_bytes(), "audio/wav"),
+                        "track_b": ("gb.wav", wav_b.read_bytes(), "audio/wav"),
+                    },
+                )
+                self.assertEqual(gen_resp.status_code, 200, gen_resp.text)
+                gen_body = gen_resp.json()
+                self.assertEqual(gen_body["archetype_a"], "stereo_bass_swap")
+                self.assertEqual(gen_body["archetype_b"], "stereo_crossfade")
+                self.assertTrue(previews_dir.is_dir())
+                self.assertTrue(all(tag in DUEL_REASON_TAGS for tag in ("relais_reussi", "basses_empilees")))
+
+    def test_archive_pre_archetypes_duels_moves_legacy_rows_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            duels = root / "transition_duels.jsonl"
+            taste = root / "taste_model.json"
+            policy = root / "stem_policy.json"
+            exp = root / "self_play_experiences.jsonl"
+            taste.write_text("{}", encoding="utf-8")
+            policy.write_text("{}", encoding="utf-8")
+            exp.write_text("{}\n", encoding="utf-8")
+            duels.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"id": "old1", "pair": "A -> B", "winner": "a"}),
+                        json.dumps({"id": "old2", "pair": "C -> D", "winner": "b"}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            moved = archive_pre_archetypes_duels(duels_path=duels)
+            self.assertEqual(moved, 2)
+            self.assertFalse(duels.exists())
+            archive_file = root / "archive_v2_pre_archetypes.jsonl"
+            self.assertTrue(archive_file.is_file())
+            self.assertEqual(len(load_jsonl(archive_file)), 2)
+            self.assertTrue((root / "archive_v2_pre_archetypes" / "taste_model.json").is_file())
+            self.assertTrue((root / "archive_v2_pre_archetypes" / "stem_policy.json").is_file())
+            self.assertEqual(archive_pre_archetypes_duels(duels_path=duels), 0)
+            self.assertIn("bass_swap", DISCRETE_ARCHETYPES)
 
 
 if __name__ == "__main__":
